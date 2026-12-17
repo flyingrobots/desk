@@ -2,7 +2,7 @@
 title: "RFC 0011 · Project files in the Ambyte standard library"
 summary: "Give Ambyte programs and Desk agents one file API backed by forkable Echo attachments."
 type: rfc
-status: proposed
+status: accepted
 visibility: private
 authors: [Codex]
 created: 2026-12-17
@@ -11,7 +11,7 @@ related: [0006-desk-sdk-and-lawpack-architecture.md, 0010-authenticated-invocati
 
 # RFC 0011 · Project files in the Ambyte standard library
 
-**Proposed for James Ross’s approval.** Give Ambyte a standard file lawpack. Let Echo decide whether a program may run against the files it names. Store every file, including the program itself, as an attachment on a WARP node. Remove the separate filesystem sandbox for agents whose only way to act is through verified Ambyte.
+**Accepted with four amendments.** See the [decision record](adr-ambyte-project-files.md). Give Ambyte a standard file lawpack. Let Echo decide whether a program may run against the files it names. Store every file, including the program itself, as an attachment on a WARP node. Keep existing confinement until a separate owner decision.
 
 Ada saves `plan.ambyte`. Ben forks revision 1 as `forecast.ambyte` after Ada has already saved revision 2. Ben gets the exact program Ada wrote at revision 1. Echo can show which revision Ben used, who forked it and how both programs changed afterward. Desk never needs to create either file on the host filesystem.
 
@@ -83,12 +83,20 @@ A `FilePath` is a bounded relative UTF-8 path. A `FileRef` identifies the projec
 | --- | --- | --- |
 | `read(path, revision)` | Read the selected attachment. Resolve an explicit `head` at admission. | The exact file and its immutable reference |
 | `create(path, text)` | Check absence and write the new path | Revision 1 owned by the caller |
-| `replace(ref, text)` | Read the current head and write the same path if the reference still matches | A successor revision owned by the same author |
+| `replace(ref, text)` | Read the current head and write the same path if the reference still matches | A successor attributed to the writer with ownership unchanged |
 | `fork(ref, destination)` | Read the named revision and check absence at the destination before writing | Revision 1 owned by the caller with the selected revision as its parent |
 
-_Table 2. A caller may fork a readable revision even when only its author may replace it._
+_Table 2. A caller may fork a readable revision even when they lack replacement authority._
 
 An empty file is valid. A missing file, stale reference and occupied destination produce distinct refusals. Desk may require a valid tool name for publication. That restriction belongs to the catalog. Saving a draft never compiles, publishes or executes it.
+
+### Identity and authority
+
+The creator is immutable for the lifetime of a file. Each revision records its own immutable author and parent. Ownership is a separate, changeable relationship. Echo checks current operation authority against the authenticated invocation and applicable grants. When Ada delegates replacement to Ben, Ada remains creator and owner, Ben authors the successor, and the grant conveys only its stated rights. Forking creates a new file with a distinct creator and owner.
+
+### Transaction visibility
+
+External heads resolve at admission. Each transaction has a private overlay. Reading head after creating or replacing a path returns the staged value. An explicit historical read still returns the requested committed revision. Other invocations see only committed state. A provisional reference is local to its transaction and cannot escape into stored data or another invocation. Echo validates the basis again and publishes all changes atomically. Only a successful commit materializes final references with Echo commit identities. Aborting invalidates every provisional reference.
 
 ### Saving source
 
@@ -98,18 +106,18 @@ Desk’s create, edit and fork actions call the same standard operations as an a
 
 Before running any program, Echo verifies the executable, its report, the lawpack and the authenticated invocation. The invocation fixes the actor, project and starting graph state. An agent cannot select a different project through input fields.
 
-1. The compiler emits the complete bounded read and write footprint. Echo resolves the declared paths and references against the invocation’s project. If a destination depends on file contents and cannot be resolved before execution, refuse that invocation. A caller can submit a new invocation with an explicit destination.
+1. The compiler emits a bounded parametric footprint. For example, a fork reads `input.source @ input.revision`, writes `input.destination` and requires `absent(input.destination)`. Echo binds the expressions to authenticated invocation inputs before execution. Echo resolves the declared paths and references against the invocation’s project. If a destination depends on file contents and cannot be resolved before execution, refuse that invocation. A caller can submit a new invocation with an explicit destination.
 2. Echo rejects absolute paths, empty components, dot components, backslashes, drive prefixes, control characters and foreign references. Use exact UTF-8 keys with no URL decoding, symlinks or host path resolution. A request for `../other/plan.ambyte` fails before the program starts.
-3. Echo checks read access, authorship, expected revisions, destination absence and cumulative byte and execution budgets. Include name lookups and absence checks in the footprint. Charge for all declared reads and writes, including repeated calls.
+3. Echo checks read access, current operation authority, expected revisions, destination absence and cumulative byte and execution budgets. Include name lookups and absence checks in the footprint. Charge for all declared reads and writes, including repeated calls.
 4. During execution Echo checks observed graph access against the admitted footprint. At commit it checks the basis again. A mismatch, concurrent change or budget failure aborts the entire operation. A refusal may leave an audit record but publishes no file changes or partial result.
 
 A file containing `rm -rf` contains text. The lawpack has no subprocess operation. Neither Desk nor Echo passes this text to a shell.
 
 ### What changes for agents
 
-[The accepted worker decision](adr-authenticated-invocation-and-worker-isolation.md) binds an invocation to a dedicated worker. This proposal removes the need for a separate filesystem sandbox on the Ambyte execution path while preserving authenticated invocation, provenance and delivery checks. An agent submits a program through that channel. Echo is the sole authority for its effects.
+[The accepted worker decision](adr-authenticated-invocation-and-worker-isolation.md) binds an invocation to a dedicated worker. Keep filesystem confinement, authenticated invocation, provenance and delivery checks in force. An agent submits a program through that channel. Echo is the sole authority for its effects.
 
-That claim requires an audit of every agent action. If an agent still has a direct host file tool, shell or unrestricted native plugin, that action can bypass Echo. Remove those routes from the Ambyte agent interface before retiring its filesystem sandbox. Native workers with independent host access remain subject to the existing worker decision. This RFC grants no host access.
+That claim requires an audit of every agent action. If an agent still has a direct host file tool, shell or unrestricted native plugin, that action can bypass Echo. A separate owner decision is required after demonstrating complete mediation across the adapter, compiler, verifier and runtime, including adverse paths. Successful file traces alone cannot establish this. Native workers with independent host access remain subject to the existing worker decision. This RFC grants no host access.
 
 ## What a fork preserves
 
@@ -128,7 +136,7 @@ Echo commits the attachment, ancestry and path index atomically. Desk rebuilds i
 
 ## Compatibility
 
-[The current project adapter](../../src/node-project.ts) commits serialized events through an Echo text session and writes a source copy beside the tick. [The current SDK](../../sdk/desk.lawpack.json) advertises pure computation. [RFC 0006](0006-desk-sdk-and-lawpack-architecture.md) reserves live reads and effects for a separate decision. Approval here would cover only the file operations in Table 2.
+[The current project adapter](../../src/node-project.ts) commits serialized events through an Echo text session and writes a source copy beside the tick. [The current SDK](../../sdk/desk.lawpack.json) advertises pure computation. [RFC 0006](0006-desk-sdk-and-lawpack-architecture.md) reserves live reads and effects for a separate decision. Approval here covers only the file operations in Table 2.
 
 Keep existing lawpack and executable pins usable. Introduce a new SDK pin for programs importing files. Route old histories through the existing verifier, including its source-copy comparison. Import verified revisions in causal order, preserving original commit identities as provenance. Check bytes, authors, comments and fork parents before switching the project to graph reads. On interruption resume idempotently or leave the original history active. Never silently repair a mismatch or delete old evidence.
 
@@ -138,19 +146,19 @@ Keep existing lawpack and executable pins usable. Introduce a new SDK pin for pr
 
 At Desk commit `37bc039`, the [SDK test](../../test/desk-sdk.test.mjs) failed against the installed kit with “type `sdk.File` has no compiler context fact”. The [project test](../../test/project.test.mjs) expected the loose source file to be absent and reported “Missing expected rejection.” These failures establish the starting point. Neither proves the proposed effect semantics.
 
-After approval, change the provisional identity intents in the red test to call the standard operations explicitly. Preserve the observable assertions. Run the revised tests red before implementing them. The first green result must include all of the following evidence.
+Change the provisional identity intents in the red test to call the standard operations explicitly. Preserve the observable assertions. Run the revised tests red before implementing them. The first green result must include all of the following evidence.
 
 - Compile and execute a real Ambyte program against the pinned lawpack. Read a second program’s saved source through the same API as ordinary text. Verify that an identity intent named `fileWrite` changes nothing.
 - Reject traversal, foreign projects, undeclared reads and redirected writes. Show that preflight refusals never start the program. Show that a failed second write leaves the first file unchanged.
 - Save two revisions, fork the first, edit both branches and restart. Recover exact bytes and causal edges from Echo history alone. Verify that neither source nor data needs a loose copy.
 - Race two replacements against one reference. Exactly one commits. Refuse an unauthorized edit while allowing a fork. Verify bounds at the limit and one byte beyond it.
 - Replay a legacy project, interrupt migration and resume. Detect a changed attachment or broken parent. Run a retained pure release with its original pin.
-- Trace the agent’s available actions and demonstrate that every file access passes through Echo before removing the redundant filesystem sandbox.
+- Exercise delegated edits, read-your-writes, rollback and provisional reference invalidation. Keep confinement enabled.
 
-**Decision requested.** Approve this standard-library contract and file-level fork model for implementation, or identify the operations or authority rules to revise. Implementation remains paused pending review.
+**Implementation authorized.** Demonstrate independent edits and restart recovery before legacy migration.
 
 ## Appendices
 
 ### Colophon
 
-James Ross supplied the design direction. Codex (GPT-6) drafted this proposal on 2026-12-17 against Desk `37bc039`. Review checks cover Markdown wrapping, local links and the Git diff. The API example is illustrative. End-to-end execution, migration and recovery remain unverified. Human review is pending.
+James Ross supplied the design direction. Codex (GPT-6) drafted this proposal on 2026-12-17 against Desk `37bc039`. Review checks cover Markdown wrapping, local links and the Git diff. The API example is illustrative. End-to-end execution, migration and recovery remain unverified. James Ross approved the design with four amendments on 2026-12-17.
