@@ -456,7 +456,7 @@ export function createDeskApp(
         if (inWorkspace && model.chat.open && chatSize.visible > 0 && msg.row >= chatSize.top && (click || wheel)) {
           if (msg.row < chatSize.top + chatSize.composer) return [click ? openEditor(model) : model, []];
           const local = { ...msg, col: msg.col - layout.settings.visible, row: msg.row - chatSize.top - chatSize.composer };
-          const chat = historyMouse(model.chat, local, chatSize.list) ?? model.chat;
+          const chat = historyMouse(model.chat, local, chatSize.list, { ctx: activeContext, width: layout.workspace }) ?? model.chat;
           return [{ ...model, chat, focus: click ? focusView(model.focus, 'chat') : model.focus }, []];
         }
         if (inSettings && (click || wheel)) {
@@ -557,7 +557,9 @@ export function createDeskApp(
 
       if (active === 'chat') {
         if (!msg.ctrl && !msg.alt && msg.key === 'i') return [openEditor(model), []];
-        const chat = historyKey(model.chat, msg, chatDrawerSize(model.rows, 1).list);
+        const chat = historyKey(model.chat, msg, chatDrawerSize(model.rows, 1).list, {
+          ctx: activeContext, width: drawerLayout(model.columns, model.settings, model.history).workspace,
+        });
         if (chat !== undefined) return [{ ...model, chat }, []];
         if (!msg.ctrl && !msg.alt && msg.key === 'escape') return toggleChat(model);
         return [model, []];

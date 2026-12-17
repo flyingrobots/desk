@@ -106,7 +106,7 @@ export function createChatHistoryReader(path = chatLogPath()): () => Promise<Rec
             const color = entry.role === 'assistant' ? agentColor(entry.agent) : undefined;
             records.push({
               key: `${info.ino}:${index}`, title: entry.role === 'user' ? 'Earthling' : `[AI] ${entry.agent}${entry.disposition === 'declined' ? ' · Declined' : ''}`,
-              details: entry.text, format: 'text' as const, ...(color === undefined ? {} : { color }),
+              details: entry.text, format: 'markdown' as const, ...(color === undefined ? {} : { color }),
             });
           } catch (error) {
             if (!(error instanceof SyntaxError)) throw error;

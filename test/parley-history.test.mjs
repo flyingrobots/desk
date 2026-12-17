@@ -244,10 +244,10 @@ test('Tab cycles focus without closing history detail, the composer, or shell ov
 });
 
 test('the bottom Chat control opens a drawer with the reusable scrollable log', async (t) => {
-  const ctx = initDefaultContext();
+  const ctx = { ...initDefaultContext(), mode: 'interactive' };
   const engine = { subscribeToDraft: () => ({ dispose() {} }) };
   const records = Array.from({ length: 8 }, (_, index) => ({
-    key: String(index), title: `Message ${index}`, details: `Chat body ${index}`, format: 'text',
+    key: String(index), title: `Message ${index}`, details: `**Chat body ${index}**\n\n- A list item\n\n${'Follow-up paragraph.\n\n'.repeat(12)}Last formatted line.`, format: 'markdown',
   }));
   const runtime = await testRuntime(createDeskApp(ctx, engine, undefined, undefined, undefined, undefined, 0,
     async () => ({ status: 'ready', records })), { ctx, pulseFps: false });
@@ -258,10 +258,16 @@ test('the bottom Chat control opens a drawer with the reusable scrollable log', 
   await runtime.pulse(0.25);
   assert.equal(runtime.model.focus.active, 'chat');
   assert.match(rowText(runtime.frame, 20), /Chat log/u);
+  assert.match(rowText(runtime.frame, 25), /Chat body 0/u);
+  assert.doesNotMatch(rowText(runtime.frame, 25), /\*\*/u);
   await runtime.press('\x1b[B');
   assert.equal(runtime.model.chat.selected, 1);
   await runtime.press('\r');
   assert.match(rowText(runtime.frame, 24), /Chat body 1/u);
+  assert.doesNotMatch(rowText(runtime.frame, 24), /\*\*/u);
+  await runtime.press('\x1b[F');
+  assert.ok(Array.from({ length: 38 }, (_, row) => rowText(runtime.frame, row)).some((row) => row.includes('Last formatted line.')));
+  await runtime.press('\x1b');
   await runtime.press('i');
   assert.equal(runtime.model.focus.active, 'main');
   assert.equal(runtime.frame.get(0, 18).char, ':');

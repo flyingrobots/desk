@@ -1,10 +1,10 @@
-import { clipToWidth, defineBlock, stringToSurface, wrapToWidth, type BijouContext, type Surface } from '@flyingrobots/bijou';
+import { clipToWidth, defineBlock, markdown, parseAnsiToSurface, stringToSurface, wrapToWidth, type BijouContext, type Surface } from '@flyingrobots/bijou';
 import type { KeyMsg, MouseMsg } from '@flyingrobots/bijou-tui';
 export interface RecordCard {
   readonly key: string;
   readonly title: string;
   readonly details: string;
-  readonly format?: 'text';
+  readonly format?: 'text' | 'markdown';
   readonly color?: 'accent' | 'success';
 }
 
@@ -20,6 +20,7 @@ const CARD_STRIDE = CARD_ROWS + 1;
 
 interface HistoryDetail {
   readonly title: string;
+  readonly markdown?: string;
   readonly lines: readonly JsonLine[];
   readonly longestLine: number;
   readonly top: number;
@@ -87,17 +88,20 @@ function moveDetail(panel: HistoryPanel, detail: HistoryDetail, rows: number, to
 export function resizeHistory(panel: HistoryPanel, rows: number): HistoryPanel {
   const resized = scrollHistoryViewport(panel, rows, panel.offset);
   const detail = resized.detail;
-  return detail === undefined ? resized : moveDetail(resized, detail, rows, detail.top, detail.left);
+  return detail === undefined || detail.markdown !== undefined ? resized : moveDetail(resized, detail, rows, detail.top, detail.left);
 }
 
 function openHistoryDetail(panel: HistoryPanel): HistoryPanel {
   const record = panel.snapshot?.status === 'ready' ? panel.snapshot.records[panel.selected] : undefined;
   if (record === undefined) return panel;
-  const lines = record.format === 'text'
+  const lines = record.format === 'text' || record.format === 'markdown'
     ? record.details.split('\n').map((text) => ({ depth: 0, text }))
     : prettyHistoryJson(record.details);
   const longestLine = lines.reduce((longest, line) => Math.max(longest, line.depth * 2 + line.text.length), 0);
-  return { ...panel, followHead: false, detail: { title: record.title, lines, longestLine, top: 0, left: 0 } };
+  return { ...panel, followHead: false, detail: {
+    title: record.title, lines, longestLine, top: 0, left: 0,
+    ...(record.format === 'markdown' ? { markdown: record.details } : {}),
+  } };
 }
 
 function closeHistoryDetail(panel: HistoryPanel, rows: number): HistoryPanel {
@@ -125,9 +129,37 @@ function detailKey(panel: HistoryPanel, detail: HistoryDetail, key: KeyMsg, rows
   }
 }
 
-export function historyKey(panel: HistoryPanel, key: KeyMsg, rows: number): HistoryPanel | undefined {
+interface DetailViewport {
+  readonly ctx: BijouContext;
+  readonly width: number;
+}
+
+const markdownDetailCache = new WeakMap<BijouContext, { source: string; width: number; lines: JsonLine[] }>();
+
+function markdownLines(source: string, ctx: BijouContext, width: number): string[] {
+  const sanitized = source.split('\n').map(safeText).join('\n');
+  return markdown(sanitized, { ctx, width }).split('\n');
+}
+
+function layoutMarkdownDetail(detail: HistoryDetail, viewport: DetailViewport | undefined): HistoryDetail {
+  if (detail.markdown === undefined || viewport === undefined) return detail;
+  const { ctx } = viewport;
+  const width = Math.max(1, viewport.width - 5);
+  const source = detail.markdown;
+  let cached = markdownDetailCache.get(ctx);
+  if (cached?.source !== source || cached.width !== width) {
+    cached = { source, width, lines: markdownLines(source, ctx, width).map((text) => ({ depth: 0, text })) };
+    markdownDetailCache.set(ctx, cached);
+  }
+  return { ...detail, lines: cached.lines, longestLine: 1, left: 0 };
+}
+
+export function historyKey(panel: HistoryPanel, key: KeyMsg, rows: number, viewport?: DetailViewport): HistoryPanel | undefined {
   if (key.ctrl || key.alt) return undefined;
-  if (panel.detail !== undefined) return detailKey(panel, panel.detail, key, rows);
+  if (panel.detail !== undefined) {
+    const detail = layoutMarkdownDetail(panel.detail, viewport);
+    return detailKey(panel, detail, key, rows);
+  }
   switch (key.key) {
     case 'enter': return openHistoryDetail(panel);
     case 'k':
@@ -148,7 +180,7 @@ export function historyKey(panel: HistoryPanel, key: KeyMsg, rows: number): Hist
 
 function panHistory(panel: HistoryPanel, amount: number): HistoryPanel {
   const record = panel.snapshot?.status === 'ready' ? panel.snapshot.records[panel.selected] : undefined;
-  if (record === undefined) return panel;
+  if (record === undefined || record.format === 'markdown') return panel;
   let pan = Math.max(0, Math.min(record.details.length - 1, panel.pan + amount));
   // Keep the start of the preview on a Unicode code point boundary.
   const character = record.details.charCodeAt(pan);
@@ -156,11 +188,11 @@ function panHistory(panel: HistoryPanel, amount: number): HistoryPanel {
   return pan === panel.pan ? panel : { ...panel, pan, followHead: false };
 }
 
-export function historyMouse(panel: HistoryPanel, mouse: MouseMsg, rows: number): HistoryPanel | undefined {
+export function historyMouse(panel: HistoryPanel, mouse: MouseMsg, rows: number, viewport?: DetailViewport): HistoryPanel | undefined {
   if (mouse.action === 'scroll-up' || mouse.action === 'scroll-down') {
     const delta = mouse.action === 'scroll-up' ? -1 : 1;
     const detail = panel.detail;
-    if (detail !== undefined) return moveDetail(panel, detail, rows, detail.top + delta, detail.left);
+    if (detail !== undefined) return moveDetail(panel, layoutMarkdownDetail(detail, viewport), rows, detail.top + delta, detail.left);
     const scrolled = scrollHistoryViewport(panel, rows, panel.offset + delta);
     return scrolled === panel ? panel : { ...scrolled, followHead: false };
   }
@@ -214,6 +246,15 @@ function paintLine(
   if (width <= 0 || y >= surface.height) return;
   const line = stringToSurface(clipToWidth(text, width), width, 1);
   line.fill({ char: ' ', fg: token.hex, bg: token.bg }, 0, 0, width, 1, { fg: true, bg: true });
+  surface.blit(line, x, y);
+}
+
+function paintMarkdownLine(surface: Surface, text: string, x: number, y: number, width: number, token: { hex: string; bg?: string | undefined }): void {
+  const line = parseAnsiToSurface(text, width, 1);
+  for (let col = 0; col < width; col += 1) {
+    const cell = line.get(col, 0);
+    line.set(col, 0, { ...cell, fg: cell.fg ?? token.hex, bg: cell.bg ?? token.bg });
+  }
   surface.blit(line, x, y);
 }
 
@@ -298,16 +339,22 @@ export function createRecordListBlock(labels: {
     paintLine(screen, title, 2, 0, focused
       ? { ...primary, hex: ctx.semantic('accent').hex } : primary);
     if (panel.detail !== undefined) {
-      const detail = panel.detail;
+      const detail = layoutMarkdownDetail(panel.detail, { ctx, width });
       paintLine(screen, safeText(detail.title), 2, 1, primary);
-      paintLine(screen, '↑/↓ Scroll  ←/→ Pan  Esc Back', 2, 2, primary);
+      paintLine(screen, detail.markdown === undefined ? '↑/↓ Scroll  ←/→ Pan  Esc Back' : '↑/↓ Scroll  Esc Back', 2, 2, primary);
       const contentWidth = width - 5;
       const boxHeight = rows - HEADER_ROWS;
       if (contentWidth > 0 && boxHeight >= 3) {
         screen.fill({ char: ' ', fg: secondary.hex, bg: secondary.bg }, 2, HEADER_ROWS, width - 3, boxHeight);
-        for (const [index, line] of detail.lines.slice(detail.top, detail.top + detailRows(rows)).entries()) {
-          const text = historyJsonLine(line, detail.left, contentWidth);
-          paintLine(screen, clipToWidth(safeText(text), contentWidth), 3, HEADER_ROWS + 1 + index, secondary);
+        const visible = detailRows(rows);
+        const top = Math.max(0, Math.min(detail.top, detail.lines.length - visible));
+        for (const [index, line] of detail.lines.slice(top, top + visible).entries()) {
+          if (detail.markdown !== undefined) {
+            paintMarkdownLine(screen, line.text, 3, HEADER_ROWS + 1 + index, contentWidth, secondary);
+          } else {
+            const text = historyJsonLine(line, detail.left, contentWidth);
+            paintLine(screen, clipToWidth(safeText(text), contentWidth), 3, HEADER_ROWS + 1 + index, secondary);
+          }
         }
         drawSelection(ctx, screen, HEADER_ROWS, width - 3, focused, boxHeight);
       }
@@ -327,20 +374,27 @@ export function createRecordListBlock(labels: {
     for (const [index, record] of records.entries()) {
       if (cardWidth < 1 || rows <= HEADER_ROWS) break;
       const selected = panel.offset + index === panel.selected;
-      const pan = selected ? panel.pan : 0;
+      const pan = selected && record.format !== 'markdown' ? panel.pan : 0;
       const cached = cards.get(record.key);
       const card = cached?.surface ?? pool.pop() ?? createWorkspaceSurface(ctx, cardWidth, CARD_ROWS);
       if (cached?.record.details !== record.details || cached.pan !== pan) {
         card.fill({ char: ' ', fg: secondary.hex, bg: secondary.bg });
         paintLine(card, clipToWidth(safeText(record.title), Math.max(1, cardWidth - 2)), 1, 1, { ...secondary, hex: ctx.semantic(record.color ?? 'accent').hex });
         const previewWidth = Math.max(1, cardWidth - 2);
-        const previewSource = (pan > 0 ? '…' : '') + record.details.slice(pan, pan + previewWidth * 5);
-        const lines = previewSource.split('\n').flatMap((line) => wrapToWidth(safeText(line), previewWidth));
-        if ((pan + previewWidth * 5 < record.details.length || lines.length > 3)
-          && lines[2] !== undefined && previewWidth > 1) {
-          lines[2] = clipToWidth(lines[2], previewWidth - 1) + '…';
+        if (record.format === 'markdown') {
+          const lines = markdownLines(record.details, ctx, previewWidth);
+          for (const [lineIndex, line] of lines.slice(0, 3).entries()) {
+            paintMarkdownLine(card, line, 1, lineIndex + 2, previewWidth, secondary);
+          }
+        } else {
+          const previewSource = (pan > 0 ? '…' : '') + record.details.slice(pan, pan + previewWidth * 5);
+          const lines = previewSource.split('\n').flatMap((line) => wrapToWidth(safeText(line), previewWidth));
+          if ((pan + previewWidth * 5 < record.details.length || lines.length > 3)
+            && lines[2] !== undefined && previewWidth > 1) {
+            lines[2] = clipToWidth(lines[2], previewWidth - 1) + '…';
+          }
+          for (const [lineIndex, line] of lines.slice(0, 3).entries()) paintLine(card, line, 1, lineIndex + 2, secondary);
         }
-        for (const [lineIndex, line] of lines.slice(0, 3).entries()) paintLine(card, line, 1, lineIndex + 2, secondary);
         cards.set(record.key, { record, surface: card, pan });
       }
       const top = HEADER_ROWS + index * CARD_STRIDE;
