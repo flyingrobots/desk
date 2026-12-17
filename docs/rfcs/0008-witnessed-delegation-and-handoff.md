@@ -10,7 +10,7 @@ related: [0003-echo-application-execution.md, 0005-agent-execution-model.md, 000
 
 # RFC 0008 · Witnessed Delegation and Handoff
 
-**Draft for review.** This RFC proposes a protocol. It grants no implementation or execution authority.
+**Draft for ratification review.** James Ross approved the architectural direction and requested the amendments reflected here. Implementation remains deferred.
 
 James Ross authorized an Ambyte experiment and asked Codex to relay the instructions. The coordinator put the full handoff in a temporary Markdown file and started a fresh Codex task with a reference to it. The agent could proceed, but Desk had no durable answer to a basic question. Which exact instructions did that invocation accept, and under which grants?
 
@@ -59,13 +59,14 @@ A child acknowledges the exact artifact by recomputing its digest from the resol
 
 ## 3. Authority and component boundaries
 
-The originating authorization and each delegated grant travel as protected references. Remit evaluates the proposed child grant against authenticated issuer and grantee identities, the parent lineage, current basis, target, operation, expiry, revocation and the remaining budget. A child receives only a subset of the currently valid authority of its parent, within any narrower policy at the target. Subdelegation requires an explicit grant. Reserve shared budgets atomically so concurrent children cannot each spend the same remainder. Fail closed when an authority decision or required ancestor cannot be established.
+The originating authorization and each delegated grant travel as protected references. An authorized issuer creates the executable grant. Remit evaluates the proposed child grant against authenticated issuer and grantee identities, the parent lineage, current basis, target, operation, expiry, revocation and the remaining budget. A child receives only a subset of the currently valid authority of its parent, within any narrower policy at the target. Subdelegation requires an explicit grant. Reserve shared budgets atomically so concurrent children cannot each spend the same remainder. Fail closed when an authority decision or required ancestor cannot be established.
 
 | Component | Responsibility |
 | --- | --- |
 | Desk | Own the composition root, bind participant and invocation identities, dispatch the artifact and expose separate lifecycle states. |
-| Remit | Evaluate grants and lineage independently of the handoff's prose. Issue or reference an attributable authority decision. |
-| Ambyte and execution host | Constrain admitted operations and enforce the effective grant and resource bounds at the point of use. The host mediates external effects. |
+| Remit | Evaluate grants and lineage independently of the handoff's prose. Return an attributable evaluation based on supplied, authenticated evidence. |
+| Authorized issuer | Create executable grants within the issuer’s established authority. |
+| Ambyte and receiving host | Ambyte constrains execution. The receiving host enforces executable grants and resource bounds at the point of use and mediates external effects. |
 | Echo | Record lifecycle events and evidence references at committed positions. Preserve the distinction between a reported event and corroborating evidence. |
 | Honest Librarian | Assemble scoped context from retained artifacts and identify material omissions under RFC 0007. |
 | Taskalisk | Track assignments, blockers and work status. Derive those views from supported transitions. |
@@ -76,22 +77,30 @@ This division is a design proposal. Start with modules and authenticated ports w
 
 ## 4. Lifecycle and evidence
 
+A lawful lifecycle is a partial order over events. The diagram shows causal prerequisites. Evidence can reach an observer in any order. For example, an execution receipt can arrive while acknowledgment evidence is still missing. Record the receipt and leave acknowledgment unknown. The receipt alone cannot establish an earlier transition or prove that all its prerequisites held.
+
+An observer derives its current assessment from available evidence and preserves the provenance of unresolved prerequisites. Later evidence can substantiate a missing transition or supersede a validation verdict through a new review record linked to the prior verdict. Both records retain their original basis.
+
 Every transition carries the delegation and attempt identities, the artifact digest, the causal predecessor, the actor, the authority decision where applicable and the evidence reference. Preserve repeated delivery as one transition using a stable event identity. A rejected transition can be recorded with its reason under the same disclosure policy.
 
 ```mermaid
 flowchart TD
     R["Retained artifact"] --> D["Dispatch registered"]
+    G["Current grant admitted by receiving host"] --> S["Execution started"]
     D --> A["Digest acknowledged"]
     A --> T["Task accepted"]
     A --> N["Task declined"]
     T --> S["Execution started"]
     S --> O["Outcome recorded"]
     O --> V["Result reviewed"]
-    D --> U["Reconcile an uncertain attempt"]
-    S --> U
+    E["Evidence available to observer"] -.-> C["Current assessment"]
+    V -.-> C
+    L["Later evidence"] -.-> W["Superseding review"]
+    V --> W
+    W -.-> C
 ```
 
-_Figure 4.1. Delegation lifecycle. Each arrow requires its own evidence. Recovery can begin after dispatch or after execution starts._
+_Figure 4.1. Causal prerequisites and observer assessment. Solid arrows indicate prerequisites. Dashed arrows indicate inputs to review or assessment, independent of evidence arrival order._
 
 | Transition | Evidence required |
 | --- | --- |
@@ -126,6 +135,7 @@ The first prospective experiment should reproduce the Ambyte relay with syntheti
 - Grant an experimental operation through a valid lineage. Try the same request with prose purporting to expand repository, operation or budget scope. Admission must enforce the grant, including under concurrent child requests.
 - Launch a child that never acknowledges, one that acknowledges and declines, and one that accepts but loses authority before starting. Each must remain distinguishable from execution.
 - Lose notification after start and interrupt an effect with uncertain disposition. Reconcile without a duplicate launch or effect. Show that transcript replay schedules nothing.
+- Deliver an execution receipt before acknowledgment evidence. Keep acknowledgment unknown, then recompute the assessment when its evidence arrives. Supersede a validation verdict with a linked review after contradictory evidence arrives. Preserve both assessments and their bases.
 - Return an inconclusive experiment and a claimed success that lacks required evidence. Preserve both outcomes and their raw evidence. The validation record must reflect which criteria the evidence supports.
 
 Compare actual observations and receipts with these expectations. A convincing agent claim earns the evidentiary weight of a report. Independent validation requires the corresponding evidence and review.
@@ -134,7 +144,7 @@ Compare actual observations and receipts with these expectations. A convincing a
 
 ### Related Desk contracts
 
-[RFC 0003 · Echo Application Execution](0003-echo-application-execution.md) describes execution and commitment. [RFC 0005 · Agent Execution Model](0005-agent-execution-model.md) defines the execution and authority background. [RFC 0007 · Context Assembly and Cognitive Continuity](0007-context-assembly-and-cognitive-continuity.md) defines fresh invocations, scoped assembly and evidence at the provider boundary.
+[RFC 0003 · Echo Application Execution](0003-echo-application-execution.md) describes execution and commitment. [RFC 0005 · Agent Execution Model](0005-agent-execution-model.md) defines the execution and authority background. [RFC 0007 · Context Assembly and Cognitive Continuity](0007-context-assembly-and-cognitive-continuity.md) defines fresh invocations, scoped assembly and evidence at the subprocess boundary.
 
 ### Colophon
 
