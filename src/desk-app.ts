@@ -17,7 +17,7 @@ import {
   slideHistory, updateHistory, type HistoryPanel,
 } from './ui/history-panel.js';
 import { drawBunnyFlyby } from './ui/bunny-flyby.js';
-import { drawPromptFlash, PROMPT_FLASH_SECONDS } from './ui/prompt-flash.js';
+import { drawPromptFlash, PROMPT_FLASH_SECONDS, readingSeconds } from './ui/prompt-flash.js';
 import {
   drawSettings, initialSettings, moveSettings, selectSettingsRow, settingsContext,
   selectedSetting, settingsKey, settingsWidths, slideSettings, type SettingsPanel,
@@ -27,7 +27,8 @@ import { arrivingKnotDistance, drawKnotPair, KNOT_ARRIVAL_SECONDS, knotPairInset
 import { paintStarfield, STARFIELD_FRAME_SECONDS } from './ui/starfield.js';
 import { cycleView, dismissView, focusView, initialViewFocus, type ViewFocus } from './ui/view-focus.js';
 
-type SpeechEvent = { type: 'speech.level'; id: number; level: number | null } | { type: 'speech.done'; id: number; error?: string } | { type: 'speech.setup'; service?: Speech };
+type SpeechEvent = { type: 'speech.caption'; id: number; text: string }
+  | { type: 'speech.level'; id: number; level: number | null; progress?: number | undefined } | { type: 'speech.done'; id: number; error?: string } | { type: 'speech.setup'; service?: Speech };
 type Message = SpeechEvent | DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot };
 type InputAction = KeyMsg | 'open-editor' | 'close-editor';
 
@@ -47,7 +48,6 @@ interface Model {
   palette: CommandPaletteState | undefined;
   themeScroll: number;
   starTime: number;
-  speechOrbit: number;
   speechRotation: readonly [number, number];
   speechLevel?: number | null | undefined;
   knotArrivalTime: number;
@@ -55,7 +55,7 @@ interface Model {
   focus: ViewFocus;
   cursorTime: number;
   composerProgress: number;
-  flash?: { text: string; age: number; reply?: true; speechId?: number } | undefined;
+  flash?: { text: string; age: number; reply?: true; speechId?: number; caption?: string; progress?: number | undefined; duration?: number } | undefined;
 }
 
 function drawerLayout(columns: number, settings: SettingsPanel, history: HistoryPanel) {
@@ -95,6 +95,10 @@ export function createDeskApp(
     };
   }
 
+  function warmSpeech(engine: string | undefined): void {
+    if (engine !== undefined) void speechService?.warm?.(engine, speechLifetime.signal).catch(() => undefined);
+  }
+
   function launchAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEvent) => void, priorTurn?: string): AgentEvent | undefined {
     try {
       activeAgent = agents?.start(profile, prompt, emit, priorTurn);
@@ -121,6 +125,7 @@ export function createDeskApp(
   function applySettings(model: Model, settings: SettingsPanel): Model {
     if (settings === model.settings) return model;
     if (settings.agent !== model.settings.agent) nextSpeaker = undefined;
+    if (settings.speechEngine !== model.settings.speechEngine) warmSpeech(settings.speechEngine);
     if (settings.light !== model.settings.light) activeContext = settingsContext(ctx, settings.light);
     const focus = settings.open ? model.focus : dismissView(model.focus, 'settings');
     if (settings.fpsVisible === model.settings.fpsVisible) return { ...model, settings, focus };
@@ -139,6 +144,7 @@ export function createDeskApp(
 
   return {
     init: () => {
+      warmSpeech(speech?.engines[0]);
       return [{
         columns: ctx.runtime.columns, rows: ctx.runtime.rows, text: '', cursor: 0,
         editorLayer: undefined, settings: {
@@ -150,7 +156,7 @@ export function createDeskApp(
           agentNames: agents?.profiles.map(({ id }) => id) ?? [], agentConfigError: agents?.configError,
           agent: agents?.defaultAgent,
           agentModels: new Map(agents?.profiles.flatMap(({ id, models }) => models === undefined ? [] : [[id, models]])),
-        }, agentOffset: 0, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, speechOrbit: 0, speechRotation: [0, 0], knotArrivalTime: 0,
+        }, agentOffset: 0, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, speechRotation: [0, 0], knotArrivalTime: 0,
         history: initialHistoryPanel, focus: initialViewFocus, cursorTime: 0, composerProgress: 0,
       }, [(emit) => engine.subscribeToDraft(emit), () => ({ dispose: () => { activeAgent?.dispose(); speechLifetime.abort(); } })]];
     },
@@ -172,9 +178,10 @@ export function createDeskApp(
             renderedFrames = 0;
           }
         }
-        if (model.flash !== undefined && model.flash.speechId === undefined) {
+        if (model.flash !== undefined) {
           const age = model.flash.age + msg.dt;
-          next = { ...next, flash: age >= PROMPT_FLASH_SECONDS ? undefined : { ...model.flash, age } };
+          const expires = model.flash.speechId === undefined && age >= (model.flash.duration ?? PROMPT_FLASH_SECONDS);
+          next = { ...next, flash: expires ? undefined : { ...model.flash, age } };
         }
         if (followUp !== undefined && next.flash === undefined && !next.agentRun?.running) {
           const { profile, prompt, priorTurn } = followUp;
@@ -202,7 +209,6 @@ export function createDeskApp(
         const agySpeaking = next.agentRun?.id === 'agy';
         return [{
           ...next, starTime,
-          speechOrbit: drawerProgress(next.speechLevel !== undefined, next.speechOrbit, pendingFrame),
           speechRotation: agySpeaking ? [left, right + boost] : [left + boost, right],
         }, commands];
       }
@@ -214,13 +220,21 @@ export function createDeskApp(
           history: resizeHistory(model.history, msg.rows),
         }, []];
       }
-      if (msg.type === 'speech.level') {
-        return [model.flash?.speechId === msg.id ? { ...model, speechLevel: msg.level } : model, []];
-      }
-      if (msg.type === 'speech.done') {
-        if (model.flash?.speechId !== msg.id) return [model, []];
+      if (msg.type === 'speech.caption' || msg.type === 'speech.level' || msg.type === 'speech.done') {
+        const flash = model.flash;
+        if (flash === undefined || flash.speechId !== msg.id) return [model, []];
+        if (msg.type === 'speech.caption') {
+          return [{ ...model, flash: { ...flash, caption: msg.text, progress: undefined, age: 0 } }, []];
+        }
+        if (msg.type === 'speech.level') {
+          return [{ ...model, speechLevel: msg.level, flash: { ...flash, progress: msg.progress } }, []];
+        }
+        const text = msg.error === undefined && flash.caption !== undefined
+          ? `[AI] ${model.agentRun?.id ?? 'Agent'}\n${flash.caption}` : flash.text;
         return [{
-          ...model, speechLevel: undefined, flash: { text: model.flash.text, reply: true, age: 0 },
+          ...model, speechLevel: undefined,
+          flash: { text, reply: true, age: 0, duration: msg.error === undefined ? PROMPT_FLASH_SECONDS : readingSeconds(text),
+            ...(msg.error === undefined ? { progress: 1 } : {}) },
           settings: { ...model.settings, speechStatus: msg.error },
         }, []];
       }
@@ -245,7 +259,7 @@ export function createDeskApp(
         const response = msg.error === undefined
           ? sanitizePlainTerminalText(msg.response ?? '', { preserveNewlines: true }).trim()
           : '';
-        const flash = response !== '' ? { text: `[AI] ${run.id}\n${response}`, reply: true as const, age: 0 } : undefined;
+        const flash = response !== '' ? { text: `[AI] ${run.id}\n${response}`, reply: true as const, age: 0, duration: readingSeconds(response) } : undefined;
         const engine = model.settings.speechEngine;
         const service = speechService;
         const speechId = ++nextSpeechId;
@@ -253,7 +267,8 @@ export function createDeskApp(
         if (flash !== undefined && engine !== undefined && service !== undefined) {
           commands.push((emit) => {
             void service.speak(`desk-${run.id}`, response, engine, speechLifetime.signal,
-              (level) => emit({ type: 'speech.level', id: speechId, level }),
+              (level, progress) => emit({ type: 'speech.level', id: speechId, level, progress }),
+              (text) => emit({ type: 'speech.caption', id: speechId, text }),
             ).then(
               () => emit({ type: 'speech.done', id: speechId }),
               () => emit({ type: 'speech.done', id: speechId, error: 'Local speech playback unavailable.' }),
@@ -500,15 +515,23 @@ export function createDeskApp(
         const knot = model.settings.knot;
         drawKnotPair(activeContext, workspace, model.starTime, {
           ...knot, distance: arrivingKnotDistance(knot.distance, model.knotArrivalTime),
-        }, model.speechRotation, model.agentRun?.id === 'agy' ? 1 : 0, model.speechOrbit, model.speechLevel === null
+        }, model.speechRotation, model.speechLevel === undefined ? undefined : model.agentRun?.id === 'agy' ? 1 : 0, model.speechLevel === null
           ? 0.58 + 0.34 * Math.sin(model.starTime * 13) : model.speechLevel ?? 0);
       }
       if (model.flash !== undefined && (model.view === 'workspace' || model.flash.speechId !== undefined)) {
         const inset = knotPairInset(rows);
         const replyTop = model.view === 'workspace' && model.flash.reply && inset > 0 ? rows - inset : 0;
         const composerRows = model.composerProgress > 0 ? 3 : 0;
-        drawPromptFlash(activeContext, workspace, model.flash.text, model.flash.age, replyTop,
-          Math.max(replyTop, rows - (replyTop > 0 ? composerRows : 0)));
+        const flash = model.flash;
+        const endRow = Math.max(replyTop, rows - (replyTop > 0 ? composerRows : 0));
+        if (flash.speechId === undefined) {
+          drawPromptFlash(activeContext, workspace, flash.text, flash.age, replyTop, endRow,
+            flash.progress ?? (flash.reply ? flash.age / Math.max(1, (flash.duration ?? PROMPT_FLASH_SECONDS) - 1) : undefined),
+            flash.duration);
+        } else if (flash.caption !== undefined) {
+          const progress = flash.progress ?? flash.age / readingSeconds(flash.caption);
+          drawPromptFlash(activeContext, workspace, `[AI] ${model.agentRun?.id ?? 'Agent'}\n${flash.caption}`, 0, replyTop, endRow, progress);
+        }
       }
       if (model.view !== 'theme-playground' && model.composerProgress > 0) {
         renderWorkspace(activeContext, layout.workspace, rows, { draft: text }, cursor, workspace,

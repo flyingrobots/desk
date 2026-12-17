@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createSurface } from '@flyingrobots/bijou';
+import { drawPromptFlash } from '../dist/ui/prompt-flash.js';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from '../dist/desk-app.js';
@@ -141,4 +143,18 @@ test('the padded composer slides up and reverses smoothly on dismissal', async (
   assert.equal(runtime.frame.get(0, 22).bg, sky);
   await runtime.pulse(0.125);
   assert.equal(bottom(), sky);
+});
+
+test('subtitle playback can reach the final page in a short caption area', () => {
+  const ctx = initDefaultContext();
+  const screen = createSurface(22, 12);
+  const text = 'First\nSecond\nThird\nFourth\nFifth\nLast line';
+  const render = (progress) => {
+    drawPromptFlash(ctx, screen, text, 0, 8, 12, progress);
+    return Array.from({ length: 4 }, (_, row) => screen.getRow(row + 8).map(({ char }) => char).join('')).join('\n');
+  };
+  assert.match(render(0), /First/u);
+  assert.doesNotMatch(render(0), /Last line/u);
+  assert.match(render(0.6), /Third/u);
+  assert.match(render(1), /Last line/u);
 });

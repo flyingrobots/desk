@@ -3,17 +3,24 @@ import { createSurface, graphemeWidth, mix, segmentGraphemes, stringToSurface, w
 export const PROMPT_FLASH_SECONDS = 2.4;
 const HOLD_SECONDS = 1.25;
 
-export function drawPromptFlash(ctx: BijouContext, screen: Surface, text: string, age: number, firstRow = 0, endRow = screen.height): void {
+export function readingSeconds(text: string): number {
+  return Math.max(PROMPT_FLASH_SECONDS, text.trim().split(/\s+/u).length / 3.4 + 1);
+}
+
+export function drawPromptFlash(ctx: BijouContext, screen: Surface, text: string, age: number, firstRow = 0, endRow = screen.height, progress?: number, duration = PROMPT_FLASH_SECONDS): void {
   const width = Math.min(72, screen.width - 2);
   const availableRows = endRow - firstRow;
   if (width <= 0 || availableRows <= 0) return;
-  const preview = text.slice(0, width * screen.height * 4)
+  const preview = (progress === undefined ? text.slice(0, width * screen.height * 4) : text)
     .replace(/[^\S\n\t ]/gu, ' ').replace(/[\p{Cc}\p{Bidi_Control}]/gu, (char) => char === '\n' ? char : ' ');
   const maxLines = Math.max(1, firstRow === 0 ? Math.floor(availableRows / 3) : availableRows - 2);
-  const lines = preview.split('\n').flatMap((line) => wrapToWidth(line, width))
-    .slice(0, maxLines);
+  const wrapped = preview.split('\n').flatMap((line) => wrapToWidth(line, width));
+  const page = progress === undefined ? 0 : Math.min(Math.max(0, Math.ceil(wrapped.length / maxLines) - 1),
+    Math.floor(Math.max(0, progress) * Math.ceil(wrapped.length / maxLines)));
+  const lines = wrapped.slice(page * maxLines, (page + 1) * maxLines);
   const primary = ctx.surface('primary');
-  const fraction = Math.max(0, (age - HOLD_SECONDS) / (PROMPT_FLASH_SECONDS - HOLD_SECONDS));
+  const fade = PROMPT_FLASH_SECONDS - HOLD_SECONDS;
+  const fraction = Math.max(0, Math.min(1, 1 - (duration - age) / fade));
   const background = { hex: primary.bg ?? primary.hex };
   const opacity = (1 - fraction) ** 2;
   const ink = mix(background, primary, opacity).hex;

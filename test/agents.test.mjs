@@ -52,14 +52,18 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   assert.equal(loaded.configError, undefined);
   let ended;
   const finished = new Promise((resolve) => { ended = resolve; });
+  let beginSpeaking;
+  const readyToSpeak = new Promise((resolve) => { beginSpeaking = resolve; });
   let finishSpeaking;
   const spoken = new Promise((resolve) => { finishSpeaking = resolve; });
   const spokenReplies = [];
   const speech = {
     canInstallKokoro: false,
     engines: ['test-engine'],
-    async speak(source, text, engine, _signal, level) {
+    async speak(source, text, engine, _signal, level, caption) {
       spokenReplies.push({ source, text, engine });
+      await readyToSpeak;
+      caption(text);
       level(0.8);
       await spoken;
     },
@@ -96,23 +100,25 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   assert.equal(runtime.model.text, '');
   assert.equal(runtime.model.view, 'workspace');
   assert.equal(runtime.model.flash.text, '[AI] agy\nReply: hello $(date)');
-  const frame = Array.from({ length: 24 }, (_, row) => runtime.frame.getRow(row).map(({ char }) => char).join(''));
+  const readFrame = () => Array.from({ length: 24 }, (_, row) => runtime.frame.getRow(row).map(({ char }) => char).join(''));
+  assert.doesNotMatch(readFrame().join('\n'), /Reply: hello/u);
+  beginSpeaking();
+  await runtime.settle();
+  const frame = readFrame();
   const knotEnd = 24 - Math.floor(24 * 0.27);
   assert.doesNotMatch(frame.slice(0, knotEnd).join('\n'), /Reply: hello/u);
   assert.match(frame.slice(knotEnd).join('\n'), /Reply: hello \$\(date\)/u);
   assert.deepEqual(spokenReplies, [{ source: 'desk-agy', text: 'Reply: hello $(date)', engine: 'test-engine' }]);
   await runtime.pulse(3);
-  assert.equal(runtime.model.flash.age, 0);
+  assert.equal(runtime.model.flash.caption, 'Reply: hello $(date)');
   assert.equal(runtime.model.speechLevel, 0.8);
   assert.equal(runtime.model.speechRotation[0], 0);
   assert.ok(runtime.model.speechRotation[1] > 0);
-  assert.ok(runtime.model.speechOrbit > 0);
   finishSpeaking();
   await runtime.settle();
   await runtime.pulse(3);
   assert.equal(runtime.model.flash, undefined);
   assert.equal(runtime.model.speechLevel, undefined);
-  assert.equal(runtime.model.speechOrbit, 0);
 
   const readLog = async () => (await readFile(log, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
   const [user, assistant] = await readLog();
@@ -177,7 +183,7 @@ test('Desk alternates open prompts and sequences both agents within one turn', a
   assert.deepEqual(calls.map(({ id }) => id), ['codex', 'codex', 'agy', 'codex']);
   await runtime.pulse(1);
   assert.equal(calls.length, 4);
-  await runtime.pulse(2);
+  await runtime.pulse(3);
   assert.equal(calls.length, 5);
   const [first, second] = calls.slice(-2);
   assert.equal(second.id, 'agy');

@@ -5,6 +5,8 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 import { addSpeechEcho, LEVEL_INTERVAL_MS, waveLevels } from './wave-levels.js';
+import { createKokoroSession } from './node-kokoro.js';
+import { speechChunks } from './speech-chunks.js';
 import type { Speech } from './speech.js';
 
 const execute = promisify(execFile);
@@ -43,38 +45,55 @@ export async function openSpeech(): Promise<Speech> {
   ]);
   const nativeName = mac ? 'macOS' : 'eSpeak NG';
   const engines = [...(kokoro && player ? ['Kokoro'] : []), ...(native ? [nativeName] : [])];
+  const kokoroSession = kokoro !== undefined ? createKokoroSession(kokoro) : undefined;
   return {
     canInstallKokoro: uv !== undefined && player !== undefined && !engines.includes('Kokoro'),
     engines,
-    async speak(source, text, engine, signal, level) {
-      await withSpeechFile(text, async (input, output) => {
-        if (engine === nativeName && native !== undefined) {
-          level(null);
-          await execute(native, ['-f', input], { signal });
-        } else if (engine === 'Kokoro' && kokoro !== undefined && player !== undefined) {
-          const voice = source === 'desk-agy' ? 'af_heart' : 'am_michael';
-          await execute(kokoro, ['--voice', voice, '-i', input, '-o', output], { signal });
+    async warm(engine, signal) {
+      if (engine === 'Kokoro') await kokoroSession?.warm(signal);
+    },
+    async speak(source, text, engine, signal, level, caption) {
+      const chunks = speechChunks(text);
+      if (engine === nativeName && native !== undefined) {
+        for (const chunk of chunks) {
+          await withSpeechFile(chunk, async (input) => {
+            const playback = execute(native, ['-f', input], { signal });
+            caption(chunk);
+            level(null);
+            await playback;
+          });
+        }
+      } else if (engine === 'Kokoro' && kokoroSession !== undefined && player !== undefined) {
+        const voice = source === 'desk-agy' ? 'af_heart' : 'am_michael';
+        await kokoroSession.speak(voice, chunks, signal, async (output, chunk) => {
           const wave = addSpeechEcho(await readFile(output, { signal }));
           await writeFile(output, wave, { signal });
           const levels = waveLevels(wave);
           const started = performance.now();
-          const report = () => level(levels[Math.floor((performance.now() - started) / LEVEL_INTERVAL_MS)] ?? 0);
-          if (levels.length === 0) {
-            level(null);
-            await execute(player, [output], { signal });
-          } else {
-            report();
-            const timer = setInterval(report, LEVEL_INTERVAL_MS);
-            try {
-              await execute(player, [output], { signal });
-            } finally {
-              clearInterval(timer);
+          let visible = false;
+          const report = () => {
+            const index = Math.floor((performance.now() - started) / LEVEL_INTERVAL_MS);
+            const amplitude = levels[index] ?? 0;
+            if (!visible && (amplitude > 0.01 || levels.length === 0)) {
+              caption(chunk);
+              visible = true;
             }
+            if (visible) level(levels.length === 0 ? null : amplitude, Math.min(1, index / Math.max(1, levels.length - 1)));
+          };
+          const playback = execute(player, [output], { signal });
+          const timer = setInterval(report, LEVEL_INTERVAL_MS);
+          report();
+          try {
+            await playback;
+            if (!visible) caption(chunk);
+            level(0, 1);
+          } finally {
+            clearInterval(timer);
           }
-        } else {
-          throw new Error('The selected speech engine is unavailable.');
-        }
-      });
+        });
+      } else {
+        throw new Error('The selected speech engine is unavailable.');
+      }
     },
     async setup() {
       if (uv === undefined || player === undefined) throw new Error('Kokoro needs uv and an audio player.');
