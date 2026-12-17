@@ -158,7 +158,7 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   });
   assert.equal(result.error, undefined);
   assert.match(echoed, /isUtf8\(bytes\)/u);
-  assert.match(echoed, /\/tool create/u);
+  assert.match(echoed, /DESK_TOOL/u);
   const payload = JSON.parse(echoed.split('\n\n').at(-1));
   assert.equal(payload.current.text, 'line one\nline two');
   assert.equal(payload.history.length, 15);
