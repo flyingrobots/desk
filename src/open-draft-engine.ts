@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { createDeskEngine, type DeskEngine, type WasmDeskCore } from './desk-engine.js';
-import { openEchoDraftEngine } from './echo-draft-engine.js';
+import { openEchoDraftEngine, type TickArtifactSink } from './echo-draft-engine.js';
 
 function hasDeskCore(module: unknown): module is { DeskCore: new () => WasmDeskCore } {
   if (typeof module !== 'object' || module === null || !('DeskCore' in module)) return false;
@@ -13,7 +13,7 @@ function hasDeskCore(module: unknown): module is { DeskCore: new () => WasmDeskC
 }
 
 const require = createRequire(import.meta.url);
-export function openDraftEngine(): DeskEngine & { dispose(): void } {
+export function openDraftEngine(emitTick?: TickArtifactSink): DeskEngine & { dispose(): void } {
   if (process.env['DESK_ECHO_PILOT'] === '1') {
     let bindings: unknown;
     try {
@@ -22,7 +22,7 @@ export function openDraftEngine(): DeskEngine & { dispose(): void } {
       throw new Error('Could not load the Echo draft pilot. Run npm run build:echo-pilot.', { cause: error });
     }
     const publications = process.env['DESK_ECHO_DROP_FIRST'] === '1' ? 'drop-first' : 'normal';
-    return openEchoDraftEngine(bindings, publications);
+    return openEchoDraftEngine(bindings, publications, emitTick);
   }
 
   let bindings: unknown;

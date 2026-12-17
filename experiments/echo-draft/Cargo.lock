@@ -218,6 +218,7 @@ dependencies = [
 name = "desk-echo-draft"
 version = "0.1.0"
 dependencies = [
+ "js-sys",
  "warp-wasm",
  "wasm-bindgen",
 ]

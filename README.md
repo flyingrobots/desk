@@ -42,7 +42,16 @@ npm run --silent cli -- --schema
 
 The status command opens the same engine as the terminal app and checks that it supplies an initial draft. Its JSON Lines output identifies the engine and points to the Parley-vous receipt. Draft content stays out of the output and receipt. Use `DESK_ECHO_PILOT=1` to check the opt-in Echo build, or pass `--human` for prose. The terminal workspace still launches with `npm start`.
 
-Run `npm run test:parley` after building both the writer and the standard Desk engine. The test also exercises the Echo engine when its Wasm build is present.
+Launch the terminal workspace through Parley-vous to capture the Echo pilot’s committed tick artifacts.
+
+```sh
+npm run build:echo-pilot
+DESK_ECHO_PILOT=1 npm run --silent cli -- open
+```
+
+In this mode, each committed edit appends one [`desk.echo.tick@1.0.0`](schemas/desk.echo.tick.v1.json) record to the live Parley-vous receipt under `.parley-vous/receipts/` and to the Parley-vous history stream when configured. The record carries Echo’s commit ID, state roots, basis digests, worldline ticks and edit byte counts. Draft text stays out of the record. Recovering a missed UI notification does not emit another artifact.
+
+Run `npm run test:parley` after building both the writer and the standard Desk engine. The tests also exercise Echo when its Wasm build is present, including a live terminal run when Expect is available.
 
 ## UI source
 

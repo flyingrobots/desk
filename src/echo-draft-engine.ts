@@ -12,17 +12,22 @@ interface PilotReading {
 interface PilotDraft {
   read(): PilotReading;
   replace(basis: string, text: string): PilotReading;
+  tickArtifact(index: number): unknown;
   free(): void;
 }
+
+export type TickArtifactSink = (artifact: unknown) => void;
 
 export function openEchoDraftEngine(
   module: unknown,
   publications: 'normal' | 'drop-first' = 'normal',
+  emitTick?: TickArtifactSink,
 ): DeskEngine & { dispose(): void } {
   if (!hasPilotDraft(module)) throw new Error('The Echo draft pilot bindings are incompatible.');
   const pilot = new module.PilotDraft();
   const bus = createEventBus<DraftChanged>();
   let latest: DraftChanged;
+  let tickIndex = 0;
   let dropNext = publications === 'drop-first';
 
   try {
@@ -36,15 +41,26 @@ export function openEchoDraftEngine(
   return {
     dispatch(command) {
       if (command.basis === undefined) throw new Error('An Echo edit requires an observed basis.');
-      let next = takeReading(pilot.replace(command.basis, command.text));
-      if (next.revision === latest.revision) return;
-      if (dropNext) {
-        dropNext = false;
-        // Simulate a known publication gap. A fresh read repairs delivery.
-        next = Object.freeze({ ...takeReading(pilot.read()), recovered: true });
+      try {
+        let next = takeReading(pilot.replace(command.basis, command.text));
+        if (next.revision === latest.revision) return;
+        if (dropNext) {
+          dropNext = false;
+          // Simulate a known publication gap. A fresh read repairs delivery.
+          next = Object.freeze({ ...takeReading(pilot.read()), recovered: true });
+        }
+        latest = next;
+        bus.emit(latest);
+      } finally {
+        // Export committed evidence even if draft readback or publication fails.
+        if (emitTick !== undefined) {
+          const artifact = pilot.tickArtifact(tickIndex);
+          if (artifact !== undefined) {
+            tickIndex += 1;
+            emitTick(artifact);
+          }
+        }
       }
-      latest = next;
-      bus.emit(latest);
     },
     subscribeToDraft(handler) {
       const subscription = bus.on((event) => {
@@ -86,5 +102,6 @@ function hasPilotDraft(module: unknown): module is { PilotDraft: new () => Pilot
   return typeof prototype === 'object' && prototype !== null
     && 'read' in prototype && typeof prototype.read === 'function'
     && 'replace' in prototype && typeof prototype.replace === 'function'
+    && 'tickArtifact' in prototype && typeof prototype.tickArtifact === 'function'
     && 'free' in prototype && typeof prototype.free === 'function';
 }

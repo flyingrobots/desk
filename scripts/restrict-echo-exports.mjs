@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 const allowed = new Set([
   'memory',
   '__wbg_pilotdraft_free', '__wbg_pilotreading_free',
-  'pilotdraft_new', 'pilotdraft_read', 'pilotdraft_replace',
+  'pilotdraft_new', 'pilotdraft_read', 'pilotdraft_replace', 'pilotdraft_tickArtifact',
   'pilotreading_basis', 'pilotreading_commitId', 'pilotreading_revision', 'pilotreading_text',
   '__abort_handler', '__instance_terminated',
   '__wbindgen_malloc', '__wbindgen_realloc', '__wbindgen_free', '__wbindgen_exn_store',

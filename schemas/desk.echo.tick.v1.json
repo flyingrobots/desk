@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://flyingrobots.dev/desk/schemas/desk.echo.tick/1.0.0",
+  "type": "object",
+  "required": [
+    "event",
+    "posture",
+    "commitId",
+    "stateRootBefore",
+    "stateRootAfter",
+    "worldlineTickAfter",
+    "basisDigestBefore",
+    "basisDigestAfter",
+    "basisTickBefore",
+    "startByte",
+    "endByte",
+    "insertedBytes",
+    "_schema",
+    "t",
+    "seq",
+    "run"
+  ],
+  "properties": {
+    "event": {
+      "const": "result"
+    },
+    "posture": {
+      "const": "committed"
+    },
+    "commitId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "stateRootBefore": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "stateRootAfter": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "worldlineTickAfter": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$"
+    },
+    "basisDigestBefore": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "basisDigestAfter": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "basisTickBefore": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$"
+    },
+    "startByte": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "endByte": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "insertedBytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "_schema": {
+      "type": "object",
+      "required": [
+        "id",
+        "version"
+      ],
+      "properties": {
+        "id": {
+          "const": "desk.echo.tick"
+        },
+        "version": {
+          "const": "1.0.0"
+        }
+      },
+      "additionalProperties": false
+    },
+    "t": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "run": {
+      "type": "string",
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+    }
+  },
+  "additionalProperties": false
+}

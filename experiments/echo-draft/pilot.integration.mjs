@@ -50,7 +50,8 @@ test('Desk renders the Echo reading and recovers a dropped publication without a
 });
 
 test('stale and foreign bases refuse while unchanged text keeps the same commit', () => {
-  const engine = openEchoDraftEngine(bindings);
+  const artifacts = [];
+  const engine = openEchoDraftEngine(bindings, 'normal', (artifact) => artifacts.push(artifact));
   const other = openEchoDraftEngine(bindings);
   const changes = [];
   const foreign = [];
@@ -69,6 +70,8 @@ test('stale and foreign bases refuse while unchanged text keeps the same commit'
     replace(committed.basis, '');
     assert.throws(() => replace(initial.basis, 'ABA'), /stale or foreign/u);
     assert.deepEqual(changes.map(({ revision }) => revision), [0n, 1n, 2n]);
+    assert.deepEqual(artifacts.map(({ commitId }) => commitId), changes.slice(1).map(({ commitId }) => commitId));
+    assert.deepEqual(artifacts.map(({ insertedBytes }) => insertedBytes), [10, 0]);
   } finally {
     listener.dispose();
     otherListener.dispose();

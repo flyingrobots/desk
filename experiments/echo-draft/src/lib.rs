@@ -120,6 +120,59 @@ impl PilotDraft {
         })
     }
 
+    /// Reads committed evidence by zero-based history index, independently of draft readback.
+    #[wasm_bindgen(js_name = tickArtifact)]
+    pub fn tick_artifact(&self, index: usize) -> Result<Option<js_sys::Object>, JsValue> {
+        let Some(commit) = self.session.history().get(index) else {
+            return Ok(None);
+        };
+        let receipt = &commit.receipt;
+        let artifact = js_sys::Object::new();
+        for (key, value) in [
+            ("posture", JsValue::from_str(&receipt.posture)),
+            ("commitId", JsValue::from_str(&receipt.commit_id)),
+            (
+                "stateRootBefore",
+                JsValue::from_str(&receipt.state_root_before),
+            ),
+            (
+                "stateRootAfter",
+                JsValue::from_str(&receipt.state_root_after),
+            ),
+            (
+                "worldlineTickAfter",
+                JsValue::from_str(&receipt.worldline_tick_after.to_string()),
+            ),
+            (
+                "basisDigestBefore",
+                JsValue::from_str(&commit.basis_before.digest),
+            ),
+            (
+                "basisDigestAfter",
+                JsValue::from_str(&commit.basis_after.digest),
+            ),
+            (
+                "basisTickBefore",
+                JsValue::from_str(&commit.basis_before.worldline_tick.to_string()),
+            ),
+            (
+                "startByte",
+                JsValue::from_f64(f64::from(u32::try_from(commit.start).map_err(js_error)?)),
+            ),
+            (
+                "endByte",
+                JsValue::from_f64(f64::from(u32::try_from(commit.end).map_err(js_error)?)),
+            ),
+            (
+                "insertedBytes",
+                JsValue::from_f64(f64::from(u32::try_from(commit.inserted).map_err(js_error)?)),
+            ),
+        ] {
+            js_sys::Reflect::set(&artifact, &JsValue::from_str(key), &value)?;
+        }
+        Ok(Some(artifact))
+    }
+
     pub fn replace(&mut self, basis: &str, text: &str) -> Result<PilotReading, JsError> {
         if self.stopped || self.attempts >= ATTEMPT_LIMIT {
             return Err(JsError::new("Echo pilot cannot accept another edit"));

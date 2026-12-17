@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import resultSchema from '../schemas/desk.engine.status.v1.json' with { type: 'json' };
+import tickSchema from '../schemas/desk.echo.tick.v1.json' with { type: 'json' };
 import { SCHEMAS, checkRecord } from '../target/desk-parley/writer.mjs';
 
 const entry = fileURLToPath(new URL('../scripts/desk-cli.mjs', import.meta.url));
 const schemas = new Map(SCHEMAS.map(({ id, version, schema }) => [`${id}@${version}`, schema]));
 schemas.set('desk.engine.status@1.0.0', resultSchema);
+schemas.set('desk.echo.tick@1.0.0', tickSchema);
 
 function records(text) {
   return text.split('\n').filter(Boolean).map((line) => {
@@ -23,9 +25,14 @@ function records(text) {
   });
 }
 
-function invoke(t, args, echoPilot = '0') {
+function scratch(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'desk-parley-test-'));
   t.after(() => rmSync(cwd, { recursive: true }));
+  return cwd;
+}
+
+function invoke(t, args, echoPilot = '0') {
+  const cwd = scratch(t);
   const env = { ...process.env, DESK_ECHO_PILOT: echoPilot, XDG_STATE_HOME: join(cwd, 'state') };
   delete env.PARLEY_VOUS_HISTORY;
   const child = spawnSync(process.execPath, [entry, ...args], { cwd, env, encoding: 'utf8' });
@@ -63,8 +70,76 @@ test('discovery publishes the result schema and invalid arguments emit diagnosti
     assert.ok(records(discovery.stdout).some((record) => record.event === 'schema'
       && Object.values(record).some((value) => value?.$id === resultSchema.$id)));
   }
+  const openHelp = invoke(t, ['open', '--help']);
+  assert.equal(openHelp.status, 0, openHelp.stderr);
+  assert.ok(records(openHelp.stdout).some((record) => record.event === 'schema'
+    && Object.values(record).some((value) => value?.$id === tickSchema.$id)));
+
   const failure = invoke(t, ['status', 'unexpected']);
   assert.equal(failure.status, 3);
   assert.deepEqual(records(failure.stdout), []);
   assert.equal(records(failure.stderr)[0].code, 'startup.arguments_invalid');
+});
+
+const expectAvailable = spawnSync('expect', ['-v']).status === 0;
+test('live Desk writes one Parley-vous artifact per Echo commit even after a publication gap', {
+  skip: !existsSync(echoBuild) || !expectAvailable,
+}, (t) => {
+  const cwd = scratch(t);
+  const env = {
+    ...process.env, DESK_ECHO_PILOT: '1', DESK_ECHO_DROP_FIRST: '1',
+    DESK_TEST_NODE: process.execPath, DESK_TEST_ENTRY: entry, TERM: 'xterm-256color',
+    XDG_STATE_HOME: join(cwd, 'state'),
+  };
+  delete env.PARLEY_VOUS_HISTORY;
+  const child = spawnSync('expect', ['-c', String.raw`
+    set timeout 5
+    set stty_init "rows 24 columns 80"
+    spawn -noecho $env(DESK_TEST_NODE) $env(DESK_TEST_ENTRY) open
+    expect {
+      -exact "\033\[?1049h" {}
+      timeout { exit 90 }
+      eof { exit 91 }
+    }
+    send -- "i"
+    expect {
+      -exact "┌" {}
+      timeout { exit 92 }
+      eof { exit 93 }
+    }
+    send -- "A"
+    expect {
+      -exact "A" {}
+      timeout { exit 94 }
+      eof { exit 95 }
+    }
+    send -- "B"
+    expect {
+      -exact "B" {}
+      timeout { exit 96 }
+      eof { exit 97 }
+    }
+    send -- "\003"
+    expect {
+      eof {}
+      timeout { exit 98 }
+    }
+    exit [lindex [wait] 3]
+  `], { cwd, env, encoding: 'utf8', timeout: 15_000 });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, (child.stdout + child.stderr).slice(-1600));
+  assert.ok(!child.stdout.includes('desk.echo.tick'), 'protocol records must stay off the screen');
+
+  const receipts = join(cwd, '.parley-vous', 'receipts');
+  const names = readdirSync(receipts);
+  assert.equal(names.length, 1);
+  const receipt = records(readFileSync(join(receipts, names[0]), 'utf8'));
+  const ticks = receipt.filter((record) => record._schema.id === 'desk.echo.tick');
+  assert.deepEqual(ticks.map((tick) => tick.worldlineTickAfter), ['1', '2']);
+  assert.deepEqual(ticks.map((tick) => tick.insertedBytes), [1, 2]);
+  assert.equal(ticks[1].stateRootBefore, ticks[0].stateRootAfter);
+  assert.equal(ticks[1].basisDigestBefore, ticks[0].basisDigestAfter);
+  assert.equal(ticks[1].basisTickBefore, ticks[0].worldlineTickAfter);
+  assert.notEqual(ticks[0].commitId, ticks[1].commitId);
+  assert.equal(receipt.at(-1).status, 0);
 });
