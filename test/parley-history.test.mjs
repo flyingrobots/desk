@@ -230,7 +230,7 @@ test('Tab cycles focus without closing history detail, the composer, or shell ov
   assert.equal(runtime.model.focus.active, 'settings');
   await runtime.press('\t');
   assert.equal(runtime.model.focus.active, 'history');
-  assert.equal(runtime.model.settings.settingsOpen, true);
+  assert.equal(runtime.model.settings.open, true);
   await runtime.press('\x1b[Z');
   assert.equal(runtime.model.focus.active, 'settings');
   await runtime.press('\x1b');

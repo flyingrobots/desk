@@ -1,7 +1,7 @@
-import type { BijouContext } from '@flyingrobots/bijou';
+import { stringToSurface, type BijouContext } from '@flyingrobots/bijou';
 import {
-  createInputStack, isFrameScopedMsg, isKeyMsg, isMouseMsg, isPageScopedMsg, isPulseMsg, isResizeMsg, quit,
-  type App, type Cmd, type CommandPaletteState, type FrameModel, type FramedAppMsg, type KeyMsg,
+  createInputStack, isKeyMsg, isMouseMsg, isPulseMsg, isResizeMsg, quit,
+  type App, type Cmd, type CommandPaletteState, type KeyMsg,
 } from '@flyingrobots/bijou-tui';
 import { editDraft } from './blocks/text-entry.js';
 import type { HistorySnapshot, ReadHistory } from './parley-history.js';
@@ -13,13 +13,15 @@ import {
   createHistoryRenderer, historyKey, historyMouse, historyWidths, initialHistoryPanel, resizeHistory,
   slideHistory, updateHistory, type HistoryPanel,
 } from './ui/history-panel.js';
-import { defaultCursor, type CursorAppearance } from './ui/cursor-appearance.js';
 import { drawPromptFlash, PROMPT_FLASH_SECONDS } from './ui/prompt-flash.js';
-import { createSettingsView, type CursorSetting } from './ui/settings.js';
+import {
+  drawSettings, initialSettings, moveSettings, selectSettingsRow, settingsContext,
+  settingsKey, settingsWidths, slideSettings, type SettingsPanel,
+} from './ui/settings.js';
 import { paintStarfield, STARFIELD_FRAME_SECONDS } from './ui/starfield.js';
 import { cycleView, dismissView, focusView, initialViewFocus, type ViewFocus } from './ui/view-focus.js';
 
-type Message = DraftChanged | PromptSubmitted | FramedAppMsg<CursorSetting> | { type: 'history.snapshot'; snapshot: HistorySnapshot };
+type Message = DraftChanged | PromptSubmitted | { type: 'history.snapshot'; snapshot: HistorySnapshot };
 type InputAction = KeyMsg | 'open-editor' | 'close-editor';
 
 interface Model {
@@ -29,7 +31,8 @@ interface Model {
   basis?: string | undefined;
   cursor: number;
   editorLayer: number | undefined;
-  settings: FrameModel<CursorAppearance>;
+  settings: SettingsPanel;
+  fps?: number | undefined;
   view: DeskView;
   palette: CommandPaletteState | undefined;
   themeScroll: number;
@@ -40,11 +43,25 @@ interface Model {
   flash?: { text: string; age: number } | undefined;
 }
 
+function drawerLayout(columns: number, settings: SettingsPanel, history: HistoryPanel) {
+  const left = settingsWidths(columns, settings.progress);
+  const right = historyWidths(columns, history.progress);
+  const rightLimit = Math.max(0, columns - left.visible - Math.max(1, Math.floor(columns / 4)));
+  const historyWidth = Math.min(right.visible, rightLimit);
+  return {
+    settings: left,
+    history: { full: Math.min(right.full, rightLimit), visible: historyWidth },
+    workspace: columns - left.visible - historyWidth,
+  };
+}
+
 export function createDeskApp(
   ctx: BijouContext, engine: DeskEngine, readHistory: ReadHistory = async () => ({ status: 'missing' }),
 ): App<Model, Message> {
   const renderWorkspace = lowerWorkspace();
-  let activeContext = ctx;
+  let activeContext = settingsContext(ctx, initialSettings.light);
+  let fpsElapsed = 0;
+  let renderedFrames = 0;
   let pendingStarTime = 0;
   const renderHistory = createHistoryRenderer();
   let historyPollTime = 0;
@@ -61,7 +78,6 @@ export function createDeskApp(
       }
     });
   }
-  const settings = createSettingsView(ctx, (theme) => { activeContext = theme; });
   const input = createInputStack<KeyMsg, InputAction>();
   input.push({
     handle(msg) {
@@ -73,12 +89,11 @@ export function createDeskApp(
 
   return {
     init: () => {
-      const [settingsModel, commands] = settings.init();
       return [{
         columns: ctx.runtime.columns, rows: ctx.runtime.rows, text: '', cursor: 0,
-        editorLayer: undefined, settings: settingsModel, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0,
+        editorLayer: undefined, settings: initialSettings, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0,
         history: initialHistoryPanel, focus: initialViewFocus, cursorTime: 0,
-      }, [...commands, (emit) => engine.subscribeToDraft(emit)]];
+      }, [(emit) => engine.subscribeToDraft(emit)]];
     },
     update: (msg, model) => {
       if (isPulseMsg(msg)) {
@@ -88,16 +103,25 @@ export function createDeskApp(
           historyPollTime += msg.dt;
           if (historyPollTime >= 0.75) refreshHistory(commands);
         }
-        let next = history === model.history ? model : { ...model, history };
+        const settings = slideSettings(model.settings, msg.dt);
+        let next = history === model.history && settings === model.settings ? model : { ...model, history, settings };
+        if (model.fps !== undefined) {
+          fpsElapsed += msg.dt;
+          if (fpsElapsed >= 0.5) {
+            next = { ...next, fps: Math.round(renderedFrames / fpsElapsed) };
+            fpsElapsed = 0;
+            renderedFrames = 0;
+          }
+        }
         if (model.flash !== undefined) {
           const age = model.flash.age + msg.dt;
           next = { ...next, flash: age >= PROMPT_FLASH_SECONDS ? undefined : { ...model.flash, age } };
         }
-        const appearance = model.settings.pageModels['workspace'] ?? defaultCursor;
+        const appearance = model.settings.cursor;
         if (model.focus.active === 'main' && model.editorLayer !== undefined && appearance.blinkRate > 0) {
           next = { ...next, cursorTime: model.cursorTime + msg.dt };
         }
-        if (next.view !== 'workspace' || next.focus.active === 'settings') return [next, commands];
+        if (next.view !== 'workspace') return [next, commands];
         pendingStarTime += Math.min(msg.dt, 0.12);
         if (pendingStarTime < STARFIELD_FRAME_SECONDS) return [next, commands];
         const starTime = model.starTime + pendingStarTime;
@@ -105,15 +129,12 @@ export function createDeskApp(
         return [{ ...next, starTime }, commands];
       }
       if (isResizeMsg(msg)) {
-        const [settingsModel, commands] = settings.update(msg, model.settings);
-        const { visible } = historyWidths(msg.columns, model.history.progress);
-        const themeScroll = scrollThemePlayground(activeContext, msg.columns - visible, msg.rows, model.themeScroll);
-        return [{ ...model, columns: msg.columns, rows: msg.rows, settings: settingsModel, themeScroll, history: resizeHistory(model.history, msg.rows) }, commands];
-      }
-      if (isFrameScopedMsg(msg) || isPageScopedMsg(msg)) {
-        const [settingsModel, commands] = settings.update(msg, model.settings);
-        const focus = settingsModel.settingsOpen ? model.focus : dismissView(model.focus, 'settings');
-        return [{ ...model, settings: settingsModel, focus }, commands];
+        const { workspace } = drawerLayout(msg.columns, model.settings, model.history);
+        const themeScroll = scrollThemePlayground(activeContext, workspace, msg.rows, model.themeScroll);
+        return [{
+          ...model, columns: msg.columns, rows: msg.rows, themeScroll,
+          history: resizeHistory(model.history, msg.rows),
+        }, []];
       }
       if (msg.type === 'draft.changed') {
         return [{ ...model, text: msg.text, basis: msg.basis, cursor: Math.min(model.cursor, msg.text.length) }, []];
@@ -127,35 +148,45 @@ export function createDeskApp(
         return [history === model.history ? model : { ...model, history }, []];
       }
       const active = model.focus.active;
-      if (isMouseMsg(msg) && active !== 'palette' && active !== 'settings') {
-        const { visible } = historyWidths(model.columns, model.history.progress);
-        const inHistory = model.history.open && visible > 0 && msg.col >= model.columns - visible;
+      if (isMouseMsg(msg) && active !== 'palette') {
+        const layout = drawerLayout(model.columns, model.settings, model.history);
+        const inSettings = model.settings.open && msg.col < layout.settings.visible;
+        const inHistory = model.history.open && layout.history.visible > 0
+          && msg.col >= model.columns - layout.history.visible;
+        const click = msg.action === 'press' && msg.button === 'left';
         const wheel = msg.action === 'scroll-up' || msg.action === 'scroll-down';
-        if (inHistory || (wheel && active === 'history')) {
+        if (inSettings && (click || wheel)) {
+          const settings = click ? selectSettingsRow(model.settings, layout.settings.full, model.rows, msg.row)
+            : moveSettings(model.settings, msg.action === 'scroll-up' ? -1 : 1);
+          const focus = click ? focusView(model.focus, 'settings') : model.focus;
+          return [{ ...model, settings, focus }, []];
+        }
+        if (inHistory || (wheel && active === 'history' && !inSettings)) {
           const history = historyMouse(model.history, msg, model.rows) ?? model.history;
-          const focus = msg.action === 'press' && msg.button === 'left'
-            ? focusView(model.focus, 'history') : model.focus;
+          const focus = click ? focusView(model.focus, 'history') : model.focus;
           return [history === model.history && focus === model.focus ? model : { ...model, history, focus }, []];
-        } else if (msg.action === 'press' && msg.button === 'left') {
+        }
+        if (click && !inSettings) {
           const focus = focusView(model.focus, 'main');
           return [focus === model.focus ? model : { ...model, focus }, []];
         }
       }
       if (!isKeyMsg(msg)) return [model, []];
       if (msg.ctrl && msg.key === 'c') return [model, [quit()]];
+      if (!msg.ctrl && !msg.alt && msg.key === '~') {
+        fpsElapsed = 0;
+        renderedFrames = 0;
+        return [{ ...model, fps: model.fps === undefined ? 0 : undefined }, []];
+      }
       if (!msg.ctrl && !msg.alt && msg.key === 'tab') {
         const focus = cycleView(model.focus, msg.shift);
         return [focus === model.focus ? model : { ...model, focus, cursorTime: 0 }, []];
       }
 
       if (!msg.ctrl && !msg.alt && !msg.shift && msg.key === 'f2') {
-        if (model.settings.settingsOpen && active !== 'settings') {
-          return [{ ...model, focus: focusView(model.focus, 'settings') }, []];
-        }
-        const [settingsModel, commands] = settings.update(msg, model.settings);
-        const focus = settingsModel.settingsOpen
-          ? focusView(model.focus, 'settings') : dismissView(model.focus, 'settings');
-        return [{ ...model, settings: settingsModel, focus }, commands];
+        const open = active !== 'settings' || !model.settings.open;
+        const focus = open ? focusView(model.focus, 'settings') : dismissView(model.focus, 'settings');
+        return [{ ...model, settings: { ...model.settings, open }, focus }, []];
       }
       if (!msg.ctrl && !msg.alt && !msg.shift && msg.key === 'f5') {
         return [{
@@ -173,9 +204,10 @@ export function createDeskApp(
       }
 
       if (active === 'settings') {
-        const [settingsModel, commands] = settings.update(msg, model.settings);
-        const focus = settingsModel.settingsOpen ? model.focus : dismissView(model.focus, 'settings');
-        return [{ ...model, settings: settingsModel, focus }, commands];
+        const settings = settingsKey(model.settings, msg);
+        if (settings.light !== model.settings.light) activeContext = settingsContext(ctx, settings.light);
+        const focus = settings.open ? model.focus : dismissView(model.focus, 'settings');
+        return [settings === model.settings ? model : { ...model, settings, focus }, []];
       }
 
       if (active === 'palette' && model.palette !== undefined) {
@@ -220,7 +252,7 @@ export function createDeskApp(
         if (offset === undefined) return [model, []];
         return [{
           ...model, themeScroll: scrollThemePlayground(
-            activeContext, model.columns - historyWidths(model.columns, model.history.progress).visible, model.rows, offset,
+            activeContext, drawerLayout(model.columns, model.settings, model.history).workspace, model.rows, offset,
           ),
         }, []];
       }
@@ -259,29 +291,43 @@ export function createDeskApp(
       }]];
     },
     view: (model) => {
-      if (model.focus.active === 'settings') return settings.view(model.settings);
+      if (model.fps !== undefined) renderedFrames += 1;
       const { columns, rows, text, cursor, editorLayer } = model;
-      const { full, visible } = historyWidths(columns, model.history.progress);
-      const workspaceWidth = columns - visible;
+      const layout = drawerLayout(columns, model.settings, model.history);
       const workspace = model.view === 'theme-playground'
-        ? drawThemePlayground(activeContext, workspaceWidth, rows, model.themeScroll)
-        : createWorkspaceSurface(activeContext, workspaceWidth, rows);
+        ? drawThemePlayground(activeContext, layout.workspace, rows, model.themeScroll)
+        : createWorkspaceSurface(activeContext, layout.workspace, rows);
       if (model.view === 'workspace') {
         paintStarfield(activeContext, workspace, model.starTime);
         if (model.flash !== undefined) drawPromptFlash(activeContext, workspace, model.flash.text, model.flash.age);
         if (editorLayer !== undefined) {
-          renderWorkspace(activeContext, workspaceWidth, rows, { draft: text }, cursor, workspace,
-            model.settings.pageModels['workspace'] ?? defaultCursor, model.cursorTime, model.focus.active === 'main');
+          renderWorkspace(activeContext, layout.workspace, rows, { draft: text }, cursor, workspace,
+            model.settings.cursor, model.cursorTime, model.focus.active === 'main');
         }
       }
-      let screen = workspace;
-      if (visible > 0) {
-        screen = createWorkspaceSurface(activeContext, columns, rows);
-        screen.blit(workspace, 0, 0);
-        screen.blit(renderHistory(activeContext, model.history, full, rows, model.focus.active === 'history'), workspaceWidth, 0, 0, 0, visible, rows);
-      } else {
-        renderHistory(activeContext, initialHistoryPanel, 0, 0);
+      if (model.fps !== undefined && rows > 0 && layout.workspace > 0) {
+        const label = `FPS ${model.fps}`;
+        const width = Math.min(label.length, layout.workspace);
+        const meter = stringToSurface(label, width, 1);
+        const token = activeContext.surface('overlay');
+        meter.fill({ char: ' ', fg: token.hex, bg: token.bg }, 0, 0, width, 1, { fg: true, bg: true });
+        workspace.blit(meter, layout.workspace - width, 0);
       }
+
+      let screen = workspace;
+      if (layout.settings.visible > 0 || layout.history.visible > 0) {
+        screen = createWorkspaceSurface(activeContext, columns, rows);
+        screen.blit(workspace, layout.settings.visible, 0);
+        if (layout.settings.visible > 0) {
+          const drawer = drawSettings(activeContext, model.settings, layout.settings.full, rows, model.focus.active === 'settings');
+          screen.blit(drawer, 0, 0, layout.settings.full - layout.settings.visible, 0, layout.settings.visible, rows);
+        }
+        if (layout.history.visible > 0) {
+          const drawer = renderHistory(activeContext, model.history, layout.history.full, rows, model.focus.active === 'history');
+          screen.blit(drawer, columns - layout.history.visible, 0, 0, 0, layout.history.visible, rows);
+        }
+      }
+      if (layout.history.visible === 0) renderHistory(activeContext, initialHistoryPanel, 0, 0);
       return model.focus.active === 'palette' && model.palette !== undefined
         ? drawDebugPalette(activeContext, screen, model.palette) : screen;
     },

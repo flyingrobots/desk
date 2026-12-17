@@ -2,12 +2,12 @@ import { clipToWidth, stringToSurface, wrapToWidth, type BijouContext, type Surf
 import type { KeyMsg, MouseMsg } from '@flyingrobots/bijou-tui';
 import type { HistoryRecord, HistorySnapshot } from '../parley-history.js';
 import { historyJsonLine, prettyHistoryJson, type JsonLine } from './history-json.js';
+import { drawerProgress, drawerVisibleWidth } from './drawer-motion.js';
 import { createWorkspaceSurface } from './bijou-workspace.js';
 
 const HEADER_ROWS = 3;
 const CARD_ROWS = 6;
 const CARD_STRIDE = CARD_ROWS + 1;
-const SLIDE_SECONDS = 0.25;
 
 interface HistoryDetail {
   readonly title: string;
@@ -32,16 +32,13 @@ export interface HistoryPanel {
 export const initialHistoryPanel: HistoryPanel = { open: false, progress: 0, offset: 0, selected: 0, followHead: true, pan: 0, snapshot: undefined };
 
 export function slideHistory(panel: HistoryPanel, dt: number): HistoryPanel {
-  const progress = panel.open
-    ? Math.min(1, panel.progress + dt / SLIDE_SECONDS)
-    : Math.max(0, panel.progress - dt / SLIDE_SECONDS);
+  const progress = drawerProgress(panel.open, panel.progress, dt);
   return progress === panel.progress ? panel : { ...panel, progress };
 }
 
 export function historyWidths(columns: number, progress: number): { full: number; visible: number } {
   const full = Math.max(0, Math.min(54, Math.floor(columns / 2)));
-  const eased = progress < 0.5 ? 4 * progress ** 3 : 1 - (-2 * progress + 2) ** 3 / 2;
-  return { full, visible: Math.round(full * eased) };
+  return { full, visible: drawerVisibleWidth(full, progress) };
 }
 
 function visibleCards(rows: number): number {

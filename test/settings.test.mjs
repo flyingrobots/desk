@@ -1,34 +1,72 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
-import { parseKey, testRuntime } from '@flyingrobots/bijou-tui';
+import { testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from '../dist/desk-app.js';
-import { createSettingsView } from '../dist/ui/settings.js';
 
-test('opens Bijou settings with F2 and dismisses it with Escape', () => {
-  const settings = createSettingsView(initDefaultContext(), () => {});
-  const [initial] = settings.init();
-  assert.equal(initial.settingsOpen, false);
-  const [opened] = settings.update(parseKey('\x1bOQ'), initial);
-  assert.equal(opened.settingsOpen, true);
-  const [closed] = settings.update(parseKey('\x1b'), opened);
-  assert.equal(closed.settingsOpen, false);
-});
+const row = (frame, y) => frame.getRow(y).map(({ char }) => char).join('');
 
-test('the settings drawer changes cursor blink rate, shape and effect', async (t) => {
+test('F2 slides in a left drawer while the starfield and FPS meter stay live', async (t) => {
   const ctx = initDefaultContext();
   const engine = { subscribeToDraft: () => ({ dispose() {} }) };
-  const runtime = await testRuntime(createDeskApp(ctx, engine), { ctx, pulseFps: false, drainTimers: false });
+  const runtime = await testRuntime(createDeskApp(ctx, engine), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 30);
+  assert.equal(runtime.model.settings.open, false);
+  await runtime.press('\x1bOQ');
+  assert.equal(runtime.model.settings.open, true);
+  await runtime.pulse(0.125);
+  assert.equal(runtime.frame.get(17, 0).char, '│');
+  await runtime.pulse(0.125);
+  assert.equal(runtime.frame.get(35, 0).char, '│');
+  assert.match(row(runtime.frame, 0), /^ Settings/u);
+  const sky = runtime.model.starTime;
+  const background = runtime.frame.getRow(15).slice(36);
+
+  await runtime.press('~');
+  for (let i = 0; i < 6; i++) await runtime.pulse(0.1);
+  assert.ok(runtime.model.starTime > sky);
+  assert.notDeepEqual(runtime.frame.getRow(15).slice(36), background);
+  assert.ok(runtime.model.fps > 0);
+  assert.match(row(runtime.frame, 0), /FPS [1-9]/u);
+
+  await runtime.press('\x10');
+  await runtime.pulse(0.25);
+  assert.match(row(runtime.frame, 0), /^ Settings.*FPS [1-9].*History Stream/u);
+  await runtime.press('\x10');
+
+  await runtime.press('\t');
+  assert.equal(runtime.model.focus.active, 'main');
+  assert.match(row(runtime.frame, 0), /^ Settings/u);
+  await runtime.press('\t');
+  await runtime.press('\x1b');
+  await runtime.pulse(0.25);
+  assert.equal(runtime.model.settings.open, false);
+  assert.doesNotMatch(row(runtime.frame, 0), /Settings/u);
+  assert.match(row(runtime.frame, 0), /FPS [1-9]/u);
+  await runtime.press('~');
+  assert.doesNotMatch(row(runtime.frame, 0), /FPS/u);
+});
+
+test('the settings drawer changes theme and cursor appearance', async (t) => {
+  const ctx = initDefaultContext();
+  const engine = { subscribeToDraft: () => ({ dispose() {} }) };
+  const runtime = await testRuntime(createDeskApp(ctx, engine), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 30);
   await runtime.press('\x1bOQ');
+  await runtime.pulse(0.25);
+  await runtime.press('\r');
+  assert.equal(runtime.model.settings.light, true);
+  assert.equal(runtime.frame.get(99, 0).bg, '#fcf5f2');
+
   await runtime.press('\x1b[B');
   await runtime.press('\r');
-  assert.equal(runtime.model.settings.pageModels.workspace.blinkRate, 0.1);
+  assert.equal(runtime.model.settings.cursor.blinkRate, 0.1);
   await runtime.press('\x1b[B');
   await runtime.press('\r');
-  assert.equal(runtime.model.settings.pageModels.workspace.shape, 'box');
+  assert.equal(runtime.model.settings.cursor.shape, 'box');
   await runtime.press('\x1b[B');
   await runtime.press('\r');
-  assert.equal(runtime.model.settings.pageModels.workspace.effect, 'alpha ease-in');
+  assert.equal(runtime.model.settings.cursor.effect, 'alpha ease-in');
 });

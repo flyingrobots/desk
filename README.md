@@ -22,7 +22,7 @@ For TypeScript development, run `npm run dev` after the initial build. Run
 
 Press `i` to open the prompt. Press `Enter` to submit it through Rust and briefly display it in the starfield. Use `Shift+Enter` for a new line, or `Ctrl+O` in terminals that send the same key for both Enter combinations. The composer shows up to six rows around the cursor. Press `Esc` to close it and retain the draft.
 
-Open `F2` settings to cycle **Cursor Appearance** options. Set the blink rate from 0 (solid) to 1 (fastest), choose bar, box or underscore, and pick alpha ease-in or ease-out. Press `F2` or `Esc` to close settings. Use `Ctrl+C` to quit.
+Press `F2` to slide open Settings from the left. Cycle **Cursor Appearance** options. Set the blink rate from 0 (solid) to 1 (fastest), choose bar, box or underscore, and pick alpha ease-in or ease-out. Press `F2` or `Esc` to close settings. Press `~` to toggle the workspace FPS meter. Use `Ctrl+C` to quit.
 
 Press `F5` to open the debug command palette. Choose **Theme Playground** to browse the active theme’s colors and token names. Scroll with the arrow keys or Page Up and Page Down. Press `Esc` to return to the workspace.
 
