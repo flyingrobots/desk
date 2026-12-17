@@ -39,7 +39,7 @@ export function lowerWorkspace(scene: UiSceneIr = workspaceScene) {
   if (draftBinding === undefined) throw new Error('The TextEntry root requires a draft binding.');
 
   const draftPath = draftBinding.source.path;
-  return (ctx: BijouContext, columns: number, rows: number, state: Readonly<Record<string, string>>, cursor: number, backdrop?: Surface, appearance: CursorAppearance = defaultCursor, cursorTime = 0, focused = true) => {
+  return (ctx: BijouContext, columns: number, rows: number, state: Readonly<Record<string, string>>, cursor: number, backdrop?: Surface, appearance: CursorAppearance = defaultCursor, cursorTime = 0, focused = true, progress = 1) => {
     const draft = state[draftPath];
     if (draft === undefined) throw new Error('The workspace state is missing its bound draft.');
     const screen = backdrop ?? createWorkspaceSurface(ctx, columns, rows);
@@ -47,7 +47,9 @@ export function lowerWorkspace(scene: UiSceneIr = workspaceScene) {
       config: { ctx, columns, rows, cursor: appearance, cursorTime, focused },
       slots: { draft: splitDraft(draft, cursor) },
     });
-    screen.blit(entry, 0, rows - entry.height);
+    // The composer enters slowly, then reverses the same curve when dismissed.
+    const visible = Math.round(entry.height * progress ** 2);
+    if (visible > 0) screen.blit(entry, 0, rows - visible, 0, 0, entry.width, visible);
     return screen;
   };
 }

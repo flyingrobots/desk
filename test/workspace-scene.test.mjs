@@ -10,8 +10,8 @@ test('lowers the draft binding to the bottom text-entry block', () => {
   const ctx = initDefaultContext({ mode: 'interactive' });
   const screen = lowerWorkspace()(ctx, 20, 8, { draft: 'Hello' }, 5);
   const row = screen.getRow(6).map((cell) => cell.char).join('');
-  assert.match(row, /^> Hello▏ +$/u);
-  assert.equal(screen.get(7, 6).char, '▏');
+  assert.match(row, /^:: Hello▏ +$/u);
+  assert.equal(screen.get(8, 6).char, '▏');
   for (const y of [5, 7]) {
     assert.ok(screen.getRow(y).every(({ char, bg }) => char === ' ' && bg === ctx.surface('secondary').bg));
   }
@@ -32,9 +32,9 @@ test('uses the active theme for the canvas, editor, and focused text', () => {
     assert.equal(screen.get(0, 0).bg, theme.surface.primary.bg);
     assert.equal(screen.get(0, 6).fg, theme.semantic.accent.hex);
     assert.equal(screen.get(0, 6).bg, theme.surface.secondary.bg);
-    assert.equal(screen.get(1, 6).fg, theme.surface.secondary.hex);
-    assert.equal(screen.get(1, 6).bg, theme.surface.secondary.bg);
-    assert.equal(screen.get(7, 6).char, '▏');
+    assert.equal(screen.get(2, 6).fg, theme.surface.secondary.hex);
+    assert.equal(screen.get(2, 6).bg, theme.surface.secondary.bg);
+    assert.equal(screen.get(8, 6).char, '▏');
   }
 });
 

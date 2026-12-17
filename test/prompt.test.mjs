@@ -25,7 +25,7 @@ test('the composer caps its visible rows while retaining a long draft and cursor
   const draft = Array.from({ length: 900 }, (_, i) => `line ${i}`).join('\n');
   const screen = lowerWorkspace()(ctx, 30, 18, { draft }, draft.length);
   assert.equal(screen.get(0, 9).bg, ctx.surface('primary').bg);
-  assert.equal(screen.get(0, 11).char, '>');
+  assert.equal(screen.get(0, 11).char, ':');
   assert.match(screen.getRow(16).map(({ char }) => char).join(''), /line 899▏/u);
 });
 
@@ -34,29 +34,29 @@ test('the composer wraps whole words and splits only tokens wider than a row', (
   const render = lowerWorkspace();
   const line = (screen, y) => screen.getRow(y).map(({ char }) => char).join('').trimEnd();
   const draft = 'hello galaxy';
-  const wrapped = render(ctx, 11, 6, { draft }, draft.length);
-  assert.equal(line(wrapped, 3), '> hello');
-  assert.equal(line(wrapped, 4), '  galaxy▏');
+  const wrapped = render(ctx, 12, 6, { draft }, draft.length);
+  assert.equal(line(wrapped, 3), ':: hello');
+  assert.equal(line(wrapped, 4), '   galaxy▏');
 
   const fullWidth = 'hi abcdefghi';
-  const middle = render(ctx, 11, 6, { draft: fullWidth }, 6);
-  assert.equal(line(middle, 3), '> hi');
-  assert.equal(line(middle, 4), '  abcdefghi');
+  const middle = render(ctx, 12, 6, { draft: fullWidth }, 6);
+  assert.equal(line(middle, 3), ':: hi');
+  assert.equal(line(middle, 4), '   abcdefghi');
 
   const long = 'abcdefghijklmnop';
-  const split = render(ctx, 11, 6, { draft: long }, long.length);
-  assert.equal(line(split, 3), '> abcdefghi');
-  assert.equal(line(split, 4), '  jklmnop▏');
+  const split = render(ctx, 12, 6, { draft: long }, long.length);
+  assert.equal(line(split, 3), ':: abcdefghi');
+  assert.equal(line(split, 4), '   jklmnop▏');
 
   const explicit = 'abcdefghi \nlast';
-  const withNewline = render(ctx, 11, 6, { draft: explicit }, explicit.length);
-  assert.equal(line(withNewline, 3), '> abcdefghi');
-  assert.equal(line(withNewline, 4), '  last▏');
+  const withNewline = render(ctx, 12, 6, { draft: explicit }, explicit.length);
+  assert.equal(line(withNewline, 3), ':: abcdefghi');
+  assert.equal(line(withNewline, 4), '   last▏');
 
   const wide = 'four 世界';
-  const graphemes = render(ctx, 10, 6, { draft: wide }, wide.length);
-  assert.equal(line(graphemes, 3), '> four');
-  assert.match(line(graphemes, 4), /^  世 ?界 ?▏$/u);
+  const graphemes = render(ctx, 11, 6, { draft: wide }, wide.length);
+  assert.equal(line(graphemes, 3), ':: four');
+  assert.match(line(graphemes, 4), /^   世 ?界 ?▏$/u);
 });
 
 test('submit clears the prompt and the centered confirmation fades', async (t) => {
@@ -89,9 +89,13 @@ test('submit clears the prompt and the centered confirmation fades', async (t) =
   assert.deepEqual(sent, ['A\nB']);
   assert.equal(runtime.model.text, '');
   assert.equal(runtime.frame.get(39, 11).char, 'A');
+  assert.equal(runtime.frame.get(38, 10).char, '┌');
+  assert.equal(runtime.frame.get(40, 13).char, '┘');
   const ink = runtime.frame.get(39, 11).fg;
+  const borderInk = runtime.frame.get(38, 10).fg;
   await runtime.pulse(1.7);
   assert.notEqual(runtime.frame.get(39, 11).fg, ink);
+  assert.notEqual(runtime.frame.get(38, 10).fg, borderInk);
   await runtime.pulse(0.8);
   assert.equal(runtime.model.flash, undefined);
 });
@@ -102,9 +106,36 @@ test('cursor shapes and blink easing are distinct', () => {
   const state = { draft: '' };
   const underline = render(ctx, 30, 8, state, 0, undefined, { ...defaultCursor, shape: 'underscore' });
   const box = render(ctx, 30, 8, state, 0, undefined, { ...defaultCursor, shape: 'box' });
-  assert.equal(underline.get(2, 6).char, '▁');
-  assert.notEqual(box.get(2, 6).bg, ctx.surface('secondary').bg);
+  assert.equal(underline.get(3, 6).char, '▁');
+  assert.notEqual(box.get(3, 6).bg, ctx.surface('secondary').bg);
   assert.equal(cursorAlpha(defaultCursor, 9), 1);
   assert.equal(cursorAlpha({ ...defaultCursor, blinkRate: 1, effect: 'alpha ease-in' }, 0), 0);
   assert.equal(cursorAlpha({ ...defaultCursor, blinkRate: 1, effect: 'alpha ease-out' }, 0), 1);
+});
+
+test('the padded composer slides up and reverses smoothly on dismissal', async (t) => {
+  const ctx = initDefaultContext();
+  const engine = { subscribeToDraft: () => ({ dispose() {} }) };
+  const runtime = await testRuntime(createDeskApp(ctx, engine), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(80, 24);
+  const bottom = () => runtime.frame.get(0, 23).bg;
+  const sky = bottom();
+
+  await runtime.press('i');
+  assert.equal(bottom(), sky);
+  await runtime.pulse(0.125);
+  assert.notEqual(bottom(), sky);
+  assert.equal(runtime.frame.get(0, 22).bg, sky);
+  await runtime.pulse(0.125);
+  assert.equal(runtime.frame.get(0, 22).char, ':');
+  assert.equal(runtime.frame.get(1, 22).char, ':');
+
+  await runtime.press('\x1b');
+  assert.notEqual(bottom(), sky);
+  await runtime.pulse(0.125);
+  assert.notEqual(bottom(), sky);
+  assert.equal(runtime.frame.get(0, 22).bg, sky);
+  await runtime.pulse(0.125);
+  assert.equal(bottom(), sky);
 });

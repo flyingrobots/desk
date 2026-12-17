@@ -155,7 +155,7 @@ export const textEntryBlock = defineBlock<TextEntryConfig, Surface>({
     const { ctx, columns, rows } = config;
     if (columns === 0 || rows === 0) return { output: createSurface(0, 0) };
     const padding = rows >= 3 ? 1 : 0;
-    const prefix = columns >= 3 ? '> ' : columns === 2 ? '>' : '';
+    const prefix = ':: '.slice(0, Math.max(0, columns - 1));
     const width = Math.max(1, columns - prefix.length);
     const { lines, cursor } = layoutDraft(
       draft, width, Math.max(1, Math.min(MAX_COMPOSER_ROWS, rows - 2 * padding)), config.focused !== false && config.cursor.shape === 'bar',
@@ -168,7 +168,7 @@ export const textEntryBlock = defineBlock<TextEntryConfig, Surface>({
     const output = stringToSurface(blank + text + blank, columns, lines.length + 2 * padding);
     output.fill({ char: ' ', fg: field.hex, bg: field.bg, empty: false, opacity: 1 },
       0, 0, output.width, output.height, { fg: true, bg: true, alpha: true });
-    if (prefix !== '') output.set(0, padding, { char: '>', fg: accent.hex, bg: field.bg });
+    output.fill({ char: ' ', fg: accent.hex }, 0, padding, Math.min(2, prefix.length), 1, { fg: true });
 
     const x = cursor.column + prefix.length;
     const y = cursor.row + padding;

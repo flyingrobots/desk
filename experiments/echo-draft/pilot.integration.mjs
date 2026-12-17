@@ -28,12 +28,14 @@ test('Desk renders the Echo reading and recovers a dropped publication without a
   try {
     runtime = await testRuntime(app, { ctx, width: 80, height: 24 });
     await runtime.press('i');
+    await runtime.pulse(0.25);
     await runtime.press('D');
     assert.equal(runtime.model.text, 'D');
-    assert.match(runtime.frame.getRow(22).map(({ char }) => char).join(''), /^> D/u);
+    assert.match(runtime.frame.getRow(22).map(({ char }) => char).join(''), /^:: D/u);
     await runtime.press('\x1b');
     await runtime.press('i');
-    assert.match(runtime.frame.getRow(22).map(({ char }) => char).join(''), /^> D/u);
+    await runtime.pulse(0.25);
+    assert.match(runtime.frame.getRow(22).map(({ char }) => char).join(''), /^:: D/u);
     await runtime.press('\x7f');
     assert.equal(runtime.model.text, '');
     const changes = runtime.messages.filter(({ type }) => type === 'draft.changed');

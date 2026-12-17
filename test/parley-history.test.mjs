@@ -119,6 +119,7 @@ test('animates the history panel beside the editor and keeps older records ancho
 
   await runtime.press('\t');
   await runtime.press('i');
+  await runtime.pulse(0.25);
   assert.equal(runtime.frame.get(49, 23).bg, DESK_CHARCOAL.surface.secondary.bg);
   assert.equal(runtime.frame.get(50, 23).char, '│');
   await runtime.press('\x1b');
@@ -127,6 +128,7 @@ test('animates the history panel beside the editor and keeps older records ancho
   await runtime.pulse(0.25);
   assert.doesNotMatch(rowText(runtime.frame, 1), /Records/u);
   await runtime.press('i');
+  await runtime.pulse(0.25);
   assert.equal(runtime.frame.get(99, 23).bg, DESK_CHARCOAL.surface.secondary.bg);
 });
 

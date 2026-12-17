@@ -32,7 +32,7 @@ test('the editor draws over the starfield on the same workspace surface', () => 
   const top = screen.getRow(0);
   const withEditor = lowerWorkspace()(ctx, 80, 24, { draft: 'Desk' }, 4, screen);
   assert.deepEqual(withEditor.getRow(0), top);
-  assert.match(withEditor.getRow(22).map(({ char }) => char).join(''), /^> Desk▏ +$/u);
+  assert.match(withEditor.getRow(22).map(({ char }) => char).join(''), /^:: Desk▏ +$/u);
 });
 
 test('the torus arrives from distance 50 and settles monotonically at its target', () => {

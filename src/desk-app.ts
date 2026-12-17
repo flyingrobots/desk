@@ -18,6 +18,7 @@ import {
   drawSettings, initialSettings, moveSettings, selectSettingsRow, settingsContext,
   settingsKey, settingsWidths, slideSettings, type SettingsPanel,
 } from './ui/settings.js';
+import { drawerProgress } from './ui/drawer-motion.js';
 import { arrivingKnotDistance, drawTorusKnot, KNOT_ARRIVAL_SECONDS } from './ui/torus-knot.js';
 import { paintStarfield, STARFIELD_FRAME_SECONDS } from './ui/starfield.js';
 import { cycleView, dismissView, focusView, initialViewFocus, type ViewFocus } from './ui/view-focus.js';
@@ -42,6 +43,7 @@ interface Model {
   history: HistoryPanel;
   focus: ViewFocus;
   cursorTime: number;
+  composerProgress: number;
   flash?: { text: string; age: number } | undefined;
 }
 
@@ -94,7 +96,7 @@ export function createDeskApp(
       return [{
         columns: ctx.runtime.columns, rows: ctx.runtime.rows, text: '', cursor: 0,
         editorLayer: undefined, settings: initialSettings, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, knotArrivalTime: 0,
-        history: initialHistoryPanel, focus: initialViewFocus, cursorTime: 0,
+        history: initialHistoryPanel, focus: initialViewFocus, cursorTime: 0, composerProgress: 0,
       }, [(emit) => engine.subscribeToDraft(emit)]];
     },
     update: (msg, model) => {
@@ -119,6 +121,8 @@ export function createDeskApp(
           const age = model.flash.age + msg.dt;
           next = { ...next, flash: age >= PROMPT_FLASH_SECONDS ? undefined : { ...model.flash, age } };
         }
+        const composerProgress = drawerProgress(model.editorLayer !== undefined, model.composerProgress, msg.dt);
+        if (composerProgress !== model.composerProgress) next = { ...next, composerProgress };
         const appearance = model.settings.cursor;
         if (model.focus.active === 'main' && model.editorLayer !== undefined && appearance.blinkRate > 0) {
           next = { ...next, cursorTime: model.cursorTime + msg.dt };
@@ -309,9 +313,10 @@ export function createDeskApp(
           ...knot, distance: arrivingKnotDistance(knot.distance, model.knotArrivalTime),
         });
         if (model.flash !== undefined) drawPromptFlash(activeContext, workspace, model.flash.text, model.flash.age);
-        if (editorLayer !== undefined) {
+        if (model.composerProgress > 0) {
           renderWorkspace(activeContext, layout.workspace, rows, { draft: text }, cursor, workspace,
-            model.settings.cursor, model.cursorTime, model.focus.active === 'main');
+            model.settings.cursor, model.cursorTime, editorLayer !== undefined && model.focus.active === 'main',
+            model.composerProgress);
         }
       }
       if (model.fps !== undefined && rows > 0 && layout.workspace > 0) {
