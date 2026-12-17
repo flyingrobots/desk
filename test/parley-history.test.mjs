@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -44,7 +44,6 @@ test('reads newest complete records across history segments and sees subsequent 
   });
   process.env.XDG_STATE_HOME = root;
   process.env.PARLEY_VOUS_HISTORY = 'off';
-  const { mkdir } = await import('node:fs/promises');
   const fallback = join(root, 'parley-vous', 'history');
   await mkdir(fallback, { recursive: true });
   await writeFile(join(fallback, '2026-12-16.jsonl'), entry('enabled') + '\n');

@@ -61,7 +61,7 @@ test('status emits a schema-valid Rust/Wasm result and receipt', (t) => {
 });
 
 const echoBuild = new URL('../target/desk-echo/index.cjs', import.meta.url);
-test('status checks the opt-in Echo/Wasm engine', { skip: !existsSync(echoBuild) }, (t) => {
+test('status checks the Echo/Wasm engine', { skip: !existsSync(echoBuild) }, (t) => {
   verifyStatus(t, 'echo-wasm', '1');
 });
 
@@ -143,9 +143,9 @@ test('live Desk writes one Parley-vous artifact per Echo commit even after a pub
   const names = readdirSync(receipts);
   assert.equal(names.length, 1);
   const receipt = records(readFileSync(join(receipts, names[0]), 'utf8'));
-  const history = receipt[0].paths.history;
-  assert.equal(history, join(cwd, 'state', 'parley-vous', 'history', history.split('/').at(-1)));
-  assert.deepEqual(records(readFileSync(history, 'utf8')), receipt);
+  const dir = join(cwd, 'state', 'parley-vous', 'history');
+  const history = readdirSync(dir).sort().flatMap(file => records(readFileSync(join(dir, file), 'utf8')));
+  assert.deepEqual(history, receipt);
   const ticks = receipt.filter((record) => record._schema.id === 'desk.echo.tick');
   assert.deepEqual(ticks.map((tick) => tick.worldlineTickAfter), ['1', '2']);
   assert.deepEqual(ticks.map((tick) => tick.insertedBytes), [1, 2]);
@@ -180,6 +180,23 @@ test('interactive history keeps recording after the first Echo session fills', (
     assert.equal(ticks.length, 260);
     assert.equal(draft.text, '259');
     assert.equal(draft.commitId, ticks.at(-1).commitId);
+  } finally {
+    subscription.dispose();
+    engine.dispose();
+  }
+});
+
+test('interactive recording resumes when an oversized draft is cleared', () => {
+  const ticks = [];
+  const engine = openDraftEngine(tick => ticks.push(tick));
+  let draft;
+  const subscription = engine.subscribeToDraft(value => { draft = value; });
+  try {
+    for (const text of ['x'.repeat(256 * 1024 + 1), '', 'next']) {
+      engine.dispatch({ type: 'draft.replace', text, basis: draft.basis });
+    }
+    assert.equal(ticks.length, 1);
+    assert.equal(ticks[0].insertedBytes, 4);
   } finally {
     subscription.dispose();
     engine.dispose();
