@@ -115,9 +115,9 @@ export function drawTorusKnot(ctx: BijouContext, screen: Surface, seconds: numbe
   }
 
   const field = ctx.surface('primary');
-  const accent = ctx.semantic('accent');
+  const success = ctx.semantic('success');
   const shades = Array.from({ length: 8 }, (_, level) => mix(
-    { hex: field.bg ?? field.hex }, mix(accent, field, 0.35 * (level / 7)), 0.38 + 0.62 * (level / 7),
+    { hex: field.bg ?? field.hex }, success, 0.38 + 0.62 * (level / 7),
   ).hex);
   const left = Math.floor((screen.width - columns) / 2);
   const top = Math.floor((screen.height - rows) / 2);
