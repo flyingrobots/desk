@@ -2,19 +2,23 @@
 title: "RFC 0008: Witnessed Delegation and Handoff"
 summary: "Bind delegated work to retained inputs, independently evaluated authority and evidence of each lifecycle transition."
 type: rfc
-status: proposed
+status: accepted
+edition: "Editor’s Edition"
+accepted: 2026-12-17
 visibility: private
 created: 2026-12-17
-related: [0003-echo-application-execution.md, 0005-agent-execution-model.md, 0007-context-assembly-and-cognitive-continuity.md]
+related: [adr-witnessed-delegation-and-handoff.md, 0003-echo-application-execution.md, 0005-agent-execution-model.md, 0007-context-assembly-and-cognitive-continuity.md]
 ---
 
 # RFC 0008 · Witnessed Delegation and Handoff
 
-**Draft for ratification review.** James Ross approved the architectural direction and requested the amendments reflected here. Implementation remains deferred.
+**Editor’s Edition · Accepted December 17, 2026 · Design only**
 
-James Ross authorized an Ambyte experiment and asked Codex to relay the instructions. The coordinator put the full handoff in a temporary Markdown file and started a fresh Codex task with a reference to it. The agent could proceed, but Desk had no durable answer to a basic question. Which exact instructions did that invocation accept, and under which grants?
+A coordinator can prove it launched a child thread. The child can return a useful report. Even then, the coordinator may be unable to answer two basic questions. Which instructions did the child accept? What was it allowed to do?
 
-**Decision requested.** Adopt retained, immutable handoffs, independently evaluated delegation and separate evidence for acknowledgment, acceptance, execution and validation. Review the protocol and fixture before authorizing implementation.
+Desk will retain the handoff before dispatch, identify the invocation that acknowledges it and require the receiving host to enforce the grant for each consequential operation. Each observer must be able to tell which parts of that history are established and which remain unknown.
+
+The [acceptance ADR](adr-witnessed-delegation-and-handoff.md) records this decision. Implementation and execution of the proposed experiment remain deferred.
 
 ## Contents
 
@@ -29,13 +33,13 @@ James Ross authorized an Ambyte experiment and asked Codex to relay the instruct
 
 ## 1. The Ambyte handoff
 
-The originating principal was James. The coordinator was the current Codex invocation. A new Codex thread received the reference for the two-stage witness. The experiment allowed fixtures and a harness across Ambyte, Echo and Desk. It deferred production changes and required missing evidence to remain visible even if the experiment failed.
+The originating principal was James. A Codex invocation coordinated the work. A new Codex thread received the reference for the two-stage witness. The experiment allowed fixtures and a harness across Ambyte, Echo and Desk. It deferred production changes and required missing evidence to remain visible even if the experiment failed.
 
 | Evidence level | What the coordinator could establish |
 | --- | --- |
 | Observed | The coordinator wrote the instruction file, submitted its path in a new task request and received a thread UUID. The thread later showed a distinct turn ID and completion status. |
 | Reported | The child reported reusing the UTF-8 witness, encountering and retrying a classifier build failure, then exercising isolated controls. Its final report called the witness inconclusive. |
-| Verified by the coordinator | The handoff file was readable at review and locally hashed. The coordinator read the child's final report and its verification matrix. The earlier launch request carried a path and instructions, without that digest. |
+| Verified by the coordinator | The handoff file was readable at review and locally hashed. The coordinator read the child’s report, moved the private bundle into retained storage and checked all four package and report file checksums. The earlier launch request carried a path and instructions, without that digest. |
 | Unknown or outside this check | Whether the child loaded the exact bytes later hashed, when it accepted the work, and which host-enforced grants it received. The coordinator did not replay the trial or independently validate its conclusions. |
 
 _Table 1. Evidence from the original handoff. A launch receipt, child report and independent result validation establish different facts._
@@ -46,20 +50,26 @@ The thread UUID locates a conversation. The turn ID identifies a particular atte
 
 Retain exact handoff bytes before dispatch. Bind their digest with the format, version, byte length and digest algorithm. Use immutable references for evidence or attachments and describe which are required before acceptance. Keep storage locators replaceable and scoped to the observer. A locator may expire while the artifact identity remains stable.
 
-The handoff carries the following information.
+The handoff records the following facts. An instruction can request authority. Only the corresponding grant can convey it.
 
-- Objective, acceptance criteria, proposed operations, authorized targets, required evidence and conditions for stopping or requesting review.
+- Objective, acceptance criteria, proposed operations, requested targets, required evidence and conditions for stopping or requesting review.
 - Originating principal, delegator, intended participant, parent delegation and parent invocation. A root handoff explicitly identifies its originating decision.
 - Requested grants and authoritative grant references, plus time, resource and subdelegation limits.
 - Relevant case and history basis, required sources, retention policy and disclosure scope.
 
 Desk assigns a delegation identity and a fresh invocation identity for every attempt. Each child delegation references its exact parent delegation and the parent invocation that proposed it. Reissuing work to a new participant or changing its instructions creates a new record linked to what it supersedes. Keep earlier bytes and outcomes under the retention policy.
 
-A child acknowledges the exact artifact by recomputing its digest from the resolved bytes and returning a receipt with the digest, delegation ID, invocation ID, participant identity and required attachment dispositions. Bind that receipt to the authenticated invocation channel. An echo of an expected digest is only a claim unless the host can establish a trusted read or verification step. Even a trusted read establishes byte delivery and verification, with comprehension left unobserved.
+A child resolves the retained bytes, recomputes their digest and acknowledges the handoff over a channel authenticated to its invocation. The receipt binds the delegation, invocation, participant, handoff digest and disposition of each required attachment. A change to any required input invalidates that acknowledgment for the changed handoff.
+
+Distinguish a participant’s attestation from a host-verified read. A child can repeat a supplied digest without loading the artifact. Record the attestation as a claim. For the first experiment, require a trusted verifier to check the resolved bytes and required attachments for that invocation before acceptance. Even a verified read leaves comprehension unobserved.
+
+Under RFC 0007, Desk can capture the prompt passed to the CLI subprocess and the bytes returned. If the prompt contains only a path, capture establishes delivery of that path. A separate read record must establish delivery of its contents. The provider’s full request remains unknown unless the adapter exposes it.
 
 ## 3. Authority and component boundaries
 
-The originating authorization and each delegated grant travel as protected references. An authorized issuer creates the executable grant. Remit evaluates the proposed child grant against authenticated issuer and grantee identities, the parent lineage, current basis, target, operation, expiry, revocation and the remaining budget. A child receives only a subset of the currently valid authority of its parent, within any narrower policy at the target. Subdelegation requires an explicit grant. Reserve shared budgets atomically so concurrent children cannot each spend the same remainder. Fail closed when an authority decision or required ancestor cannot be established.
+The host authenticates identities and supplies the evidence for the decision. Remit evaluates the proposed delegation against that evidence, including the parent lineage, operation, target, basis, expiry, revocation and available budget. Only an authorized issuer can create an executable grant. The receiving host checks the grant at use.
+
+A child’s authority is bounded by its parent’s current delegable rights and the receiving host’s policy. Subdelegation requires explicit permission. Missing authority evidence blocks the dependent operation. The budget owner must reserve shared capacity atomically so two children cannot consume the same remainder. A Remit judgment alone makes no reservation.
 
 | Component | Responsibility |
 | --- | --- |
@@ -67,51 +77,62 @@ The originating authorization and each delegated grant travel as protected refer
 | Remit | Evaluate grants and lineage independently of the handoff's prose. Return an attributable evaluation based on supplied, authenticated evidence. |
 | Authorized issuer | Create executable grants within the issuer’s established authority. |
 | Ambyte and receiving host | Ambyte constrains execution. The receiving host enforces executable grants and resource bounds at the point of use and mediates external effects. |
-| Echo | Record lifecycle events and evidence references at committed positions. Preserve the distinction between a reported event and corroborating evidence. |
+| Echo | As the target history backend, record lifecycle events and evidence references at committed positions. Preserve the distinction between a reported event and corroborating evidence. |
 | Honest Librarian | Assemble scoped context from retained artifacts and identify material omissions under RFC 0007. |
 | Taskalisk | Track assignments, blockers and work status. Derive those views from supported transitions. |
 
-_Table 3.1. Proposed ports and ownership. The execution host enforces grants while the other components supply decisions, context and evidence._
+_Table 3.1. Responsibilities under the accepted design. The execution host enforces grants while the other components supply decisions, context and evidence._
 
-This division is a design proposal. Start with modules and authenticated ports where practical. A digest-matched handoff with a denied grant can be acknowledged and recorded while execution stays blocked. Evaluate authority again for consequential operations after a change of basis, expiry or revocation.
+A digest-matched handoff with a denied grant can be acknowledged and recorded while execution stays blocked. Evaluate authority again for consequential operations after a change of basis, expiry or revocation.
 
 ## 4. Lifecycle and evidence
 
-A lawful lifecycle is a partial order over events. The diagram shows causal prerequisites. Evidence can reach an observer in any order. For example, an execution receipt can arrive while acknowledgment evidence is still missing. Record the receipt and leave acknowledgment unknown. The receipt alone cannot establish an earlier transition or prove that all its prerequisites held.
-
-An observer derives its current assessment from available evidence and preserves the provenance of unresolved prerequisites. Later evidence can substantiate a missing transition or supersede a validation verdict through a new review record linked to the prior verdict. Both records retain their original basis.
-
-Every transition carries the delegation and attempt identities, the artifact digest, the causal predecessor, the actor, the authority decision where applicable and the evidence reference. Preserve repeated delivery as one transition using a stable event identity. A rejected transition can be recorded with its reason under the same disclosure policy.
+A delegation has three distinct orders. **Causal order** constrains what may lawfully happen. **Arrival order** describes when records reach an observer. **Review history** records what that observer could conclude at each evidence cut.
 
 ```mermaid
 flowchart TD
-    R["Retained artifact"] --> D["Dispatch registered"]
-    G["Current grant admitted by receiving host"] --> S["Execution started"]
-    D --> A["Digest acknowledged"]
-    A --> T["Task accepted"]
-    A --> N["Task declined"]
-    T --> S["Execution started"]
-    S --> O["Outcome recorded"]
-    O --> V["Result reviewed"]
-    E["Evidence available to observer"] -.-> C["Current assessment"]
-    V -.-> C
-    L["Later evidence"] -.-> W["Superseding review"]
-    V --> W
-    W -.-> C
+    R["Retain immutable handoff"] --> D["Register dispatch intent"]
+    D --> L["Launch attempt"]
+    L --> A["Verify acknowledgment"]
+    A --> T["Accept task"]
+    A --> N["Decline task"]
+    T --> S["Start execution"]
+    G["Host admits current grant"] --> S
+    S --> O["Record execution outcome"]
+    O --> V["Review result"]
 ```
 
-_Figure 4.1. Causal prerequisites and observer assessment. Solid arrows indicate prerequisites. Dashed arrows indicate inputs to review or assessment, independent of evidence arrival order._
+_Figure 4.1. The solid arrows show prerequisites for a conforming run. Execution requires both acceptance and current admission. The diagram does not prescribe delivery order._
+
+Each transition identifies the delegation, attempt, artifact digest, actor, relevant predecessors, evidence references and applicable authority decision. Use a stable event identity to deduplicate delivery. If the same identity arrives with conflicting content, retain the discrepancy for review. A later record cannot silently replace an earlier one.
 
 | Transition | Evidence required |
 | --- | --- |
-| Dispatch registered | Durable artifact reference, intended recipient, attempt identity and launch disposition. |
-| Digest acknowledged | Verified read or attributed child attestation, explicitly labeled by strength, bound to digest and invocation. |
-| Task accepted or declined | Explicit participant disposition bound to the acknowledged artifact. Acceptance records proposed scope and any prerequisites. |
-| Execution started | Host admission or an independently attributable execution-start record with an active grant. Agent progress text can be retained as a report. |
-| Outcome recorded | Original execution evidence or protected references, including failures, resource use, side-effect dispositions and unresolved observations. |
-| Result reviewed | Reviewer identity, acceptance criteria, evidence assessed and a verdict such as satisfied, refuted or inconclusive. |
+| Dispatch intent registered | Durable handoff reference, intended participant and reserved attempt identity, persisted before launch. |
+| Launch observed | Attributable launch-host disposition linked to the attempt. A lost response leaves launch uncertain. |
+| Digest acknowledged | Invocation-bound acknowledgment with evidence strength and required attachment dispositions. Apply the verification threshold in §2. |
+| Task accepted or declined | Explicit participant decision bound to the acknowledged artifact, with scope and prerequisites. |
+| Operation admitted | Receiving host’s decision for the grant, operation, target and current basis, including any required reservation. |
+| Execution started | Attributable start evidence for that operation and attempt. Admission alone leaves start unknown. |
+| Outcome recorded | Original result or failure evidence, resource use, external dispositions and outstanding uncertainty. |
+| Result reviewed | Reviewer identity, criteria, evidence basis and a supported verdict for each criterion. |
 
-_Table 4.1. Transition evidence. Completion of a process leaves the validation verdict open until review._
+_Table 4.1. A single authenticated record may substantiate several facts when it explicitly witnesses each one. No transition follows solely from a later status label._
+
+### When evidence arrives out of order
+
+An observer may receive a valid execution receipt before it receives acknowledgment evidence. Preserve both the observed execution and the gap. Do not discard the receipt or backfill missing transitions.
+
+| Evidence received | What the observer may conclude |
+| --- | --- |
+| Execution receipt only | Execution is evidenced. Acknowledgment, acceptance and lawful prerequisites remain unresolved unless independently established. |
+| Matching verified acknowledgment arrives | The acknowledgment is now supported. Acceptance still requires a disposition. Check causal precedence independently of arrival time. |
+| Acceptance and grant evidence arrive | Evaluate whether both held when execution began. A grant issued afterward cannot legitimize an earlier start. |
+| A later review finds contradictory evidence | Link a superseding verdict to the earlier review. Preserve both evidence cuts, reviewers and reasons. |
+
+_Table 4.2. Recompute the assessment from available evidence. Preserve what the earlier observer could know._
+
+Missing evidence and evidence of a violation require different findings. If trusted records establish that execution preceded acceptance, record the breach. If order cannot be established, record the unresolved prerequisite.
 
 Stop requests, revocations, expiry and infrastructure failures are recorded at the boundary that observed them. Report stop requested and stop confirmed separately. Distinguish rejected authorization, declined work, failed execution and unresolved external disposition.
 
@@ -125,18 +146,20 @@ If bytes are unavailable, record the gap and halt work that depends on them. If 
 
 A path-based relay is easy to start and useful for local coordination. Its contents can change or disappear, and neither delivery nor authority has durable evidence. Putting the full prompt inline improves capture but still leaves grants and execution status implicit. A retained artifact with an attributable receipt adds storage, access control and another transition. It supports later byte comparison and partial recovery.
 
-Recommend the retained artifact and explicit transitions. Reuse existing owner-defined record formats where they carry the required facts. Defer a shared wire format, digest-domain registration, retention duration and cross-host trust policy until the boundaries have been reviewed. Access to the evidence must respect current disclosure rules, including for evidence metadata.
+Desk accepts the storage and coordination costs of retained artifacts and explicit transitions. Reuse existing owner-defined record formats where they carry the required facts. Defer a shared wire format, digest-domain registration, retention duration and cross-host trust policy until the boundaries have been reviewed. Access to the evidence must respect current disclosure rules, including for evidence metadata.
 
 ## 7. Acceptance cases
 
-The first prospective experiment should reproduce the Ambyte relay with synthetic grants and record a complete lifecycle. The following controls must make their own evidence available for review.
+If separately authorized, the first experiment should reproduce the Ambyte relay with synthetic grants and record a complete lifecycle. The following controls must make their own evidence available for review.
 
 - Compare a correctly retained handoff with a changed byte, a missing attachment and an acknowledgment replayed from another invocation. Keep acceptance blocked for each failed control.
 - Grant an experimental operation through a valid lineage. Try the same request with prose purporting to expand repository, operation or budget scope. Admission must enforce the grant, including under concurrent child requests.
-- Launch a child that never acknowledges, one that acknowledges and declines, and one that accepts but loses authority before starting. Each must remain distinguishable from execution.
+- Launch a child that never acknowledges, one that acknowledges and declines, one that accepts but loses authority before starting, and one admitted by the host that never starts. Each must remain distinguishable from execution.
 - Lose notification after start and interrupt an effect with uncertain disposition. Reconcile without a duplicate launch or effect. Show that transcript replay schedules nothing.
 - Deliver an execution receipt before acknowledgment evidence. Keep acknowledgment unknown, then recompute the assessment when its evidence arrives. Supersede a validation verdict with a linked review after contradictory evidence arrives. Preserve both assessments and their bases.
 - Return an inconclusive experiment and a claimed success that lacks required evidence. Preserve both outcomes and their raw evidence. The validation record must reflect which criteria the evidence supports.
+- Replay the same evidence in different arrival orders. At equal evidence cuts, require equivalent assessments under the same review policy. Preserve the different arrival histories.
+- Present a grant issued after the recorded start. Require a violation finding when ordering is proven and an unresolved finding when it is unknown.
 
 Compare actual observations and receipts with these expectations. A convincing agent claim earns the evidentiary weight of a report. Independent validation requires the corresponding evidence and review.
 
@@ -148,4 +171,4 @@ Compare actual observations and receipts with these expectations. A convincing a
 
 ### Colophon
 
-James Ross requested this draft after observing the Ambyte witness handoff. Codex drafted it from the conversation, launch receipt, child thread and private witness report. This RFC records no implementation authorization.
+James Ross requested this RFC after the Ambyte two-stage interface experiment. The fixture draws on the coordinator’s account and the child’s report. The prospective controls have not been run for this edition.
