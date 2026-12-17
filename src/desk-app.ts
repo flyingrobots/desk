@@ -126,7 +126,8 @@ export function createDeskApp(
       if (isMouseMsg(msg) && model.history.open && model.palette === undefined
         && model.view === 'workspace' && !model.settings.settingsOpen) {
         const { visible } = historyWidths(model.columns, model.history.progress);
-        if (msg.col >= model.columns - visible) {
+        const wheel = msg.action === 'scroll-up' || msg.action === 'scroll-down';
+        if (visible > 0 && (msg.col >= model.columns - visible || (wheel && model.editorLayer === undefined))) {
           const history = historyMouse(model.history, msg, model.rows);
           if (history !== undefined) {
             if (msg.action === 'press' && model.editorLayer !== undefined) {

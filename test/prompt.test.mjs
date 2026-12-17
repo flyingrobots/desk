@@ -5,11 +5,19 @@ import { testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from '../dist/desk-app.js';
 import { lowerWorkspace } from '../dist/ui/bijou-workspace.js';
 import { cursorAlpha, defaultCursor } from '../dist/ui/cursor-appearance.js';
-import { normalizeDeskKeys } from '../dist/ui/terminal-keys.js';
+import { createDeskInputNormalizer, normalizeDeskKeys } from '../dist/ui/terminal-keys.js';
 
 test('modified terminal Enter encodings insert a newline and preserve normal Enter', () => {
   assert.equal(normalizeDeskKeys('a\x1b[13;2ub\x1b[27;2;13~c\r'), 'a\x0fb\x0fc\r');
   assert.equal(normalizeDeskKeys('\x1b[112;5u\x1b[13u'), '\x10\r');
+});
+
+test('the terminal adapter reassembles split mouse packets without delaying Escape', () => {
+  const normalize = createDeskInputNormalizer();
+  assert.equal(normalize('j\x1b[<65;'), 'j');
+  assert.equal(normalize('44;5'), '');
+  assert.equal(normalize('M\x1b[<0;44;5M'), '\x1b[<65;44;5M\x1b[<0;44;5M');
+  assert.equal(normalize('\x1b'), '\x1b');
 });
 
 test('the composer caps its visible rows while retaining a long draft and cursor', () => {

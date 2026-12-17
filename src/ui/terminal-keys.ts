@@ -18,3 +18,15 @@ export function normalizeDeskKeys(raw: string): string {
       return sequence;
     });
 }
+
+/** Keep an incomplete SGR mouse report until the terminal supplies its final byte. */
+export function createDeskInputNormalizer(): (raw: string) => string {
+  let pending = '';
+  return (raw) => {
+    const input = pending + raw;
+    // A lone Escape must still reach Desk immediately. Buffer only after the SGR mouse prefix.
+    const partial = /\x1b\[<[\d;]{0,31}$/u.exec(input);
+    pending = partial?.[0] ?? '';
+    return normalizeDeskKeys(partial === null ? input : input.slice(0, partial.index));
+  };
+}

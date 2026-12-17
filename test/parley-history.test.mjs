@@ -72,7 +72,7 @@ test('animates the history panel beside the editor and keeps older records ancho
   assert.equal(runtime.frame.get(52, 3).char, ' ');
   assert.equal(runtime.frame.get(52, 10).char, '┌');
   assert.match(rowText(runtime.frame, 11), /record-1/u);
-  await runtime.step(mouseWheel('down', 80, 10));
+  await runtime.step(mouseWheel('down', 20, 10));
   assert.equal(runtime.frame.get(52, 17).char, '┌');
   assert.match(rowText(runtime.frame, 18), /record-2/u);
   const payload = rowText(runtime.frame, 19);
