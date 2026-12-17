@@ -1,0 +1,158 @@
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { isDeepStrictEqual, promisify } from 'node:util';
+import { openEchoDraftEngine } from './echo-draft-engine.js';
+import type { DraftChanged } from './desk-engine.js';
+import type { Change, Collaboration, ProjectFile, ProjectState, Tick } from './project.js';
+import { TOOL_NAME } from './pure-tool-protocol.js';
+
+const gate = '77518ff6c4ed26619ac38147008511dcabe7dcec15b2e01680463df899e9e7e7';
+const require = createRequire(import.meta.url);
+const hash = (text: string) => createHash('sha256').update(text).digest('hex');
+
+interface Event {
+  project: string;
+  previous: string;
+  actor: string;
+  change: Change;
+  invocation: string;
+}
+interface Entry { event: Event; admission: string; tick: Tick }
+
+async function admit(kit: string | undefined, event: Event, owner: string) {
+  if (event.change.action === 'activity') return '';
+  if (!kit) throw new Error('Project changes require the Desk SDK.');
+  const sdk = join(kit, 'sdk');
+  const artifacts = await Promise.all(['executable-operation-package', 'verification-report'].map(
+    async file => (await readFile(join(sdk, 'project', file + '.cbor'))).toString('hex')));
+  const change = hash(JSON.stringify(event));
+  const request = { actor: event.actor, owner, edit: event.change.action === 'edit', change };
+  const child = promisify(execFile)(join(sdk, 'desk-pure-tool'), [], { timeout: 8000, env: {} });
+  child.child.stdin?.on('error', () => { /* A failed evaluator cannot produce an accepted reply. */ });
+  child.child.stdin?.end(['run-sdk', ...artifacts, gate, JSON.stringify(request), ''].join('\n'));
+  const { stdout } = await child;
+  const { result } = JSON.parse(stdout);
+  if (result?.allowed !== true || result.change !== change) throw new Error('Only the author can edit this file. Fork it first.');
+  return gate;
+}
+
+// One bounded Echo text session per segment. The first event in the next
+// segment includes the preceding commit ID just like every other event.
+function session() {
+  let reading: DraftChanged | undefined;
+  let artifact: unknown;
+  const engine = openEchoDraftEngine(require('../target/desk-echo/index.cjs'), 'normal', tick => { artifact = tick; });
+  engine.subscribeToDraft(next => { reading = next; });
+  return {
+    close: () => engine.dispose(),
+    commit(text: string) {
+      artifact = undefined;
+      engine.dispatch({ type: 'draft.replace', basis: reading?.basis, text });
+      const tick = artifact as unknown as Tick | undefined;
+      if (tick?.posture !== 'committed' || !tick.commitId || tick.commitId !== reading?.commitId || reading.text !== text) {
+        throw new Error('Missing Echo commit or project readback. No local fallback.');
+      }
+      return tick;
+    },
+  };
+}
+
+function projectEvent(state: ProjectState, event: Event): ProjectFile | undefined {
+  const { actor, change } = event;
+  const tick = state.ticks.length + 1;
+  if (change.action === 'activity') return undefined;
+  const name = change.action === 'fork' ? change.target : change.name;
+  if (!TOOL_NAME.test(name)) throw new Error('Invalid project file name.');
+  const current = state.files.find(file => file.name === name);
+  const origin = 'revision' in change
+    ? state.history.find(file => file.name === change.name && file.revision === change.revision) : undefined;
+  if ('revision' in change && !origin) throw new Error('Unknown project revision.');
+  if (change.action === 'comment' && origin) {
+    if (!Number.isSafeInteger(change.line) || change.line < 1 || change.line > origin.source.split('\n').length
+      || !change.text.trim() || change.text.length > 2000) throw new Error('Invalid comment or line number.');
+    origin.comments.push({ author: actor, line: change.line, text: change.text });
+    return undefined;
+  }
+  if (change.action === 'edit') {
+    if (current !== origin) throw new Error('Stale revision. Read the latest file first.');
+    if (current?.author !== actor) throw new Error('Only the author can edit this file.');
+  } else if (current) throw new Error('Project file already exists. Edit your own revision or choose a new name.');
+  const source = 'source' in change ? change.source : origin?.source;
+  if (!source || Buffer.byteLength(source) > 66_000 || !source.isWellFormed()) throw new Error('Invalid or oversized source.');
+  const file = { name, source, tick, author: actor, comments: [], revision: (current?.revision ?? 0) + 1,
+    ...(change.action === 'fork' ? { parent: { name: change.name, revision: change.revision } } : {}) };
+  if (current) state.files[state.files.indexOf(current)] = file;
+  else state.files.push(file);
+  state.history.push(file);
+  return file;
+}
+
+export class Project {
+  constructor(private readonly root: string, private readonly kit: string | undefined, private readonly name = 'desk') {}
+
+  private pending = Promise.resolve();
+  private cached: ProjectState | undefined;
+  private host: ReturnType<typeof session> | undefined;
+
+  read() { return this.enqueue(); }
+  contribute(change: Collaboration) { return this.change('human:local', change); }
+  change(actor: string, change: Change, invocation = '') { return this.enqueue({ actor, change, invocation }); }
+
+  private enqueue(next?: Pick<Event, 'actor' | 'change' | 'invocation'>) {
+    const result = this.pending.then(() => this.replay(next));
+    this.pending = result.then(() => {}, () => {});
+    return result;
+  }
+
+  private async replay(next?: Pick<Event, 'actor' | 'change' | 'invocation'>) {
+    const state: ProjectState = this.cached ?? { name: this.name, files: [], history: [], ticks: [], activity: [] };
+    try {
+      await mkdir(this.root, { recursive: true, mode: 0o700 });
+      const count = (await readdir(this.root)).filter(key => /^\d+$/u.test(key)).length;
+      if (count < state.ticks.length) throw new Error('Project history shortened.');
+      for (let index = state.ticks.length + 1; index <= count + (next ? 1 : 0); index++) {
+        const folder = join(this.root, String(index));
+        const stored: Entry | undefined = index <= count ? JSON.parse(await readFile(join(folder, 'tick.json'), 'utf8')) : undefined;
+        const previous = state.ticks.at(-1)?.commitId ?? '';
+        const event = stored?.event ?? (next && { project: this.name, previous, ...next });
+        if (!event || event.project !== this.name || event.previous !== previous) throw new Error('Project causal chain mismatch.');
+        const { change, actor } = event;
+        const owner = state.files.find(file => file.name === change.name)?.author ?? actor;
+        const admission = stored ? stored.admission : await admit(this.kit, event, owner);
+        if (admission !== (change.action === 'activity' ? '' : gate)) throw new Error('Project lawpack mismatch.');
+        const file = projectEvent(state, event);
+        if ((index - 1) % 128 === 0) {
+          this.host?.close();
+          this.host = session();
+        }
+        const tick = this.host?.commit(JSON.stringify({ event, admission }));
+        if (!tick) throw new Error('Echo unavailable.');
+        if (stored) {
+          if (!isDeepStrictEqual(tick, stored.tick) || (file && await readFile(join(folder, file.name + '.ambyte'), 'utf8') !== file.source)) {
+            throw new Error('Echo project replay mismatch.');
+          }
+        } else {
+          const stage = await mkdtemp(join(this.root, '.pending-'));
+          try {
+            await writeFile(join(stage, 'tick.json'), JSON.stringify({ event, admission, tick }), { mode: 0o600 });
+            if (file) await writeFile(join(stage, file.name + '.ambyte'), file.source, { mode: 0o600 });
+            await rename(stage, folder);
+          } finally { await rm(stage, { recursive: true, force: true }); }
+        }
+        state.ticks.push(tick);
+        const detail = change.action === 'activity' ? change.detail : change.action + ' ' + (file?.name ?? change.name) + '.ambyte';
+        state.activity.push({ actor, text: '#' + index + ' ' + detail + ' · ' + tick.commitId.slice(0, 10) });
+      }
+      this.cached = state;
+      return structuredClone(state);
+    } catch (error) {
+      this.host?.close();
+      this.host = undefined;
+      this.cached = undefined;
+      throw error;
+    }
+  }
+}

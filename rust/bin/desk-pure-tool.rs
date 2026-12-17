@@ -5,6 +5,7 @@ use echo_edict_canonical::{
     digest_canonical_value_bytes_v1 as digest, encode_canonical_cbor_v1 as encode,
 };
 use warp_core::edict_pure::{EvaluationLimits, evaluate};
+mod sdk_values;
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
@@ -39,7 +40,7 @@ fn reference(hash: [u8; 32]) -> Value {
 }
 
 fn read_request() -> Result<Vec<u8>, io::Error> {
-    const LIMIT: u64 = 96 * 1024;
+    const LIMIT: u64 = 256 * 1024;
     let mut bytes = Vec::new();
     io::stdin().take(LIMIT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > LIMIT {
@@ -48,26 +49,25 @@ fn read_request() -> Result<Vec<u8>, io::Error> {
     Ok(bytes)
 }
 
-fn verify(package: &[u8], report: &[u8]) -> Result<[u8; 32], Box<dyn Error>> {
-    let artifact = decode(package)?;
+fn verify(artifact: &Value, report: &[u8], sdk: bool) -> Result<[u8; 32], Box<dyn Error>> {
     let report = decode(report)?;
-    let pin = digest("echo.operation-package/v1", &artifact)?;
+    let pin = digest("echo.operation-package/v1", artifact)?;
     let subject = field(&report, "executableSubject")?;
     let Value::Bytes(body) = field(subject, "bytes")? else {
         return Err(invalid("missing executable subject").into());
     };
     let body = decode(body)?;
-    let coordinate = text("jedit.text.replace_range@1.replaceRange");
-    if field(&artifact, "schema")? != &text("echo.operation-package/v1")
-        || field(&artifact, "package_kind")? != &text("compiler-produced-bounded-pure/v1")
-        || field(&artifact, "operation_coordinate")? != &coordinate
+    let coordinate = field(artifact, "operation_coordinate")?;
+    if field(artifact, "schema")? != &text("echo.operation-package/v1")
+        || field(artifact, "package_kind")? != &text("compiler-produced-bounded-pure/v1")
+        || (!sdk && coordinate != &text("jedit.text.replace_range@1.replaceRange"))
         || field(&report, "apiVersion")? != &text("echo.operation-package-verifier-report/v1")
         || field(&body, "apiVersion")? != &text("echo.executable-subject/v1")
         || field(&report, "outcome")? != &text("accepted")
         || field(field(&report, "package")?, "digest")? != &reference(pin)
         || field(field(subject, "reference")?, "digest")?
             != &reference(digest("echo.executable-subject/v1", &body)?)
-        || field(field(&body, "applicationResultProjection")?, "id")? != &coordinate
+        || field(field(&body, "applicationResultProjection")?, "id")? != coordinate
     {
         return Err(invalid("Echo report or pure-operation binding refused").into());
     }
@@ -86,35 +86,59 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mode = lines.next().ok_or_else(|| invalid("missing mode"))?;
     let package = hex::decode(lines.next().ok_or_else(|| invalid("missing package"))?)?;
     let report = hex::decode(lines.next().ok_or_else(|| invalid("missing report"))?)?;
-    if package.len() > 24_576 || report.len() > 4096 {
+    let sdk = matches!(mode, "verify-sdk" | "run-sdk");
+    let max_package_bytes = if sdk { 98_304 } else { 24_576 };
+    if package.len() > max_package_bytes || report.len() > 4096 {
         return Err(invalid("Echo artifact aperture exceeded").into());
     }
-    let pin = verify(&package, &report)?;
+    let artifact = decode(&package)?;
+    let pin = verify(&artifact, &report, sdk)?;
+    let signature = if sdk {
+        Some(sdk_values::interface(&artifact)?)
+    } else {
+        None
+    };
     let identity = hex::encode(pin);
     match mode {
         "verify" if lines.next().is_none() => println!("{identity}"),
-        "run" => {
+        "verify-sdk" if lines.next().is_none() => println!(
+            "{}",
+            serde_json::json!({"packageId":identity,"signature":signature})
+        ),
+        "run" | "run-sdk" => {
             if lines.next() != Some(identity.as_str()) {
                 return Err(invalid("package differs from the retained Desk pin").into());
             }
-            let payload = hex::decode(lines.next().ok_or_else(|| invalid("missing input"))?)?;
-            if payload.len() > 16_384 || lines.next().is_some() {
+            let raw = lines.next().ok_or_else(|| invalid("missing input"))?;
+            let payload = if sdk {
+                encode(&sdk_values::input(serde_json::from_str(raw)?)?)?
+            } else {
+                input(&hex::decode(raw)?)?
+            };
+            if payload.len() > 16_400 || lines.next().is_some() {
                 return Err(invalid("tool input exceeds its aperture").into());
             }
             let result = evaluate(
                 &package,
                 pin,
-                &input(&payload)?,
+                &payload,
                 EvaluationLimits {
-                    max_package_bytes: 24_576,
+                    max_package_bytes,
                     max_input_bytes: 16_400,
                     max_steps: 131_072,
                     max_allocated_bytes: 1_048_576,
-                    max_output_bytes: 64,
+                    max_output_bytes: if sdk { 16_384 } else { 64 },
                 },
             )
             .map_err(|error| invalid(&format!("Echo evaluation refused ({error:?})")))?;
             let decoded = decode(&result.output)?;
+            if sdk {
+                println!(
+                    "{}",
+                    serde_json::json!({"result":sdk_values::output(&decoded)?,"steps":result.steps,"allocatedBytes":result.allocated_bytes})
+                );
+                return Ok(());
+            }
             let Value::Map(fields) = &decoded else {
                 return Err(invalid("invalid public output shape").into());
             };

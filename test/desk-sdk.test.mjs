@@ -57,3 +57,23 @@ test('the compiler decides source validity and agents cannot select a provider',
   await assert.rejects(call(tools, 'codex', { ...example, source: 'intent broken(' }), /Ambyte refused/u);
   assert.match(await tools.shelf(), /No retained tools/u);
 });
+
+test('project collaboration uses the invoking profile and preserves the original source', { skip: !kit }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-collab-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const tools = new PureTools(kit, root);
+  await tools.project.change('codex', { action: 'create', name: 'plan', source: example.source });
+  const base = { name: 'plan', revision: 1 };
+  const edit = { ...base, action: 'edit', source: 'changed' };
+  await assert.rejects(call(tools, 'agy', { ...edit, actor: 'codex' }), /Invalid Desk/u);
+  await assert.rejects(call(tools, 'agy', edit), /author/u);
+  await call(tools, 'agy', { ...base, action: 'fork', target: 'other' });
+  await call(tools, 'agy', { ...edit, name: 'other' });
+  await call(tools, 'agy', { ...base, action: 'comment', line: 1, text: 'Use hours?' });
+  const state = await tools.project.read();
+  assert.equal(state.files[0].source, example.source);
+  assert.equal(state.files[0].comments[0].author, 'agy');
+  assert.equal(state.files[1].source, 'changed');
+  assert.equal(state.files[1].author, 'agy');
+  assert.equal((await new PureTools(kit, root, 'another').project.read()).files.length, 0);
+});

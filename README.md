@@ -52,38 +52,66 @@ _Listing 1. Example profiles for locally installed Codex and Claude CLIs, plus a
 
 Choose a default under **F2 → Agents**. To override it for one prompt, start with the profile ID, such as `@codex Explain this test`. **Local preview** keeps ordinary prompts inside Desk. Agent Output streams the current run’s output. Press `Ctrl+X` to stop the current agent and speech and clear queued turns. Reopen process output from **F5 → Agent Output**. Pasting multiline text adds it to the editor as one draft. Press Enter when you want to send it. Desk runs one prompt at a time and keeps the most recent output in memory.
 
-## Shared pure tools
+## Projects and shared tools
 
-Ask a configured agent in chat to create, test or reuse a tool. With the local
-Ambyte and Echo kit installed, try these prompts in separate turns.
+Click **Project** above either avatar or press **F7**. The left drawer
+shows that agent’s live output, tool progress and receipts. Choose **Files**
+to inspect any revision. Click a numbered line to comment or choose **Fork**
+and enter a new name. Press Enter to save or Esc to cancel. Only the author
+can edit a file. Your forks use the local human identity and offer **Edit**.
+Comments stay on their original revision.
+
+The default project is `desk`. Set `DESK_PROJECT=planning` before launching
+to select or start another project. Project names start with a lowercase
+letter and use up to 32 lowercase letters, digits and hyphens. The tool
+shelf and chat log are shared across projects. Use `DESK_CHAT_LOG` for a
+separate conversation. Project names provide organization, not isolation.
+
+Ask in ordinary chat. For example, try these in separate turns.
 
 ```text
-@codex Make a reusable Ambyte tool called utf8-check that checks UTF-8 validity and test it on hex ff.
-@agy Check whether hex 6869 is valid UTF-8 using a shared tool.
+@codex Build a reusable tool called focus-time. I have four hours and 75 minutes of meetings. How much time is free? Am I overbooked?
+@agy Use focus-time for 90 available minutes and two hours of meetings.
 ```
 
-_Listing 2. Codex can create and test a predicate. Agy can discover the release and run it without recompiling._
+_Listing 2. The first agent can write and test a program. The second can run the same release without recompiling._
 
-Each chat agent receives the current shelf names and summaries alongside
-recent chat. It can request one action in its reply. Desk accepts a complete
-structured call with the current invocation's prefix. A creation can include
-one test input. Desk compiles the fixed wrapper with the agent's predicate,
-checks the Echo package binding and retains the immutable release. Reuse checks
-the release against the discovery snapshot and runs the original package and
-report through Echo. Desk records the receipt in chat and speaks a short result
-when speech is enabled. Press **F6** to inspect the shared shelf.
+Desk provides the catalog, a fresh call prefix and the Desk Ambyte skill.
+Each agent can request one action per reply. Name a file in your request to
+include its current source and comments. Agents can fork, comment, edit their
+own files or publish a revision under a fresh release name. Desk saves the
+source before compilation so even a rejected program is available to inspect.
+Edits leave existing releases unchanged. **F6** opens the shelf. Direct
+`/tool create <name> <goal>` and `/tool use <request>` prompts omit chat history.
 
-The optional commands `/tool create <name> <goal>` and `/tool use <request>`
-open the result panel. These direct requests use a separate agent prompt
-without chat history.
+The compiler receives the agent’s full Ambyte source under the pinned
+`desk.sdk@1` lawpack. The current pure Echo target accepts one intent,
+helper functions and typed inputs and results. The SDK provides text, task
+pages with coverage, tool references, claims, documents and reports over
+supplied data. Live Taskalisk, Think, filesystem and interactive UI effects
+remain unavailable. Desk checks the package, verifier report, runtime and
+release identity on reuse. Tool verification does not validate an answer.
 
-The current experimental profile has one byte-string input of up to 16 KiB and
-one Boolean result. It evaluates without reads, effects, file access or network
-access. Those restrictions apply to the Echo operation. Configured agents are
-trusted local subprocesses under the existing Desk profile contract. Local
-provenance and integrity checks rely on the operator's filesystem and installed
-toolchain. The workspace does not issue authenticated invocation receipts or
-claim independent execution provenance for the agent.
+### Project history and trust
+
+Desk sends a digest of each proposed source change or comment and the
+acting profile to the pinned [Ambyte project operation](sdk/project.ambyte).
+Echo evaluates the author rule. Desk then commits the event through Echo’s
+trusted text host and checks the receipt and full readback before publishing
+the numbered directory with `tick.json` and any `.ambyte` source. Find these
+under `projects/<project>` in the shelf directory. A failed admission or
+missing tick prevents publication. Cold opening replays the committed events
+and checks the receipts and source files. Each segment of 128 events links
+to its predecessor by commit ID.
+
+The project records turn and response digests, source revisions, comments,
+verification, run requests and results. Live terminal chunks, drawer motion
+and audio are local views. The text host commits event records. It does not
+atomically transact with the filesystem or run the compiler. The application
+trusts the installed tools, local storage and configured profiles. Profile
+IDs enforce Desk’s editing rules within the application. Processes with
+direct filesystem access can bypass them. The ticks do not authenticate
+invocations or independently attest to host behavior.
 
 ### Prepare the local toolchain
 
@@ -102,7 +130,11 @@ node scripts/prepare-pure-tools.mjs \
 npm start
 ```
 
-Desk discovers that folder automatically. Set `DESK_PURE_TOOLCHAIN` to an
+_Listing 3. Prepare a fresh operator-controlled kit._
+
+For a legacy kit, run `node scripts/prepare-desk-sdk.mjs /path/to/kit /path/to/echo-target/debug/deps` once to add the SDK and project operation alongside the existing runtime.
+
+Desk discovers the default folder automatically. Set `DESK_PURE_TOOLCHAIN` to an
 absolute path for a different installation. A runtime-only kit can consume
 retained tools verified with the same runtime. Authoring also requires the
 compiler, provider and built lawpack. Releases live in
@@ -110,7 +142,7 @@ compiler, provider and built lawpack. Releases live in
 
 ## Shared chat and speech
 
-When Codex and `agy` are both configured and one is selected in Settings, both get a turn on unaddressed prompts and alternate who goes first. The second agent can pass when it has nothing to add. Address one with `@codex`, `@agy`, or its name followed by a comma. Use `@both` for two replies in sequence. The second agent sees the first reply and can respond to it. Press Enter during work or speech to send your message to the queue. Desk submits queued messages in order after the current exchange.
+Codex and Agy alternate on unaddressed prompts when both are configured and one is selected. Only one speaks by default. A speaker can request a necessary handoff by putting the other agent’s handle alone on the last line. Address one with `@codex`, `@agy`, or its name followed by a comma. Use `@both` for two replies in sequence. The second agent sees the first reply and can respond to it. Press Enter during work or speech to send your message to the queue. Desk submits queued messages in order after the current exchange.
 
 Desk starts a fresh subprocess for every agent prompt and saves the original prompt and completed reply in `$XDG_STATE_HOME/desk/chat.jsonl` (default `~/.local/state/desk/chat.jsonl`). Use `DESK_CHAT_LOG` to select a different file. Desk includes the previous 15 messages from this log in the next agent request, even when you switch agents or restart Desk.
 

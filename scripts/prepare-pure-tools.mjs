@@ -1,5 +1,6 @@
+import { prepareDeskSdk } from './prepare-desk-sdk.mjs';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -22,15 +23,8 @@ try {
   rmSync(join(stage, 'schemas'), { recursive: true });
   cpSync(compiler, join(stage, 'amblicit'));
   cpSync(join(root, 'experiments/ambyte-echo/edict.application.json'), join(stage, 'edict.application.json'));
-  const libraries = readdirSync(deps);
-  const args = ['--edition', '2024', '-L', `dependency=${deps}`];
-  for (const crate of ['warp_core', 'echo_edict_canonical', 'hex']) {
-    const matches = libraries.filter((file) => file.startsWith(`lib${crate}-`) && file.endsWith('.rlib'));
-    if (matches.length !== 1) throw new Error(`Expected exactly one ${crate} library in the pinned Echo build directory.`);
-    args.push('--extern', `${crate}=${join(deps, matches[0])}`);
-  }
-  args.push(join(root, 'rust/bin/desk-pure-tool.rs'), '-o', join(stage, 'desk-pure-tool'));
-  execFileSync(process.env['DESK_RUSTC'] ?? 'rustc', args, { stdio: 'inherit', timeout: 120_000 });
+  prepareDeskSdk(stage, deps);
+  cpSync(join(stage, 'sdk/desk-pure-tool'), join(stage, 'desk-pure-tool'));
   const settings = { schema: 'edict.compiler.settings/v1', type: 'compilerSettings', operation: 'build', lawpack: basename(fixture) };
   execFileSync(join(stage, 'amblicit'), [], {
     cwd: stage, input: `${JSON.stringify(settings)}\n`, timeout: 120_000, maxBuffer: 128 * 1024,

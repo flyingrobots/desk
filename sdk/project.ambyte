@@ -1,0 +1,10 @@
+package desk.tool@1;
+use lawpack desk.sdk@1 digest "sha256:61e88e0b82b61fbc2ad0d401d67eaba334f52bd8a2112d21ddb4747cafbeed15" as sdk;
+type Request = { actor: Bytes<max=128>, owner: Bytes<max=128>, edit: Bool, change: Bytes<exact=64> };
+type Decision = { allowed: Bool, change: Bytes<exact=64> };
+intent admit(input: Request) returns Decision
+ profile sdk.compute basis none budget <= sdk.budget {
+  let allowed = !input.edit || input.actor == input.owner;
+  let change = input.change;
+  return { allowed, change };
+}
