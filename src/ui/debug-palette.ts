@@ -9,7 +9,10 @@ import { splitDraft } from './bijou-workspace.js';
 
 export type DeskView = 'workspace' | 'theme-playground';
 
+export type DeskDestination = DeskView | 'parley-history';
+
 const commands = [
+  { id: 'parley-history', label: 'Parley-vous History Stream', description: 'Browse records from shared history' },
   { id: 'theme-playground', label: 'Theme Playground', description: 'Inspect theme colors and tokens' },
   { id: 'workspace', label: 'Workspace', description: 'Return to the workspace' },
 ] as const;
@@ -25,7 +28,7 @@ export function openDebugPalette(rows: number): CommandPaletteState {
 
 export function updateDebugPalette(palette: CommandPaletteState, key: KeyMsg): {
   palette: CommandPaletteState | undefined;
-  view?: DeskView;
+  view?: DeskDestination;
 } {
   switch (keys.handle(key)) {
     case 'next': return { palette: cpFocusNext(palette) };

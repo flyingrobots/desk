@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict';
+import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { initDefaultContext } from '@flyingrobots/bijou-node';
+import { mouseWheel, testRuntime } from '@flyingrobots/bijou-tui';
+import { createDeskApp } from '../dist/desk-app.js';
+import { readParleyHistory } from '../dist/parley-history.js';
+
+const rowText = (frame, row) => frame.getRow(row).map(({ char }) => char).join('');
+const entry = (event) => JSON.stringify({ event, _schema: { id: event, version: '1.0.0' } });
+const record = (number) => ({ key: String(number), title: `record-${number}`, details: entry(`record-${number}`) });
+
+test('reads newest complete records across history segments and sees subsequent appends', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-history-test-'));
+  const previous = process.env.PARLEY_VOUS_HISTORY;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PARLEY_VOUS_HISTORY;
+    else process.env.PARLEY_VOUS_HISTORY = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  process.env.PARLEY_VOUS_HISTORY = join(root, 'missing');
+  assert.deepEqual(await readParleyHistory(), { status: 'missing' });
+  process.env.PARLEY_VOUS_HISTORY = root;
+  const older = join(root, '2026-12-15.jsonl');
+  const newer = join(root, '2026-12-16.jsonl');
+  await writeFile(older, `${entry('older')}\ninvalid\n`);
+  await writeFile(newer, `${entry('committed')}\n${entry('partial')}`);
+  const first = await readParleyHistory();
+  assert.deepEqual(first.records.map(({ title }) => title), ['committed', 'older']);
+
+  await appendFile(newer, '\n{"event":"exact","integer":9007199254740993}\n');
+  const next = await readParleyHistory();
+  assert.deepEqual(next.records.map(({ title }) => title), ['exact', 'partial', 'committed', 'older']);
+  assert.equal(next.records[2].key, first.records[0].key);
+  assert.match(next.records[0].details, /9007199254740993/u);
+
+  process.env.PARLEY_VOUS_HISTORY = 'off';
+  assert.deepEqual(await readParleyHistory(), { status: 'missing' });
+});
+
+test('animates the history panel beside the editor and keeps older records anchored during live updates', async (t) => {
+  const ctx = initDefaultContext();
+  const engine = { subscribeToDraft: () => ({ dispose() {} }) };
+  let records = Array.from({ length: 12 }, (_, index) => record(index));
+  const runtime = await testRuntime(createDeskApp(ctx, engine, async () => ({ status: 'ready', records })), {
+    ctx, width: 100, height: 24, pulseFps: false,
+  });
+  t.after(() => runtime.teardown());
+
+  await runtime.resize(100, 24);
+  await runtime.press('\x10');
+  for (const key of 'parley') await runtime.press(key);
+  await runtime.press('\r');
+  await runtime.settle();
+  await runtime.pulse(0.125);
+  assert.equal(runtime.frame.get(75, 0).char, '│');
+  await runtime.pulse(0.125);
+  assert.equal(runtime.frame.get(50, 0).char, '│');
+  assert.match(rowText(runtime.frame, 1), /Records/u);
+  assert.match(rowText(runtime.frame, 4), /record-0/u);
+
+  await runtime.press('\x1b[B');
+  assert.match(rowText(runtime.frame, 4), /record-1/u);
+  await runtime.step(mouseWheel('down', 80, 10));
+  assert.match(rowText(runtime.frame, 4), /record-2/u);
+  records = [record(12), ...records];
+  await runtime.pulse(0.75);
+  await runtime.settle();
+  assert.match(rowText(runtime.frame, 4), /record-2/u);
+  await runtime.press('\x1b[H');
+  assert.match(rowText(runtime.frame, 4), /record-12/u);
+
+  await runtime.press('i');
+  assert.equal(runtime.frame.get(49, 22).char, '│');
+  assert.equal(runtime.frame.get(50, 22).char, '│');
+  await runtime.press('\x1b');
+  await runtime.press('\x1b');
+  await runtime.pulse(0.25);
+  assert.doesNotMatch(rowText(runtime.frame, 1), /Records/u);
+  await runtime.press('i');
+  assert.equal(runtime.frame.get(99, 22).char, '│');
+});
