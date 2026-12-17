@@ -1,6 +1,6 @@
 import type { BijouContext } from '@flyingrobots/bijou';
 import {
-  createInputStack, isFrameScopedMsg, isKeyMsg, isPageScopedMsg, isResizeMsg, quit,
+  createInputStack, isFrameScopedMsg, isKeyMsg, isPageScopedMsg, isPulseMsg, isResizeMsg, quit,
   type App, type CommandPaletteState, type FrameModel, type FramedAppMsg, type KeyMsg,
 } from '@flyingrobots/bijou-tui';
 import { editDraft } from './blocks/text-entry.js';
@@ -9,6 +9,7 @@ import { createWorkspaceSurface, lowerWorkspace, splitDraft } from './ui/bijou-w
 import { drawDebugPalette, openDebugPalette, updateDebugPalette, type DeskView } from './ui/debug-palette.js';
 import { drawThemePlayground, scrollThemePlayground } from './ui/theme-playground.js';
 import { createSettingsView } from './ui/settings.js';
+import { paintStarfield, STARFIELD_FRAME_SECONDS } from './ui/starfield.js';
 
 type Message = DraftChanged | FramedAppMsg<never>;
 type InputAction = KeyMsg | 'open-editor' | 'close-editor' | 'settings';
@@ -23,11 +24,13 @@ interface Model {
   view: DeskView;
   palette: CommandPaletteState | undefined;
   themeScroll: number;
+  starTime: number;
 }
 
 export function createDeskApp(ctx: BijouContext, engine: DeskEngine): App<Model, Message> {
   const renderWorkspace = lowerWorkspace();
   let activeContext = ctx;
+  let pendingStarTime = 0;
   const settings = createSettingsView(ctx, (theme) => { activeContext = theme; });
   const input = createInputStack<KeyMsg, InputAction>();
   input.push({
@@ -44,10 +47,18 @@ export function createDeskApp(ctx: BijouContext, engine: DeskEngine): App<Model,
       const [settingsModel, commands] = settings.init();
       return [{
         columns: ctx.runtime.columns, rows: ctx.runtime.rows, text: '', cursor: 0,
-        editorLayer: undefined, settings: settingsModel, view: 'workspace', palette: undefined, themeScroll: 0,
+        editorLayer: undefined, settings: settingsModel, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0,
       }, [...commands, (emit) => engine.subscribeToDraft(emit)]];
     },
     update: (msg, model) => {
+      if (isPulseMsg(msg)) {
+        if (model.view !== 'workspace' || model.settings.settingsOpen) return [model, []];
+        pendingStarTime += Math.min(msg.dt, 0.12);
+        if (pendingStarTime < STARFIELD_FRAME_SECONDS) return [model, []];
+        const starTime = model.starTime + pendingStarTime;
+        pendingStarTime = 0;
+        return [{ ...model, starTime }, []];
+      }
       if (isResizeMsg(msg)) {
         const [settingsModel, commands] = settings.update(msg, model.settings);
         const themeScroll = scrollThemePlayground(activeContext, msg.columns, msg.rows, model.themeScroll);
@@ -129,9 +140,11 @@ export function createDeskApp(ctx: BijouContext, engine: DeskEngine): App<Model,
       const { columns, rows, text, cursor, editorLayer } = model;
       const screen = model.view === 'theme-playground'
         ? drawThemePlayground(activeContext, columns, rows, model.themeScroll)
-        : editorLayer === undefined
-          ? createWorkspaceSurface(activeContext, columns, rows)
-          : renderWorkspace(activeContext, columns, rows, { draft: text }, cursor);
+        : createWorkspaceSurface(activeContext, columns, rows);
+      if (model.view === 'workspace') {
+        paintStarfield(activeContext, screen, model.starTime);
+        if (editorLayer !== undefined) renderWorkspace(activeContext, columns, rows, { draft: text }, cursor, screen);
+      }
       return model.palette === undefined ? screen : drawDebugPalette(activeContext, screen, model.palette);
     },
   };

@@ -4,6 +4,7 @@ import {
   validateUiSceneIr,
   type BijouContext,
   type UiSceneIr,
+  type Surface,
 } from '@flyingrobots/bijou';
 import { textEntryBlock, type TextEntryDraft } from '../blocks/text-entry.js';
 import { workspaceScene } from './workspace.scene.js';
@@ -37,10 +38,10 @@ export function lowerWorkspace(scene: UiSceneIr = workspaceScene) {
   if (draftBinding === undefined) throw new Error('The TextEntry root requires a draft binding.');
 
   const draftPath = draftBinding.source.path;
-  return (ctx: BijouContext, columns: number, rows: number, state: Readonly<Record<string, string>>, cursor: number) => {
+  return (ctx: BijouContext, columns: number, rows: number, state: Readonly<Record<string, string>>, cursor: number, backdrop?: Surface) => {
     const draft = state[draftPath];
     if (draft === undefined) throw new Error('The workspace state is missing its bound draft.');
-    const screen = createWorkspaceSurface(ctx, columns, rows);
+    const screen = backdrop ?? createWorkspaceSurface(ctx, columns, rows);
     const { output: entry } = textEntryBlock.render({
       config: { ctx, columns, rows },
       slots: { draft: splitDraft(draft, cursor) },

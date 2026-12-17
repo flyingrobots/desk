@@ -1,7 +1,7 @@
 # Desk
 
 Desk is a terminal workspace for working with agents. Its initial screen
-opens to an empty workspace.
+opens to a workspace with a slowly moving starfield.
 
 The TypeScript UI uses Bijou. A Rust library compiled to WebAssembly owns
 the application state. The terminal keeps cursor position and layout local.
