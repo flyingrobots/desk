@@ -37,7 +37,10 @@ function readRecord(key: string, line: string): HistoryRecord | undefined {
     const stamp = '_schema' in value ? value._schema : undefined;
     const schema = typeof stamp === 'object' && stamp !== null && 'id' in stamp && typeof stamp.id === 'string'
       ? stamp.id : undefined;
-    const title = [schema ?? value.event, tool].filter(Boolean).join(' · ');
+    const tick = schema === 'desk.echo.tick' && 'worldlineTickAfter' in value
+      && typeof value.worldlineTickAfter === 'string' && /^\d+$/u.test(value.worldlineTickAfter)
+      ? `#${value.worldlineTickAfter}` : undefined;
+    const title = [schema ?? value.event, tick, tool].filter(Boolean).join(' · ');
     // Keep the source line for display so exact JSON numbers survive the preview.
     return { key, title, details: line };
   } catch (error) {

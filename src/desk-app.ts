@@ -10,7 +10,7 @@ import { createWorkspaceSurface, lowerWorkspace, splitDraft } from './ui/bijou-w
 import { drawDebugPalette, openDebugPalette, updateDebugPalette, type DeskView } from './ui/debug-palette.js';
 import { drawThemePlayground, scrollThemePlayground } from './ui/theme-playground.js';
 import {
-  createHistoryRenderer, historyScrollAmount, historyWidths, initialHistoryPanel, scrollHistory,
+  createHistoryRenderer, historyKey, historyMouse, historyWidths, initialHistoryPanel, resizeHistory,
   slideHistory, updateHistory, type HistoryPanel,
 } from './ui/history-panel.js';
 import { defaultCursor, type CursorAppearance } from './ui/cursor-appearance.js';
@@ -106,7 +106,7 @@ export function createDeskApp(
       if (isResizeMsg(msg)) {
         const [settingsModel, commands] = settings.update(msg, model.settings);
         const themeScroll = scrollThemePlayground(activeContext, msg.columns, msg.rows, model.themeScroll);
-        return [{ ...model, columns: msg.columns, rows: msg.rows, settings: settingsModel, themeScroll, history: scrollHistory(model.history, msg.rows, 0) }, commands];
+        return [{ ...model, columns: msg.columns, rows: msg.rows, settings: settingsModel, themeScroll, history: resizeHistory(model.history, msg.rows) }, commands];
       }
       if (isFrameScopedMsg(msg) || isPageScopedMsg(msg)) {
         const [settingsModel, commands] = settings.update(msg, model.settings);
@@ -127,8 +127,14 @@ export function createDeskApp(
         && model.view === 'workspace' && !model.settings.settingsOpen) {
         const { visible } = historyWidths(model.columns, model.history.progress);
         if (msg.col >= model.columns - visible) {
-          if (msg.action === 'scroll-up') return [{ ...model, history: scrollHistory(model.history, model.rows, -1) }, []];
-          if (msg.action === 'scroll-down') return [{ ...model, history: scrollHistory(model.history, model.rows, 1) }, []];
+          const history = historyMouse(model.history, msg, model.rows);
+          if (history !== undefined) {
+            if (msg.action === 'press' && model.editorLayer !== undefined) {
+              input.remove(model.editorLayer);
+              return [{ ...model, history, editorLayer: undefined }, []];
+            }
+            return [history === model.history ? model : { ...model, history }, []];
+          }
         }
       }
       if (!isKeyMsg(msg)) return [model, []];
@@ -185,8 +191,8 @@ export function createDeskApp(
 
       if (model.history.open && model.editorLayer === undefined && !msg.ctrl && !msg.alt) {
         if (msg.key === 'escape') return [{ ...model, history: { ...model.history, open: false } }, []];
-        const amount = historyScrollAmount(msg, model.rows);
-        if (amount !== undefined) return [{ ...model, history: scrollHistory(model.history, model.rows, amount) }, []];
+        const history = historyKey(model.history, msg, model.rows);
+        if (history !== undefined) return [{ ...model, history }, []];
       }
 
       const action = input.dispatch(msg);

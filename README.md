@@ -26,7 +26,7 @@ Open `F2` settings to cycle **Cursor Appearance** options. Set the blink rate fr
 
 Press `F5` to open the debug command palette. Choose **Theme Playground** to browse the active theme’s colors and token names. Scroll with the arrow keys or Page Up and Page Down. Press `Esc` to return to the workspace.
 
-Press `Ctrl+P` to toggle the Parley-vous Records panel next to the workspace. You can also open it from the debug palette. Scroll with the mouse wheel, arrow keys, or Page Up and Page Down. Press Esc to close the panel. It follows the newest complete entries in the shared history directory selected by `PARLEY_VOUS_HISTORY` or by the Parley-vous state directory. Desk reads up to 512 KiB of recent history and keeps up to 256 records in the panel.
+Press `Ctrl+P` to toggle the Parley-vous Records panel next to the workspace. You can also open it from the debug palette. Click a card to select it, or move the selection with the wheel, `J`/`K`, Up/Down, or Page Up/Page Down. Use `H`/`L` or Left/Right to pan across the selected payload. Press `Esc` to close the panel. It follows the newest complete entries in the shared history directory selected by `PARLEY_VOUS_HISTORY` or by the Parley-vous state directory. Desk reads up to 512 KiB of recent history and keeps up to 256 records in the panel.
 
 The [Echo draft pilot](experiments/echo-draft/README.md) runs the editor against a pinned Echo host through Node/Wasm.
 

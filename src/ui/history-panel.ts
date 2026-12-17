@@ -1,5 +1,5 @@
 import { clipToWidth, stringToSurface, wrapToWidth, type BijouContext, type Surface } from '@flyingrobots/bijou';
-import type { KeyMsg } from '@flyingrobots/bijou-tui';
+import type { KeyMsg, MouseMsg } from '@flyingrobots/bijou-tui';
 import type { HistoryRecord, HistorySnapshot } from '../parley-history.js';
 import { createWorkspaceSurface } from './bijou-workspace.js';
 
@@ -12,10 +12,12 @@ export interface HistoryPanel {
   readonly open: boolean;
   readonly progress: number;
   readonly offset: number;
+  readonly selected: number;
+  readonly pan: number;
   readonly snapshot: HistorySnapshot | undefined;
 }
 
-export const initialHistoryPanel: HistoryPanel = { open: false, progress: 0, offset: 0, snapshot: undefined };
+export const initialHistoryPanel: HistoryPanel = { open: false, progress: 0, offset: 0, selected: 0, pan: 0, snapshot: undefined };
 
 export function slideHistory(panel: HistoryPanel, dt: number): HistoryPanel {
   const progress = panel.open
@@ -38,26 +40,57 @@ function pageCards(rows: number): number {
   return Math.max(1, Math.floor((rows - HEADER_ROWS + 1) / CARD_STRIDE));
 }
 
-function maxOffset(snapshot: HistorySnapshot | undefined, rows: number): number {
-  return snapshot?.status === 'ready' ? Math.max(0, snapshot.records.length - pageCards(rows)) : 0;
+function selectHistory(panel: HistoryPanel, rows: number, index: number): HistoryPanel {
+  const count = panel.snapshot?.status === 'ready' ? panel.snapshot.records.length : 0;
+  const selected = Math.max(0, Math.min(count - 1, index));
+  const page = pageCards(rows);
+  const offset = Math.max(0, Math.min(count - page, selected, Math.max(panel.offset, selected - page + 1)));
+  if (selected === panel.selected && offset === panel.offset) return panel;
+  return { ...panel, selected, offset, pan: selected === panel.selected ? panel.pan : 0 };
 }
 
-export function scrollHistory(panel: HistoryPanel, rows: number, amount: number): HistoryPanel {
-  const offset = Math.max(0, Math.min(maxOffset(panel.snapshot, rows), panel.offset + amount));
-  return offset === panel.offset ? panel : { ...panel, offset };
+export function resizeHistory(panel: HistoryPanel, rows: number): HistoryPanel {
+  return selectHistory(panel, rows, panel.selected);
 }
 
-export function historyScrollAmount(key: KeyMsg, rows: number): number | undefined {
+export function historyKey(panel: HistoryPanel, key: KeyMsg, rows: number): HistoryPanel | undefined {
   if (key.ctrl || key.alt) return undefined;
   switch (key.key) {
-    case 'up': return -1;
-    case 'down': return 1;
-    case 'pageup': return -pageCards(rows);
-    case 'pagedown': return pageCards(rows);
-    case 'home': return Number.NEGATIVE_INFINITY;
-    case 'end': return Number.POSITIVE_INFINITY;
+    case 'k':
+    case 'up': return selectHistory(panel, rows, panel.selected - 1);
+    case 'j':
+    case 'down': return selectHistory(panel, rows, panel.selected + 1);
+    case 'pageup': return selectHistory(panel, rows, panel.selected - pageCards(rows));
+    case 'pagedown': return selectHistory(panel, rows, panel.selected + pageCards(rows));
+    case 'home': return selectHistory(panel, rows, 0);
+    case 'end': return selectHistory(panel, rows, Number.POSITIVE_INFINITY);
+    case 'h':
+    case 'left': return panHistory(panel, -8);
+    case 'l':
+    case 'right': return panHistory(panel, 8);
     default: return undefined;
   }
+}
+
+function panHistory(panel: HistoryPanel, amount: number): HistoryPanel {
+  const record = panel.snapshot?.status === 'ready' ? panel.snapshot.records[panel.selected] : undefined;
+  if (record === undefined) return panel;
+  let pan = Math.max(0, Math.min(record.details.length - 1, panel.pan + amount));
+  // Keep the start of the preview on a Unicode code point boundary.
+  const character = record.details.charCodeAt(pan);
+  if (character >= 0xdc00 && character <= 0xdfff) pan -= 1;
+  return pan === panel.pan ? panel : { ...panel, pan };
+}
+
+export function historyMouse(panel: HistoryPanel, mouse: MouseMsg, rows: number): HistoryPanel | undefined {
+  if (mouse.action === 'scroll-up') return selectHistory(panel, rows, panel.selected - 1);
+  if (mouse.action === 'scroll-down') return selectHistory(panel, rows, panel.selected + 1);
+  if (mouse.action !== 'press' || mouse.button !== 'left') return undefined;
+  const row = mouse.row - HEADER_ROWS;
+  if (row < 0 || row % CARD_STRIDE >= CARD_ROWS) return undefined;
+  const index = panel.offset + Math.floor(row / CARD_STRIDE);
+  return panel.snapshot?.status === 'ready' && index < panel.snapshot.records.length
+    ? selectHistory(panel, rows, index) : undefined;
 }
 
 export function updateHistory(panel: HistoryPanel, snapshot: HistorySnapshot, rows: number): HistoryPanel {
@@ -69,12 +102,17 @@ export function updateHistory(panel: HistoryPanel, snapshot: HistorySnapshot, ro
         previous.records[index]?.key === key && previous.records[index]?.details === details)) return panel;
   }
 
-  // Follow new records at the top. Keep the current card anchored when reading older records.
-  const anchor = panel.offset > 0 && previous?.status === 'ready'
-    ? previous.records[panel.offset]?.key : undefined;
+  // The first record follows the stream head. Browsing older records pins the selection by identity.
+  const anchor = panel.selected > 0 && previous?.status === 'ready'
+    ? previous.records[panel.selected]?.key : undefined;
   const anchored = anchor !== undefined && snapshot.status === 'ready'
     ? snapshot.records.findIndex(({ key }) => key === anchor) : -1;
-  return scrollHistory({ ...panel, snapshot, offset: anchored < 0 ? panel.offset : anchored }, rows, 0);
+  if (anchored >= 0) {
+    return resizeHistory({
+      ...panel, snapshot, selected: anchored, offset: panel.offset + anchored - panel.selected,
+    }, rows);
+  }
+  return selectHistory({ ...panel, snapshot, pan: 0 }, rows, panel.selected);
 }
 
 function safeText(text: string): string {
@@ -91,10 +129,31 @@ function paintLine(
   surface.blit(line, x, y);
 }
 
+function drawSelection(ctx: BijouContext, screen: Surface, top: number, width: number): void {
+  if (top >= screen.height) return;
+  const ink = { fg: ctx.semantic('accent').hex, bg: ctx.surface('secondary').bg };
+  const left = 2;
+  const right = left + width - 1;
+  const bottom = top + CARD_ROWS - 1;
+  screen.fill({ ...ink, char: '─' }, left, top, width, 1);
+  screen.set(left, top, { ...ink, char: '┌' });
+  screen.set(right, top, { ...ink, char: '┐' });
+  const sideRows = Math.min(bottom, screen.height) - top - 1;
+  if (sideRows > 0) {
+    screen.fill({ ...ink, char: '│' }, left, top + 1, 1, sideRows);
+    screen.fill({ ...ink, char: '│' }, right, top + 1, 1, sideRows);
+  }
+  if (bottom < screen.height) {
+    screen.fill({ ...ink, char: '─' }, left, bottom, width, 1);
+    screen.set(left, bottom, { ...ink, char: '└' });
+    screen.set(right, bottom, { ...ink, char: '┘' });
+  }
+}
+
 export function createHistoryRenderer() {
   let cachedContext: BijouContext | undefined;
   let cachedWidth = 0;
-  const cards = new Map<string, { record: HistoryRecord; surface: Surface }>();
+  const cards = new Map<string, { record: HistoryRecord; surface: Surface; pan: number }>();
   const pool: Surface[] = [];
 
   return (ctx: BijouContext, panel: HistoryPanel, width: number, rows: number): Surface => {
@@ -123,7 +182,9 @@ export function createHistoryRenderer() {
     if (width === 0 || rows === 0) return screen;
     screen.fill({ char: '│', fg: ctx.border('primary').hex, bg: primary.bg }, 0, 0, 1, rows);
     paintLine(screen, 'Parley-vous History Stream', 2, 0, { ...primary, hex: ctx.semantic('accent').hex });
-    paintLine(screen, 'Records', 2, 1, primary);
+    const recordCount = snapshot?.status === 'ready' ? snapshot.records.length : 0;
+    paintLine(screen, recordCount ? `Records  ${panel.selected + 1}/${recordCount}` : 'Records', 2, 1, primary);
+    paintLine(screen, '↑/↓ J/K Records  ←/→ H/L Pan', 2, 2, primary);
     if (records.length === 0) {
       const message = snapshot?.status === 'ready' ? 'No records yet'
         : snapshot?.status === 'missing' ? 'No shared history found'
@@ -134,22 +195,26 @@ export function createHistoryRenderer() {
     const cardWidth = width - 3;
     for (const [index, record] of records.entries()) {
       if (cardWidth < 1 || rows <= HEADER_ROWS) break;
+      const selected = panel.offset + index === panel.selected;
+      const pan = selected ? panel.pan : 0;
       const cached = cards.get(record.key);
       const card = cached?.surface ?? pool.pop() ?? createWorkspaceSurface(ctx, cardWidth, CARD_ROWS);
-      if (cached?.record.details !== record.details) {
+      if (cached?.record.details !== record.details || cached.pan !== pan) {
         card.fill({ char: ' ', fg: secondary.hex, bg: secondary.bg });
-        paintLine(card, safeText(record.title), 1, 1, { ...secondary, hex: ctx.semantic('accent').hex });
+        paintLine(card, clipToWidth(safeText(record.title), Math.max(1, cardWidth - 2)), 1, 1, { ...secondary, hex: ctx.semantic('accent').hex });
         const previewWidth = Math.max(1, cardWidth - 2);
-        const previewSource = safeText(record.details.slice(0, previewWidth * 5));
+        const previewSource = (pan > 0 ? '…' : '') + safeText(record.details.slice(pan, pan + previewWidth * 5));
         const lines = wrapToWidth(previewSource, previewWidth);
-        if ((previewSource.length < record.details.length || lines.length > 3)
+        if ((pan + previewWidth * 5 < record.details.length || lines.length > 3)
           && lines[2] !== undefined && previewWidth > 1) {
           lines[2] = clipToWidth(lines[2], previewWidth - 1) + '…';
         }
         for (const [lineIndex, line] of lines.slice(0, 3).entries()) paintLine(card, line, 1, lineIndex + 2, secondary);
-        cards.set(record.key, { record, surface: card });
+        cards.set(record.key, { record, surface: card, pan });
       }
-      screen.blit(card, 2, HEADER_ROWS + index * CARD_STRIDE);
+      const top = HEADER_ROWS + index * CARD_STRIDE;
+      screen.blit(card, 2, top);
+      if (selected && cardWidth >= 2) drawSelection(ctx, screen, top, cardWidth);
     }
     return screen;
   };

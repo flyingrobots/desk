@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
-import { mouseWheel, testRuntime } from '@flyingrobots/bijou-tui';
+import { mousePress, mouseWheel, testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from '../dist/desk-app.js';
 import { DESK_CHARCOAL } from '../dist/ui/desk-theme.js';
 import { readParleyHistory } from '../dist/parley-history.js';
@@ -66,14 +66,34 @@ test('animates the history panel beside the editor and keeps older records ancho
   assert.match(rowText(runtime.frame, 1), /Records/u);
   assert.match(rowText(runtime.frame, 4), /record-0/u);
 
-  await runtime.press('\x1b[B');
-  assert.match(rowText(runtime.frame, 4), /record-1/u);
+  assert.equal(runtime.frame.get(52, 3).char, '┌');
+  assert.equal(runtime.frame.get(98, 8).char, '┘');
+  await runtime.press('j');
+  assert.equal(runtime.frame.get(52, 3).char, ' ');
+  assert.equal(runtime.frame.get(52, 10).char, '┌');
+  assert.match(rowText(runtime.frame, 11), /record-1/u);
   await runtime.step(mouseWheel('down', 80, 10));
-  assert.match(rowText(runtime.frame, 4), /record-2/u);
+  assert.equal(runtime.frame.get(52, 17).char, '┌');
+  assert.match(rowText(runtime.frame, 18), /record-2/u);
+  const payload = rowText(runtime.frame, 19);
+  await runtime.press('l');
+  assert.notEqual(rowText(runtime.frame, 19).slice(53, 98), payload.slice(53, 98));
+  await runtime.press('\x1b[D');
+  assert.equal(rowText(runtime.frame, 19).slice(53, 98), payload.slice(53, 98));
+
   records = [record(12), ...records];
   await runtime.pulse(0.75);
   await runtime.settle();
-  assert.match(rowText(runtime.frame, 4), /record-2/u);
+  assert.match(rowText(runtime.frame, 18), /record-2/u);
+  assert.equal(runtime.frame.get(52, 17).char, '┌');
+
+  await runtime.step(mousePress('left', 80, 11));
+  assert.equal(runtime.frame.get(52, 10).char, '┌');
+  await runtime.press('k');
+  assert.equal(runtime.frame.get(52, 3).char, '┌');
+  await runtime.press('\x1b[F');
+  assert.match(rowText(runtime.frame, 18), /record-11/u);
+  assert.equal(runtime.frame.get(52, 22).char, '└');
   await runtime.press('\x1b[H');
   assert.match(rowText(runtime.frame, 4), /record-12/u);
 
