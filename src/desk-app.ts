@@ -49,6 +49,7 @@ interface Model {
   fps?: number | undefined;
   agentRun?: AgentRun | undefined;
   agentOffset: number;
+  agentTurn: number;
   agentNotice?: string | undefined;
   view: DeskView;
   palette: CommandPaletteState | undefined;
@@ -262,7 +263,7 @@ export function createDeskApp(
       ...model, view: tools ? 'agent-output' : 'workspace', flash: undefined, editorLayer: clearDraft ? undefined : model.editorLayer,
       focus: tools ? focusView(model.focus, 'main') : clearDraft && model.chat.open ? focusView(model.focus, 'chat') : model.focus,
       agentOffset: 0, agentNotice: undefined,
-      agentRun: { id, output: '', running: true, ...(tools ? { tool: 'agent' as const } : {}) },
+      agentTurn: model.agentTurn + 1, agentRun: { id, output: '', running: true, ...(tools ? { tool: 'agent' as const } : {}) },
     }, [launch]];
   }
 
@@ -280,7 +281,7 @@ export function createDeskApp(
           agentNames: agents?.profiles.map(({ id }) => id) ?? [], agentConfigError: agents?.configError,
           agent: agents?.defaultAgent,
           agentModels: new Map(agents?.profiles.flatMap(({ id, models }) => models === undefined ? [] : [[id, models]])),
-        }, agentOffset: 0, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, speechRotation: [0, 0], spinImpulse: [0, 0], queuedMessages: [], knotArrivalTime: 0,
+        }, agentTurn: -1, agentOffset: 0, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, speechRotation: [0, 0], spinImpulse: [0, 0], queuedMessages: [], knotArrivalTime: 0,
         history: initialHistoryPanel, chat: initialHistoryPanel, focus: initialViewFocus, cursorTime: 0, composerProgress: 0,
       }, [(emit) => engine.subscribeToDraft(emit), (emit) => readPaste?.((text) => emit({ type: 'terminal.paste', text })), () => ({ dispose: () => { activeAgent?.dispose(); speechLifetime.abort(); } })]];
     },
@@ -316,7 +317,7 @@ export function createDeskApp(
           const { profile, prompt, priorTurn, required } = followUp;
           followUp = undefined;
           commands.push((emit) => launchAgent(profile, prompt, emit, priorTurn, required));
-          next = { ...next, view: 'workspace', agentRun: { id: profile.id, output: '', running: true } };
+          next = { ...next, view: 'workspace', agentTurn: next.agentTurn + 1, agentRun: { id: profile.id, output: '', running: true } };
         }
         const queued = next.queuedMessages[0];
         if (queued !== undefined && followUp === undefined && next.flash?.speechId === undefined && !next.agentRun?.running) {
@@ -672,7 +673,7 @@ export function createDeskApp(
       const workspace = model.view === 'theme-playground'
         ? drawThemePlayground(activeContext, layout.workspace, rows, model.themeScroll)
         : model.view === 'agent-output'
-          ? drawAgentOutput(activeContext, layout.workspace, rows, model.agentRun, model.agentOffset, model.agentNotice)
+          ? drawAgentOutput(activeContext, layout.workspace, rows, model.agentRun, model.agentOffset, model.agentNotice, model.agentTurn)
           : createWorkspaceSurface(activeContext, layout.workspace, rows);
       if (model.view === 'workspace') {
         paintStarfield(activeContext, workspace, model.starTime, bunnySeed);
@@ -684,6 +685,8 @@ export function createDeskApp(
         drawKnotPair(activeContext, workspace, model.starTime, {
           ...knot, distance: arrivingKnotDistance(knot.distance, model.knotArrivalTime),
         }, model.speechRotation, {
+          turn: model.agentTurn,
+          replying: flash?.reply ? agent?.id : undefined,
           preparing: preparing ? agent?.id : undefined,
           working: agent?.running ? agent.id : undefined,
           speaking: model.speechLevel === undefined ? undefined : agent?.id,
