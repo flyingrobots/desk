@@ -248,7 +248,7 @@ export function createDeskApp(
         const submitted = engine.dispatch({ type: 'prompt.submit', text: prompt });
         if (submitted === undefined) return { type: 'agent.ended', error: 'Rust declined the prompt.' };
         if (clearDraft) engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
-        const required = addressed !== undefined && addressed !== 'both';
+        const required = addressed !== undefined;
         const result = launchAgent(configuredAgent(profile, model.settings), submitted.text, emit, undefined, required);
         const priorTurn = activeAgent?.turnId;
         exchange = { prompt: submitted.text, first: id, ...(priorTurn === undefined ? {} : { priorTurn }) };
@@ -256,7 +256,7 @@ export function createDeskApp(
         if (alternate) nextSpeaker = other?.id;
         if (both && other !== undefined && activeAgent !== undefined) {
           followUp = {
-            profile: configuredAgent(other, model.settings), prompt: submitted.text,
+            profile: configuredAgent(other, model.settings), prompt: submitted.text, required,
             ...(priorTurn === undefined ? {} : { priorTurn }),
           };
         }

@@ -8,7 +8,7 @@ export function agentPersona(agent: string, partnerReplied: boolean): string {
   if (agent !== 'codex' && agent !== 'agy') return '';
   const role = agent === 'codex' ? olympian : oracle;
   const exchange = partnerReplied
-    ? 'A little banter is welcome. Occasionally pick up one specific detail from your partner’s reply in a single wry line, then add something useful. Skip the joke when the situation is serious. Never invent their words or repeat their answer.'
+    ? 'Open with one line of affectionate banter about your partner’s answer. Skip the joke when the situation is serious or the requested format leaves no room. Never invent their words.'
     : 'Speak only for yourself. Leave room for your companion without inventing a dialogue.';
   return `${role}
 ${exchange}

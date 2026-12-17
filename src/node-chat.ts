@@ -120,11 +120,13 @@ export function promptWithContext(
   const setting = agentPersona(agent, partnerReplied);
   const messages = recent.map(({ role, agent, text }) => ({ role, agent, text }));
   const task = partnerReplied
-    ? 'Respond to the current user message or to the other Desk agent’s reply. Add something distinct.'
+    ? `You speak second. Address ${partner} by plain name and pick up one specific phrase or claim from their reply. Add one new useful point. Skip steps already given. Keep the exchange brief.`
     : 'Answer the current user message. Earlier Desk chat messages are context.';
   const instruction = task + (required ? ' You were directly mentioned and should reply.'
     : ' If you have nothing to add, return exactly [PASS].');
-  return setting + ambyteSkill + '\n\nCurrent Desk capabilities: ' + capabilities + '\n' + instruction + '\n\n'
+  return 'Background only for Desk tool questions. Ignore for other topics.\n' + ambyteSkill
+    + '\nCurrent Desk capabilities: ' + capabilities + '\n\n' + setting + instruction
+    + ' Count any flourish toward the requested length. Keep the spoken version equally concise.\n\n'
     + JSON.stringify({ history: messages, current: { role: 'user', text: prompt } });
 }
 
