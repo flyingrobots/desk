@@ -4,6 +4,7 @@ import { cloneContextWithTheme } from '@flyingrobots/bijou';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { createWorkspaceSurface, lowerWorkspace } from '../dist/ui/bijou-workspace.js';
 import { DESK_CHARCOAL, DESK_PORCELAIN } from '../dist/ui/desk-theme.js';
+import { arrivingKnotDistance, defaultKnotAppearance, KNOT_ARRIVAL_SECONDS } from '../dist/ui/torus-knot.js';
 import { paintStarfield } from '../dist/ui/starfield.js';
 
 function readCells(surface) {
@@ -32,4 +33,20 @@ test('the editor draws over the starfield on the same workspace surface', () => 
   const withEditor = lowerWorkspace()(ctx, 80, 24, { draft: 'Desk' }, 4, screen);
   assert.deepEqual(withEditor.getRow(0), top);
   assert.match(withEditor.getRow(23).map(({ char }) => char).join(''), /^> Desk▏ +$/u);
+});
+
+test('the torus arrives from distance 50 and settles monotonically at its target', () => {
+  assert.equal(defaultKnotAppearance.distance, 4.5);
+  assert.equal(defaultKnotAppearance.meshColor, 'primary');
+  assert.equal(defaultKnotAppearance.lightColor, 'neutral');
+  const distance = (time) => arrivingKnotDistance(4.5, time);
+  assert.equal(distance(0), 50);
+  assert.ok(50 - distance(0.02) < distance(0.02) - distance(0.04));
+  let previous = 50;
+  for (let frame = 1; frame <= 120; frame++) {
+    const current = distance(frame / 60);
+    assert.ok(current <= previous && current >= 4.5);
+    previous = current;
+  }
+  assert.equal(distance(KNOT_ARRIVAL_SECONDS), 4.5);
 });

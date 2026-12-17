@@ -18,10 +18,20 @@ export interface KnotAppearance {
 }
 
 export const defaultKnotAppearance: KnotAppearance = {
-  distance: 7.4, yaw: 20, pitch: 31, tilt: 0, meshColor: 'success', lightColor: 'neutral',
+  distance: 4.5, yaw: 20, pitch: 31, tilt: 0, meshColor: 'primary', lightColor: 'neutral',
 };
 
 const RADIANS = Math.PI / 180;
+const SPAWN_DISTANCE = 50;
+const SPRING_FREQUENCY = 7;
+export const KNOT_ARRIVAL_SECONDS = 1.8;
+
+export function arrivingKnotDistance(target: number, elapsed: number): number {
+  if (elapsed >= KNOT_ARRIVAL_SECONDS) return target;
+  const phase = SPRING_FREQUENCY * Math.max(0, elapsed);
+  // Closed-form critical damping with zero initial velocity.
+  return target + (SPAWN_DISTANCE - target) * (1 + phase) * Math.exp(-phase);
+}
 
 type Vec3 = readonly [number, number, number];
 type Triangle = readonly [number, number, number];

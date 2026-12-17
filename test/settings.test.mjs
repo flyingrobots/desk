@@ -106,16 +106,17 @@ test('torus controls change distance, all three angles, mesh color and light col
   await runtime.press('\x1bOQ');
   await runtime.pulse(0.25);
   for (let i = 0; i < 4; i++) await runtime.press('\x1b[B');
+  await runtime.pulse(2);
   const before = row(runtime.frame, 15).slice(36);
   await runtime.press('\x1b[C');
-  assert.equal(runtime.model.settings.knot.distance, 7.9);
+  assert.equal(runtime.model.settings.knot.distance, 5.0);
   assert.notEqual(row(runtime.frame, 15).slice(36), before);
   for (let i = 0; i < 5; i++) {
     await runtime.press('\x1b[B');
     await runtime.press('\x1b[C');
   }
   assert.deepEqual(runtime.model.settings.knot, {
-    distance: 7.9, yaw: 35, pitch: 46, tilt: 15, meshColor: 'accent', lightColor: 'success',
+    distance: 5.0, yaw: 35, pitch: 46, tilt: 15, meshColor: 'success', lightColor: 'success',
   });
   assert.match(row(runtime.frame, 29), /Light color.*success/u);
   await runtime.press('\x1b[D');

@@ -18,7 +18,7 @@ import {
   drawSettings, initialSettings, moveSettings, selectSettingsRow, settingsContext,
   settingsKey, settingsWidths, slideSettings, type SettingsPanel,
 } from './ui/settings.js';
-import { drawTorusKnot } from './ui/torus-knot.js';
+import { arrivingKnotDistance, drawTorusKnot, KNOT_ARRIVAL_SECONDS } from './ui/torus-knot.js';
 import { paintStarfield, STARFIELD_FRAME_SECONDS } from './ui/starfield.js';
 import { cycleView, dismissView, focusView, initialViewFocus, type ViewFocus } from './ui/view-focus.js';
 
@@ -38,6 +38,7 @@ interface Model {
   palette: CommandPaletteState | undefined;
   themeScroll: number;
   starTime: number;
+  knotArrivalTime: number;
   history: HistoryPanel;
   focus: ViewFocus;
   cursorTime: number;
@@ -92,7 +93,7 @@ export function createDeskApp(
     init: () => {
       return [{
         columns: ctx.runtime.columns, rows: ctx.runtime.rows, text: '', cursor: 0,
-        editorLayer: undefined, settings: initialSettings, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0,
+        editorLayer: undefined, settings: initialSettings, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, knotArrivalTime: 0,
         history: initialHistoryPanel, focus: initialViewFocus, cursorTime: 0,
       }, [(emit) => engine.subscribeToDraft(emit)]];
     },
@@ -123,6 +124,9 @@ export function createDeskApp(
           next = { ...next, cursorTime: model.cursorTime + msg.dt };
         }
         if (next.view !== 'workspace') return [next, commands];
+        if (model.knotArrivalTime < KNOT_ARRIVAL_SECONDS) {
+          next = { ...next, knotArrivalTime: Math.min(KNOT_ARRIVAL_SECONDS, model.knotArrivalTime + msg.dt) };
+        }
         pendingStarTime += Math.min(msg.dt, 0.12);
         if (pendingStarTime < STARFIELD_FRAME_SECONDS) return [next, commands];
         const starTime = model.starTime + pendingStarTime;
@@ -300,7 +304,10 @@ export function createDeskApp(
         : createWorkspaceSurface(activeContext, layout.workspace, rows);
       if (model.view === 'workspace') {
         paintStarfield(activeContext, workspace, model.starTime);
-        drawTorusKnot(activeContext, workspace, model.starTime, model.settings.knot);
+        const knot = model.settings.knot;
+        drawTorusKnot(activeContext, workspace, model.starTime, {
+          ...knot, distance: arrivingKnotDistance(knot.distance, model.knotArrivalTime),
+        });
         if (model.flash !== undefined) drawPromptFlash(activeContext, workspace, model.flash.text, model.flash.age);
         if (editorLayer !== undefined) {
           renderWorkspace(activeContext, layout.workspace, rows, { draft: text }, cursor, workspace,
