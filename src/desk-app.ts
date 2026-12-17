@@ -4,6 +4,7 @@ import { plainSpeech } from './agent-reply.js';
 import { createRecordListBlock, type RecordSnapshot } from './blocks/record-list.js';
 import { chatDrawerSize, paintChatControl } from './ui/chat-drawer.js';
 import { agentColor } from './ui/agent-colors.js';
+import { REACTION_SECONDS } from './ui/agent-faces.js';
 import type { Speech } from './speech.js';
 import { sanitizePlainTerminalText, stringToSurface, type BijouContext } from '@flyingrobots/bijou';
 import {
@@ -52,6 +53,7 @@ interface Model {
   agentRun?: AgentRun | undefined;
   agentOffset: number;
   agentTurn: number;
+  reactionAge?: number | undefined;
   agentNotice?: string | undefined;
   view: DeskView;
   palette: CommandPaletteState | undefined;
@@ -67,7 +69,7 @@ interface Model {
   focus: ViewFocus;
   cursorTime: number;
   composerProgress: number;
-  flash?: { text: string; age: number; reply?: true; speechId?: number; caption?: string; progress?: number | undefined; duration?: number } | undefined;
+  flash?: { text: string; age: number; reply?: true; speechId?: number; voice?: string; caption?: string; progress?: number | undefined; duration?: number } | undefined;
 }
 
 function drawerLayout(columns: number, settings: SettingsPanel, history: HistoryPanel) {
@@ -175,7 +177,10 @@ export function createDeskApp(
   function applySettings(model: Model, settings: SettingsPanel): Model {
     if (settings === model.settings) return model;
     if (settings.agent !== model.settings.agent) nextSpeaker = undefined;
-    if (settings.speechEngine !== model.settings.speechEngine) warmSpeech(settings.speechEngine);
+    if (settings.speechEngine !== model.settings.speechEngine) {
+      warmSpeech(settings.speechEngine);
+      settings = { ...settings, speechStatus: undefined };
+    }
     if (settings.light !== model.settings.light) activeContext = settingsContext(ctx, settings.light);
     const focus = settings.open ? model.focus : dismissView(model.focus, 'settings');
     if (settings.fpsVisible === model.settings.fpsVisible) return { ...model, settings, focus };
@@ -264,7 +269,8 @@ export function createDeskApp(
       ...model, view: tools ? 'agent-output' : 'workspace', flash: undefined, editorLayer: clearDraft ? undefined : model.editorLayer,
       focus: tools ? focusView(model.focus, 'main') : clearDraft && model.chat.open ? focusView(model.focus, 'chat') : model.focus,
       agentOffset: 0, agentNotice: undefined,
-      agentTurn: model.agentTurn + 1, agentRun: { id, output: '', running: true, ...(tools ? { tool: 'agent' as const } : {}) },
+      agentTurn: model.agentTurn + 1, reactionAge: undefined,
+      agentRun: { id, output: '', running: true, ...(tools ? { tool: 'agent' as const } : {}) },
     }, [launch]];
   }
 
@@ -309,6 +315,10 @@ export function createDeskApp(
             renderedFrames = 0;
           }
         }
+        if (model.reactionAge !== undefined) {
+          const age = model.reactionAge + msg.dt;
+          next = { ...next, reactionAge: age < REACTION_SECONDS ? age : undefined };
+        }
         if (model.flash !== undefined) {
           const age = model.flash.age + msg.dt;
           const expires = model.flash.speechId === undefined && age >= (model.flash.duration ?? PROMPT_FLASH_SECONDS);
@@ -318,7 +328,8 @@ export function createDeskApp(
           const { profile, prompt, priorTurn, required } = followUp;
           followUp = undefined;
           commands.push((emit) => launchAgent(profile, prompt, emit, priorTurn, required));
-          next = { ...next, view: 'workspace', agentTurn: next.agentTurn + 1, agentRun: { id: profile.id, output: '', running: true } };
+          next = { ...next, view: 'workspace', agentTurn: next.agentTurn + 1, reactionAge: undefined,
+            agentRun: { id: profile.id, output: '', running: true } };
         }
         const queued = next.queuedMessages[0];
         if (queued !== undefined && followUp === undefined && next.flash?.speechId === undefined && !next.agentRun?.running) {
@@ -372,6 +383,7 @@ export function createDeskApp(
           const [left, right] = model.spinImpulse;
           return [{
             ...model, spinImpulse: model.agentRun?.id === 'agy' ? [left, right + impulse] : [left + impulse, right],
+            reactionAge: flash.caption === undefined && !model.agentRun?.tool ? 0 : model.reactionAge,
             flash: { ...flash, caption: msg.text, progress: undefined, age: 0 },
           }, []];
         }
@@ -430,14 +442,15 @@ export function createDeskApp(
               (text) => emit({ type: 'speech.caption', id: speechId, text }),
             ).then(
               () => emit({ type: 'speech.done', id: speechId }),
-              () => emit({ type: 'speech.done', id: speechId, error: 'Local speech playback unavailable.' }),
+              () => emit({ type: 'speech.done', id: speechId, error: `${engine} playback failed · F2 to change voice` }),
             );
             return undefined;
           });
         }
         const view = msg.error !== undefined && model.view === 'workspace' ? 'agent-output' : model.view;
         return [{
-          ...model, view, flash: flash === undefined ? model.flash : { ...flash, ...(commands.length ? { speechId } : {}) },
+          ...model, view, flash: flash === undefined ? model.flash : { ...flash, ...(commands.length && engine ? { speechId, voice: engine } : {}) },
+          reactionAge: run.tool === 'agent' || msg.error !== undefined || (flash && !commands.length) ? 0 : undefined,
           agentRun: { ...run, running: false, error: msg.error },
         }, commands];
       }
@@ -515,7 +528,7 @@ export function createDeskApp(
         speechLifetime.abort();
         speechLifetime = new AbortController();
         return [{
-          ...model, queuedMessages: [], flash: undefined, speechLevel: undefined,
+          ...model, queuedMessages: [], flash: undefined, speechLevel: undefined, reactionAge: 0,
           agentRun: model.agentRun === undefined ? undefined : { ...model.agentRun, running: false, error: 'Stopped' },
         }, []];
       }
@@ -670,10 +683,16 @@ export function createDeskApp(
       if (model.fps !== undefined) renderedFrames += 1;
       const { columns, rows, text, cursor, editorLayer } = model;
       const layout = drawerLayout(columns, model.settings, model.history);
+      const voice = model.flash?.voice;
+      const idleAudio = model.settings.speechEngine || !model.settings.speechEngines ? undefined
+        : model.settings.speechEngines.length ? 'Speech off · F2' : 'Speech unavailable · F2';
+      const audio = voice === undefined ? model.settings.speechStatus ?? idleAudio
+        : `${voice} · ${model.flash?.caption === undefined ? 'Preparing' : 'Speaking'}`;
       const workspace = model.view === 'theme-playground'
         ? drawThemePlayground(activeContext, layout.workspace, rows, model.themeScroll)
         : model.view === 'agent-output'
-          ? drawAgentOutput(activeContext, layout.workspace, rows, model.agentRun, model.agentOffset, model.agentNotice, model.agentTurn)
+          ? drawAgentOutput(activeContext, layout.workspace, rows, model.agentRun, model.agentOffset,
+            model.agentNotice ?? audio, model.agentTurn, model.reactionAge)
           : createWorkspaceSurface(activeContext, layout.workspace, rows);
       if (model.view === 'workspace') {
         paintStarfield(activeContext, workspace, model.starTime, bunnySeed);
@@ -686,6 +705,7 @@ export function createDeskApp(
           ...knot, distance: arrivingKnotDistance(knot.distance, model.knotArrivalTime),
         }, model.speechRotation, {
           turn: model.agentTurn,
+          reactionAge: model.reactionAge,
           replying: flash?.reply ? agent?.id : undefined,
           preparing: preparing ? agent?.id : undefined,
           working: agent?.running ? agent.id : undefined,
@@ -695,7 +715,7 @@ export function createDeskApp(
         });
       }
       const chatSize = chatDrawerSize(rows, model.chat.progress);
-      if (model.flash !== undefined && (model.view === 'workspace' || model.flash.speechId !== undefined)) {
+      if (model.flash !== undefined && (model.view === 'workspace' || (model.flash.speechId !== undefined && !model.agentRun?.tool))) {
         const inset = knotPairInset(rows);
         const replyTop = model.view === 'workspace' && model.flash.reply && inset > 0
           ? (chatSize.visible > 0 ? Math.max(0, chatSize.top - 4) : rows - inset) : 0;
@@ -739,7 +759,7 @@ export function createDeskApp(
           renderChat(activeContext, initialHistoryPanel, 0, 0);
         }
         const active = model.agentRun?.running || model.flash?.speechId !== undefined ? model.agentRun?.id : undefined;
-        paintChatControl(activeContext, workspace, model.chat.open, active, earthlingNext ? 'Earthling' : followUp?.profile.id, model.queuedMessages.length);
+        paintChatControl(activeContext, workspace, model.chat.open, active, earthlingNext ? 'Earthling' : followUp?.profile.id, model.queuedMessages.length, audio);
       }
 
       let screen = workspace;

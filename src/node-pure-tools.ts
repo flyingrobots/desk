@@ -127,6 +127,17 @@ type Progress = (message: string) => void;
 export class PureTools {
   constructor(private readonly directory: string | undefined, private readonly store: string) {}
 
+  async chatCapabilities(): Promise<string> {
+    try {
+      await this.ready();
+      const tools = await this.catalog();
+      const authoring = tools.length < MAX_TOOLS && await this.ready(true).then(() => true, () => false);
+      return `Echo runtime present. Ambyte authoring ${authoring ? 'available' : 'unavailable'}. Retained names: ${JSON.stringify(tools.map(tool => tool.name))}`;
+    } catch {
+      return 'Desk tools unavailable. Check F6 before suggesting a run.';
+    }
+  }
+
   async shelf(): Promise<string> {
     try { await this.ready(); } catch (error) {
       return `${error instanceof Error ? error.message : 'Ambyte / Echo toolchain unavailable.'}\n${TOOL_HELP}`;
@@ -165,7 +176,7 @@ export class PureTools {
     }
     return {
       prompt,
-      finish: async (reply: string): Promise<string> => {
+      finish: async (reply: string) => {
         signal.throwIfAborted();
         let response: Record<string, unknown> | undefined;
         try { response = object(JSON.parse(/^```json\r?\n([\s\S]*)\r?\n```$/iu.exec(reply)?.[1] ?? reply)); } catch { /* Refuse a non-protocol reply. */ }
@@ -179,20 +190,22 @@ export class PureTools {
           }
           progress(`Discovered ${retained.name} by @${retained.author.agent}. Running retained Echo package…`);
           const result = await this.run(directory, retained, bytes, signal);
-          return [
+          const output = [
             'Executed retained tool · no compilation', receipt(retained),
             `Run by @${author.agent} · invocation ${author.invocation}`,
             `Input ${bytes.length / 2} bytes · hex ${bytes.slice(0, 64) || '(empty)'}${bytes.length > 64 ? '…' : ''}`,
             `Echo result ${JSON.stringify({ valid: result.valid })}`,
             `${result.steps} steps · ${result.allocatedBytes} bytes allocated`,
           ].join('\n');
+          return { output, spoken: `${retained.name} returned ${result.valid}.` };
         }
         const summary = response['summary'];
         const expression = response['expression'];
         if (!validSummary(summary) || typeof expression !== 'string') throw new Error('Agent did not provide an Ambyte expression and short summary.');
         progress(`Compiling ${request.name} with Ambyte and checking the Echo package…`);
         const retained = await this.compile(directory, request.name, summary, authorSource(expression), author, signal);
-        return ['Created and retained · Echo verifier accepted', receipt(retained)].join('\n');
+        const output = ['Created and retained · Echo verifier accepted', receipt(retained)].join('\n');
+        return { output, spoken: `Echo verified ${request.name}. It is on the shared shelf.` };
       },
     };
   }
@@ -204,6 +217,7 @@ export class PureTools {
       await access(join(directory, RUNTIME), constants.X_OK);
       if (authoring) await Promise.all([
         access(join(directory, 'amblicit'), constants.X_OK),
+        access(join(directory, 'edict.application.json'), constants.R_OK),
         access(join(directory, 'provider', 'provider-manifest.echo.json'), constants.R_OK),
         access(join(directory, 'vendor', 'jedit-text', 'manifest.cbor'), constants.R_OK),
       ]);

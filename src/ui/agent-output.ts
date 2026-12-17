@@ -12,7 +12,7 @@ export function scrollAgentOutput(run: AgentRun | undefined, columns: number, ro
   return Math.max(0, Math.min(Math.max(0, outputLines(run, columns).length - Math.max(0, rows - 2)), offset));
 }
 
-export function drawAgentOutput(ctx: BijouContext, columns: number, rows: number, run: AgentRun | undefined, offset: number, notice?: string, turn = 0) {
+export function drawAgentOutput(ctx: BijouContext, columns: number, rows: number, run: AgentRun | undefined, offset: number, notice?: string, turn = 0, reactionAge?: number) {
   const screen = createWorkspaceSurface(ctx, columns, rows);
   if (columns === 0 || rows === 0) return screen;
   const status = run === undefined ? 'No agent run' : run.running ? 'Running · Ctrl+X Stop' : run.error ?? 'Finished';
@@ -23,10 +23,11 @@ export function drawAgentOutput(ctx: BijouContext, columns: number, rows: number
   const visible = lines.slice(Math.max(0, end - bodyRows), end);
   const token = ctx.surface('primary');
   let label = sanitizePlainTerminalText(header);
-  if (run !== undefined && run.tool !== 'shelf') {
-    const moment = run.running ? 'working' : run.error === 'Stopped' ? 'stopped' : run.error !== undefined ? 'failed' : 'finished';
-    const decorated = `${label}  ${agentFace(moment, turn, run.id)}`;
-    if (graphemeWidth(decorated) <= columns) label = decorated;
+  if (run !== undefined && !run.running && run.tool !== 'shelf') {
+    const moment = run.error === 'Stopped' ? 'stopped' : run.error !== undefined ? 'failed' : 'finished';
+    const face = agentFace(moment, turn, run.id, reactionAge);
+    const decorated = `${label}  ${face}`;
+    if (face && graphemeWidth(decorated) <= columns) label = decorated;
   }
   const title = stringToSurface(label, columns, 1);
   title.fill({ char: ' ', fg: ctx.semantic('accent').hex, bg: token.bg }, 0, 0, columns, 1, { fg: true, bg: true });

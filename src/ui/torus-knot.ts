@@ -279,6 +279,7 @@ const SPEAKER_SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧',
 interface KnotSpeakerStatus {
   readonly replying?: string | undefined;
   readonly turn: number;
+  readonly reactionAge?: number | undefined;
   readonly preparing?: string | undefined;
   readonly speaking?: string | undefined;
   readonly working?: string | undefined;
@@ -331,15 +332,11 @@ export function drawKnotPair(
       screen.blit(line, left + index * (width + gap) + Math.max(0, Math.floor((width - text.length) / 2)), top + height);
     }
     const spinner = SPEAKER_SPINNER[Math.floor(seconds * 10) % SPEAKER_SPINNER.length] ?? '⠋';
-    const moment = index === preparing ? 'preparing' : index === queued ? 'queued'
-      : index === working ? 'working' : index === speakerKnot(status.replying) ? 'replying' : undefined;
-    if (moment === undefined) return;
-    const marker = moment === 'preparing' ? spinner : moment === 'queued' ? '☝' : '';
-    const reaction = moment === 'replying' && queued !== undefined ? 'handoff' : moment;
-    const face = agentFace(reaction, status.turn, index === 0 ? 'codex' : 'agy');
-    const full = marker ? `${marker} ${face}` : face;
-    const label = graphemeWidth(full) <= width ? full : marker;
-    if (!label) return;
+    const label = index === preparing ? spinner : index === queued ? '💬'
+      : index === speakerKnot(status.replying)
+        ? agentFace(queued === undefined ? 'replying' : 'handoff', status.turn, status.replying ?? '', status.reactionAge)
+        : '';
+    if (!label || graphemeWidth(label) > width) return;
     const cells = graphemeWidth(label);
     const badge = stringToSurface(label, cells, 1);
     badge.fill({ char: ' ', fg: accent, bg: primary.bg }, 0, 0, cells, 1, { fg: true, bg: true });

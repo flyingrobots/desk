@@ -2,13 +2,16 @@ import type { ContextSource, FrozenContext } from './invocation-capture.js';
 import { Readable } from 'node:stream';
 import type { RecordSnapshot } from './blocks/record-list.js';
 import { agentColor } from './ui/agent-colors.js';
-import { createReadStream } from 'node:fs';
+import { agentPersona } from './agent-persona.js';
+import { createReadStream, readFileSync } from 'node:fs';
 import { mkdir, open, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const CONTEXT_MESSAGES = 15;
+const ambyteSkill = readFileSync(new URL('../skills/desk-ambyte/SKILL.md', import.meta.url), 'utf8')
+  .replace(/^---\n[\s\S]*?\n---\n/u, '').trim();
 
 interface ChatMessage {
   readonly turn: string;
@@ -107,21 +110,21 @@ export async function appendChatMessage(path: string, message: ChatMessage): Pro
   }
 }
 
-export function promptWithContext(prompt: string, recent: readonly ChatMessage[], agent = '', followUp = false, required = false): string {
-  const shape = agent === 'codex' ? 'trefoil' : agent === 'agy' ? 'cinquefoil' : undefined;
-  if (recent.length === 0 && shape === undefined) return prompt;
-  const setting = shape === undefined ? '' : `You are ${agent}, embodied in Desk as a glowing ${shape} knot floating among the stars. `
-    + 'Speak with cosmic curiosity and a touch of grandeur. Keep answers direct and use cosmic imagery sparingly. '
-    + 'Address the human as Earthling. Use @codex, @agy, or @earthling to invite someone to speak next. Use a mention only when you want to hand them the turn. '
-    + 'Write the display reply first, using Markdown where helpful. If it contains formatting or wording that should sound different aloud, '
-    + 'put ---DESK SPEECH--- on its own line followed by the equivalent spoken text. Spell out pronunciations naturally there, with no Markdown.\n\n';
+export function promptWithContext(
+  prompt: string, recent: readonly ChatMessage[], agent: string, priorTurn: string | undefined,
+  required: boolean, capabilities: string,
+): string {
+  const partner = agent === 'codex' ? 'agy' : 'codex';
+  const partnerReplied = priorTurn !== undefined && recent.some(entry => entry.turn === priorTurn
+    && entry.role === 'assistant' && entry.agent === partner && entry.disposition !== 'declined');
+  const setting = agentPersona(agent, partnerReplied);
   const messages = recent.map(({ role, agent, text }) => ({ role, agent, text }));
-  const task = followUp
+  const task = partnerReplied
     ? 'Respond to the current user message or to the other Desk agent’s reply. Add something distinct.'
     : 'Answer the current user message. Earlier Desk chat messages are context.';
   const instruction = task + (required ? ' You were directly mentioned and should reply.'
     : ' If you have nothing to add, return exactly [PASS].');
-  return setting + instruction + '\n\n'
+  return setting + ambyteSkill + '\n\nCurrent Desk capabilities: ' + capabilities + '\n' + instruction + '\n\n'
     + JSON.stringify({ history: messages, current: { role: 'user', text: prompt } });
 }
 

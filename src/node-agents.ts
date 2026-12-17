@@ -167,12 +167,12 @@ function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocat
       child = startAgent(profile, tool.prompt, (event) => {
         if (event.type !== 'agent.ended' || cancelled) return;
         if (event.error !== undefined) { reportError(new Error(event.error)); return; }
-        void tool.finish(event.response?.trim() ?? '').then(async (result) => {
+        void tool.finish(event.response?.trim() ?? '').then(async ({ output, spoken }) => {
           if (cancelled) return;
-          await appendChatMessage(path, { turn, role: 'assistant', agent, text: result });
+          await appendChatMessage(path, { turn, role: 'assistant', agent, text: output, spoken });
           if (cancelled) return;
-          progress(result);
-          emit({ type: 'agent.ended' });
+          progress(output);
+          emit({ type: 'agent.ended', response: spoken, spoken });
         }).catch(reportError);
       }, observer, true);
     }
@@ -184,7 +184,9 @@ function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocat
       if (priorTurn === undefined) await appendChatMessage(path, { turn, role: 'user', agent, text: prompt });
       if (cancelled) return;
       const selected = recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn);
-      const assembled = promptWithContext(prompt, selected, agent, priorTurn !== undefined, required);
+      const capabilities = await tools.chatCapabilities();
+      if (cancelled) return;
+      const assembled = promptWithContext(prompt, selected, agent, priorTurn, required, capabilities);
       const observer = capture === undefined || context === undefined ? undefined : capture({
         id: invocation, turn, profile, prompt: Buffer.from(assembled),
         context: { ...context, recent: context.recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn) },
