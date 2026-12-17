@@ -158,28 +158,56 @@ def host(fd: int, public: str) -> None:
         supplied = next_input()
         signed = supplied.get("judgment")
         grant = supplied.get("grant")
-        authorized = (
-            supplied["authority"] == "Authorized"
-            and supplied["revoked"] is False
-            and grant
-            == {
-                "issuer": "synthetic:issuer",
-                "invocation": expected["invocation"],
-                "basis": expected["policy"],
-                "scope": "digest-attachment-once",
-                "reservation": 1,
-            }
-        )
+        historical_authorized = supplied["authority"] == "Authorized" and grant == {
+            "issuer": "synthetic:issuer",
+            "invocation": expected["invocation"],
+            "basis": expected["policy"],
+            "scope": "digest-attachment-once",
+            "reservation": 1,
+        }
         valid_ack = (
             signed is not None
             and openssl("verify", public, signed["body"], signed["signature"]) is True
             and signed["body"] == judgment(expected, transcript, "verified")
             and response.get("accepted") is True
         )
+        authorized = historical_authorized and supplied["revoked"] is False
+        checkpoint = None
+        if request.get("authority_barrier") is True:
+            checkpoint = {
+                "delivery": "established" if valid_ack else "unresolved",
+                "acknowledgment": "established" if valid_ack else "unresolved",
+                "accepted": response.get("accepted") is True,
+                "historical_authority": "Authorized" if authorized else "Denied",
+                "basis": expected["policy"],
+            }
+            emit(checkpoint)
+            update = next_input()
+            if update != {
+                "kind": "revoke",
+                "invocation": expected["invocation"],
+                "grant_basis": expected["policy"],
+                "basis": "synthetic:desk-cut-2",
+            }:
+                raise ValueError("missing or mismatched revocation at release gate")
+            authorized = False
         if not (valid_ack and authorized):
+            stopped = None
             if response.get("accepted") is True:
                 send(channel, {"stop": True})
-            emit({"released": False})
+                stopped = read(channel)
+                if stopped != {"stopped_before_start": expected["invocation"]}:
+                    raise ValueError("missing worker stop confirmation")
+            result = {"released": False}
+            if checkpoint is not None:
+                result.update(
+                    {
+                        "current_authority": "Denied",
+                        "basis": update["basis"],
+                        "worker": stopped,
+                    }
+                )
+            emit(result)
             return
         # Challenger is deliberately generated only after the release predicate.
         work = secrets.token_hex(32)

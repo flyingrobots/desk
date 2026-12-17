@@ -53,7 +53,8 @@ pins the measured kernel, packages, executable and source hashes.
 | Genuine delivery and work | Verified acknowledgment over exact members. A separate fresh release challenge, attributed start, and exact independently computed result. | Two independent successful invocations returned supported. |
 | Precomputed or stale answer | A result using the acknowledgment challenge instead of the released work challenge cannot validate. | Contradicted. |
 | Missing or altered attachment | Verifier refuses an acknowledgment without the required exact bytes. Host withholds the challenge. | Both refused before release. |
-| Current authority and acceptance | Denied grant, post-acknowledgment revocation and explicit decline each withhold the work challenge. | All withheld. |
+| Denial and decline | A denied grant or explicit decline withholds the work challenge. | Both withheld. |
+| Acceptance followed by revocation | Keep verified delivery, acknowledgment, explicit acceptance and historical authorization at cut 1. Deny current authority at cut 2 before work release. | The host reported the accepted, authorized checkpoint before the controller sent the revocation. No work challenge was sent. The worker confirmed it stopped before start. |
 | Partial worker frame | Leave acknowledgment unresolved. No work release. | Unresolved. |
 | Whole-bundle substitution | Preserve authentic historical validity for the other invocation. Leave requested acknowledgment unknown. | Passed with independently retained expectations. |
 | Changed acknowledgment challenge or wrong channel | An altered transcript fails its binding. A broker report for a different channel fails verifier checks. | Rejected transcript and signed verifier refusal. |
@@ -64,6 +65,12 @@ pins the measured kernel, packages, executable and source hashes.
 | Cold observation and replay | Recover exact bytes and receipt IDs. Reproduce offline findings with the independent expectation and key. No observer-triggered launch, grant or effect. | All nine matched. Echo readback held 18 committed records stable. The nine-entry worker launch journal remained at nine. |
 
 _Table 1. Expected and observed experimental controls._
+
+The supplemental fixture retains the ordered pre-revocation checkpoint,
+invocation-bound revocation and release refusal in
+`acceptance-then-revocation.json`. The offline and cold readings still
+verify the acknowledgment. The original result and review bundle are
+unchanged.
 
 The temporary authority policy used synthetic issuance and an attempt-bound,
 one-operation reservation with a revocation check. The original closed Remit

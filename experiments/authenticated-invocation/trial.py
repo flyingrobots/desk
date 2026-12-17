@@ -247,7 +247,14 @@ def run_attempt(
             os.fsync(stream.fileno())
         host_end.close()
         worker_end.close()
-        feed(native, {"expected": expected, "mode": mode})
+        feed(
+            native,
+            {
+                "expected": expected,
+                "mode": mode,
+                "authority_barrier": case == "revoked",
+            },
+        )
         transcript = first(native)
         if "partial" in transcript:
             native.wait(timeout=5)
@@ -271,12 +278,53 @@ def run_attempt(
             native,
             {
                 "judgment": signed,
-                "revoked": not current,
+                "revoked": case == "denied",
                 "authority": authority,
                 "grant": grant,
             },
         )
+        if case == "revoked":
+            checkpoint = first(native)
+            check(
+                checkpoint,
+                {
+                    "delivery": "established",
+                    "acknowledgment": "established",
+                    "accepted": True,
+                    "historical_authority": "Authorized",
+                    "basis": expected["policy"],
+                },
+                "accepted and authorized before revocation",
+            )
+            update = {
+                "kind": "revoke",
+                "invocation": expected["invocation"],
+                "grant_basis": expected["policy"],
+                "basis": "synthetic:desk-cut-2",
+            }
+            feed(native, update)
         work = first(native)
+        if case == "revoked":
+            check(
+                work,
+                {
+                    "released": False,
+                    "current_authority": "Denied",
+                    "basis": update["basis"],
+                    "worker": {"stopped_before_start": expected["invocation"]},
+                },
+                "revoked immediately before release",
+            )
+            save(
+                root / "evidence" / "acceptance-then-revocation.json",
+                {
+                    "ordered": [checkpoint, update, work],
+                    "work_challenge_released": False,
+                    "work_started": False,
+                    "grant": grant,
+                    "acknowledgment": signed,
+                },
+            )
         check(native.wait(timeout=5), 0, "host exit")
         check(worker.wait(timeout=5), 0, "worker exit")
     return {
@@ -413,6 +461,9 @@ def run(root: Path) -> None:
         ):
             check(records[case]["work"]["released"], False, case)
         check(records["partial"]["released"], False, "partial frame")
+        check(
+            results["revoked"]["ack"], "verified", "revocation preserves acknowledgment"
+        )
         results["partial"] = "acknowledgment unresolved, no release"
         alternate = records["other"]
         foreign = assessment(

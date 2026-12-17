@@ -128,6 +128,7 @@ def main() -> None:
         return
     release = receive(channel)
     if release.get("stop"):
+        emit(channel, {"stopped_before_start": request["invocation"]})
         return
     challenge = bytes.fromhex(release["work"])
     if request["mode"] == "precompute":
