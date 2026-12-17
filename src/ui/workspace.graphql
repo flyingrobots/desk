@@ -1,0 +1,6 @@
+type DeskWorkspace @bijouBlock(id: "desk.workspace", component: "TextEntry") @bijouTarget(kind: "bijou-terminal", cols: 80, rows: 3) {
+  draft: String!
+    @bijouText(id: "desk.workspace.draft", x: 0, y: 0)
+    @bijouI18n(key: "desk.workspace.draft", fallback: "")
+    @bijouBind(id: "desk.workspace.draft.value", kind: "state", path: "draft")
+}

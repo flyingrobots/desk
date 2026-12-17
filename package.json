@@ -8,6 +8,7 @@
     "build": "npm run build:wasm && npm run build:ui",
     "build:wasm": "sh scripts/build-wasm.sh",
     "build:ui": "tsc -p tsconfig.json",
+    "compile:ui": "node scripts/compile-ui.mjs",
     "start": "node dist/main.js",
     "test": "npm run build:ui && node --test"
   },

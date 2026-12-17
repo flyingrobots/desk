@@ -1,6 +1,7 @@
-import { createSurface, segmentGraphemes, type BijouContext } from '@flyingrobots/bijou';
+import type { BijouContext } from '@flyingrobots/bijou';
 import { isKeyMsg, isResizeMsg, quit, type App } from '@flyingrobots/bijou-tui';
-import { editDraft, textEntryBlock, type TextEntryDraft } from './blocks/text-entry.js';
+import { editDraft } from './blocks/text-entry.js';
+import { lowerWorkspace, splitDraft } from './ui/bijou-workspace.js';
 
 export interface DeskCore {
   readDraft(): string;
@@ -14,14 +15,8 @@ interface Model {
   cursor: number;
 }
 
-function entryDraft({ text, cursor }: Model): TextEntryDraft {
-  return {
-    before: segmentGraphemes(text.slice(0, cursor)),
-    after: segmentGraphemes(text.slice(cursor)),
-  };
-}
-
 export function createDeskApp(ctx: BijouContext, core: DeskCore): App<Model> {
+  const renderWorkspace = lowerWorkspace();
   return {
     init: () => {
       const text = core.readDraft();
@@ -32,7 +27,7 @@ export function createDeskApp(ctx: BijouContext, core: DeskCore): App<Model> {
       if (!isKeyMsg(msg)) return [model, []];
       if (msg.ctrl && msg.key === 'c') return [model, [quit()]];
 
-      const edited = editDraft(entryDraft(model), msg);
+      const edited = editDraft(splitDraft(model.text, model.cursor), msg);
       const before = edited.before.join('');
       const text = before + edited.after.join('');
       if (text === model.text) return [{ ...model, cursor: before.length }, []];
@@ -41,14 +36,6 @@ export function createDeskApp(ctx: BijouContext, core: DeskCore): App<Model> {
       const stored = core.readDraft();
       return [{ ...model, text: stored, cursor: Math.min(before.length, stored.length) }, []];
     },
-    view: (model) => {
-      const screen = createSurface(model.columns, model.rows);
-      const { output: entry } = textEntryBlock.render({
-        config: { ctx, columns: model.columns, rows: model.rows },
-        slots: { draft: entryDraft(model) },
-      });
-      screen.blit(entry, 0, model.rows - entry.height);
-      return screen;
-    },
+    view: ({ columns, rows, text, cursor }) => renderWorkspace(ctx, columns, rows, { draft: text }, cursor),
   };
 }

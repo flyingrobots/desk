@@ -1,0 +1,44 @@
+import {
+  createSurface,
+  segmentGraphemes,
+  validateUiSceneIr,
+  type BijouContext,
+  type UiSceneIr,
+} from '@flyingrobots/bijou';
+import { textEntryBlock, type TextEntryDraft } from '../blocks/text-entry.js';
+import { workspaceScene } from './workspace.scene.js';
+
+export function splitDraft(text: string, cursor: number): TextEntryDraft {
+  return {
+    before: segmentGraphemes(text.slice(0, cursor)),
+    after: segmentGraphemes(text.slice(cursor)),
+  };
+}
+
+export function lowerWorkspace(scene: UiSceneIr = workspaceScene) {
+  const result = validateUiSceneIr(scene);
+  if (!result.ok) throw new Error('Invalid Desk workspace scene.');
+  const root = scene.nodes.find(({ id }) => id === scene.rootNodeId);
+  if (root?.component !== textEntryBlock.metadata.blockName) {
+    throw new Error('The Desk workspace requires a TextEntry root.');
+  }
+
+  const draftBinding = scene.bindings.find((binding) =>
+    binding.source.kind === 'state' && binding.source.path === 'draft' &&
+    binding.targetProperty === 'text' && root.children?.includes(binding.targetNodeId)
+  );
+  if (draftBinding === undefined) throw new Error('The TextEntry root requires a draft binding.');
+
+  const draftPath = draftBinding.source.path;
+  return (ctx: BijouContext, columns: number, rows: number, state: Readonly<Record<string, string>>, cursor: number) => {
+    const draft = state[draftPath];
+    if (draft === undefined) throw new Error('The workspace state is missing its bound draft.');
+    const screen = createSurface(columns, rows);
+    const { output: entry } = textEntryBlock.render({
+      config: { ctx, columns, rows },
+      slots: { draft: splitDraft(draft, cursor) },
+    });
+    screen.blit(entry, 0, rows - entry.height);
+    return screen;
+  };
+}
