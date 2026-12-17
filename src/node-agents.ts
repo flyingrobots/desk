@@ -94,8 +94,8 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
 }
 
 function startChatAgent(path: string): Agents['start'] {
-  return (profile, prompt, emit) => {
-    const turn = randomUUID();
+  return (profile, prompt, emit, priorTurn) => {
+    const turn = priorTurn ?? randomUUID();
     const agent = profile.id;
     let child: ReturnType<typeof startAgent> | undefined;
     let cancelled = false;
@@ -103,9 +103,9 @@ function startChatAgent(path: string): Agents['start'] {
     async function launch(): Promise<void> {
       const recent = await readChatContext(path);
       if (cancelled) return;
-      await appendChatMessage(path, { turn, role: 'user', agent, text: prompt });
+      if (priorTurn === undefined) await appendChatMessage(path, { turn, role: 'user', agent, text: prompt });
       if (cancelled) return;
-      child = startAgent(profile, promptWithContext(prompt, recent, agent), (event) => {
+      child = startAgent(profile, promptWithContext(prompt, recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn), agent, priorTurn !== undefined), (event) => {
         if (event.type !== 'agent.ended' || event.error !== undefined || !event.response?.trim()) {
           emit(event);
           return;
@@ -122,6 +122,7 @@ function startChatAgent(path: string): Agents['start'] {
 
     void launch().catch(reportError);
     return {
+      turnId: turn,
       dispose() {
         if (cancelled) return;
         cancelled = true;

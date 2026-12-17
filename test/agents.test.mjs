@@ -142,3 +142,48 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   assert.equal(entries.at(-2).text, 'line one\nline two');
   assert.equal(entries.at(-1).text, echoed);
 });
+
+test('Desk alternates open prompts and sequences both agents within one turn', async (t) => {
+  const ctx = initDefaultContext();
+  const calls = [];
+  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles, defaultAgent: 'codex',
+    start(profile, prompt, emit, priorTurn) {
+      const turnId = priorTurn ?? String(calls.length + 1);
+      calls.push({ id: profile.id, prompt, priorTurn, turnId, emit });
+      return { turnId, dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  async function submit(prompt) {
+    await runtime.press('i');
+    for (const key of prompt) await runtime.press(key);
+    await runtime.press('\r');
+  }
+  async function finish() {
+    calls.at(-1).emit({ type: 'agent.ended', response: 'The stars are out.' });
+    await runtime.settle();
+  }
+
+  await submit('first');
+  await finish();
+  await submit('Codex, direct');
+  await finish();
+  await submit('second');
+  await finish();
+  await submit('@both together');
+  await finish();
+  assert.deepEqual(calls.map(({ id }) => id), ['codex', 'codex', 'agy', 'codex']);
+  await runtime.pulse(1);
+  assert.equal(calls.length, 4);
+  await runtime.pulse(2);
+  assert.equal(calls.length, 5);
+  const [first, second] = calls.slice(-2);
+  assert.equal(second.id, 'agy');
+  assert.equal(second.prompt, 'together');
+  assert.equal(second.priorTurn, first.turnId);
+  await finish();
+  await runtime.pulse(3);
+  assert.equal(calls.length, 5);
+});

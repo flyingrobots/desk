@@ -62,13 +62,17 @@ export async function appendChatMessage(path: string, message: ChatMessage): Pro
   }
 }
 
-export function promptWithContext(prompt: string, recent: readonly ChatMessage[], agent = ''): string {
+export function promptWithContext(prompt: string, recent: readonly ChatMessage[], agent = '', followUp = false): string {
   const shape = agent === 'codex' ? 'trefoil' : agent === 'agy' ? 'cinquefoil' : undefined;
   if (recent.length === 0 && shape === undefined) return prompt;
   const setting = shape === undefined ? '' : `You are ${agent}, embodied in Desk as a glowing ${shape} knot floating among the stars. `
     + 'Speak with cosmic curiosity and a touch of grandeur. Keep answers direct and use cosmic imagery sparingly. '
+    + 'You share the conversation with the other Desk agent. When their point is relevant, address them by name and build on or challenge it naturally. '
     + 'Your reply will be read aloud, so use natural spoken prose unless the user asks for another format.\n\n';
   const messages = recent.map(({ role, agent, text }) => ({ role, agent, text }));
-  return setting + 'Answer the current user message. Earlier Desk chat messages are context.\n\n'
+  const instruction = followUp
+    ? 'Give a second perspective on the current user message. The other Desk agent has already replied. You may address them directly or answer the user. Add something distinct.'
+    : 'Answer the current user message. Earlier Desk chat messages are context.';
+  return setting + instruction + '\n\n'
     + JSON.stringify({ history: messages, current: { role: 'user', text: prompt } });
 }

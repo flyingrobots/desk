@@ -14,7 +14,7 @@ export interface Agents {
   readonly profiles: readonly AgentProfile[];
   readonly defaultAgent?: string;
   readonly configError?: string | undefined;
-  start(profile: AgentProfile, prompt: string, emit: (event: AgentEvent) => void): { dispose(): void };
+  start(profile: AgentProfile, prompt: string, emit: (event: AgentEvent) => void, priorTurn?: string): { dispose(): void; turnId?: string };
 }
 
 export interface AgentRun {
@@ -27,7 +27,8 @@ export interface AgentRun {
 export const AGENT_OUTPUT_LIMIT = 24_000;
 
 export function routePrompt(text: string, selected: string | undefined): { id: string | undefined; prompt: string } {
-  const prefix = /^\s*@([a-z0-9][a-z0-9_-]*)(?=\s|$)/iu.exec(text);
+  const prefix = /^\s*@([a-z0-9][a-z0-9_-]*)(?=\s|$)/iu.exec(text)
+    ?? /^\s*(codex|agy)[:,]\s*/iu.exec(text);
   return prefix === null
     ? { id: selected, prompt: text }
     : { id: prefix[1]?.toLowerCase(), prompt: text.slice(prefix[0].length).trimStart() };
