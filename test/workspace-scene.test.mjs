@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BIJOU_DARK, BIJOU_LIGHT, cloneContextWithTheme } from '@flyingrobots/bijou';
+import { cloneContextWithTheme, themeContrastRatio } from '@flyingrobots/bijou';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { createWorkspaceSurface, lowerWorkspace } from '../dist/ui/bijou-workspace.js';
+import { DESK_CHARCOAL, DESK_PORCELAIN } from '../dist/ui/desk-theme.js';
 import { workspaceScene } from '../dist/ui/workspace.scene.js';
 
 test('lowers the draft binding to the bottom text-entry block', () => {
@@ -21,7 +22,7 @@ test('rejects a workspace scene without a draft binding', () => {
 test('uses the active theme for the canvas, editor, and focused text', () => {
   const base = initDefaultContext();
   const render = lowerWorkspace();
-  for (const theme of [BIJOU_DARK, BIJOU_LIGHT]) {
+  for (const theme of [DESK_CHARCOAL, DESK_PORCELAIN]) {
     const ctx = cloneContextWithTheme(base, theme);
     const screen = render(ctx, 20, 8, { draft: 'Hello' }, 0);
     assert.equal(createWorkspaceSurface(ctx, 20, 8).get(0, 0).bg, theme.surface.primary.bg);
@@ -31,5 +32,15 @@ test('uses the active theme for the canvas, editor, and focused text', () => {
     assert.equal(screen.get(1, 6).fg, theme.surface.secondary.hex);
     assert.equal(screen.get(1, 6).bg, theme.surface.secondary.bg);
     assert.ok(screen.get(1, 6).modifiers?.includes('inverse'));
+  }
+});
+
+test('Desk themes keep editor text, outlines, and settings accents legible', () => {
+  for (const theme of [DESK_CHARCOAL, DESK_PORCELAIN]) {
+    const { primary, secondary, overlay } = theme.surface;
+    assert.ok(themeContrastRatio(secondary.hex, secondary.bg) >= 4.5);
+    assert.ok(themeContrastRatio(theme.border.primary.hex, primary.bg) >= 3);
+    assert.ok(themeContrastRatio(theme.border.primary.hex, secondary.bg) >= 3);
+    assert.ok(themeContrastRatio(theme.semantic.accent.hex, overlay.bg) >= 4.5);
   }
 });

@@ -1,5 +1,6 @@
-import { BIJOU_DARK, BIJOU_LIGHT, createSurface, type BijouContext } from '@flyingrobots/bijou';
+import { createSurface, type BijouContext } from '@flyingrobots/bijou';
 import { createFramedApp } from '@flyingrobots/bijou-tui';
+import { DESK_CHARCOAL, DESK_PORCELAIN } from './desk-theme.js';
 
 export function createSettingsView(ctx: BijouContext, applyTheme: (ctx: BijouContext) => void) {
   return createFramedApp<true, never>({
@@ -18,8 +19,8 @@ export function createSettingsView(ctx: BijouContext, applyTheme: (ctx: BijouCon
       layout: () => ({ kind: 'pane', paneId: 'workspace', render: createSurface }),
     }],
     shellThemes: [
-      { id: 'dark', label: 'Bijou Dark', theme: BIJOU_DARK },
-      { id: 'light', label: 'Bijou Light', theme: BIJOU_LIGHT },
+      { id: 'dark', label: 'Desk Charcoal', theme: DESK_CHARCOAL },
+      { id: 'light', label: 'Desk Porcelain', theme: DESK_PORCELAIN },
     ],
     onShellThemeChange: ({ ctx: themedContext }) => applyTheme(themedContext),
   });
