@@ -5,6 +5,24 @@ const SIDES = 12;
 const DOTS = [1, 8, 2, 16, 4, 32, 64, 128];
 const DITHER = [0, 4, 2, 6, 1, 5, 3, 7];
 
+export const knotMeshColors = ['success', 'accent', 'warning', 'error', 'primary'] as const;
+export const knotLightColors = ['neutral', ...knotMeshColors] as const;
+
+export interface KnotAppearance {
+  readonly distance: number;
+  readonly yaw: number;
+  readonly pitch: number;
+  readonly tilt: number;
+  readonly meshColor: typeof knotMeshColors[number];
+  readonly lightColor: typeof knotLightColors[number];
+}
+
+export const defaultKnotAppearance: KnotAppearance = {
+  distance: 7.4, yaw: 20, pitch: 31, tilt: 0, meshColor: 'success', lightColor: 'neutral',
+};
+
+const RADIANS = Math.PI / 180;
+
 type Vec3 = readonly [number, number, number];
 type Triangle = readonly [number, number, number];
 
@@ -85,26 +103,29 @@ function rasterize(a: Projected, b: Projected, c: Projected, width: number, heig
   }
 }
 
-export function drawTorusKnot(ctx: BijouContext, screen: Surface, seconds: number): void {
+export function drawTorusKnot(ctx: BijouContext, screen: Surface, seconds: number, appearance = defaultKnotAppearance): void {
   const columns = Math.min(64, Math.floor(screen.width * 0.85));
   const rows = Math.min(32, Math.floor(screen.height * 0.78));
   if (columns < 12 || rows < 7) return;
   const width = columns * 2;
   const height = rows * 4;
-  const scale = Math.min(width, height) / 7.4;
-  const yaw = 0.34 + seconds * 0.24;
-  const pitch = 0.54 + 0.20 * Math.sin(seconds * 0.19);
+  const yaw = appearance.yaw * RADIANS + seconds * 0.24;
+  const pitch = appearance.pitch * RADIANS + 0.20 * Math.sin(seconds * 0.19);
+  const tilt = appearance.tilt * RADIANS;
   const cy = Math.cos(yaw), sy = Math.sin(yaw);
   const cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const ct = Math.cos(tilt), st = Math.sin(tilt);
   function rotate([x, y, z]: Vec3): Vec3 {
     const u = cy * x + sy * z;
     const w = -sy * x + cy * z;
-    return [u, cp * y - sp * w, sp * y + cp * w];
+    const v = cp * y - sp * w;
+    return [ct * u - st * v, st * u + ct * v, sp * y + cp * w];
   }
   const projected = mesh.vertices.map(({ position, normal }) => {
     const [x, y, z] = rotate(position);
     const [nx, ny, nz] = rotate(normal);
     const light = Math.max(0, nx * -0.42 + ny * 0.53 + nz * 0.74);
+    const scale = Math.min(width, height) / (appearance.distance - z * 0.45);
     return { x: width / 2 + x * scale, y: height / 2 - y * scale, z, light };
   });
   const depth = new Float32Array(width * height).fill(-Infinity);
@@ -115,10 +136,13 @@ export function drawTorusKnot(ctx: BijouContext, screen: Surface, seconds: numbe
   }
 
   const field = ctx.surface('primary');
-  const success = ctx.semantic('success');
-  const shades = Array.from({ length: 8 }, (_, level) => mix(
-    { hex: field.bg ?? field.hex }, success, 0.38 + 0.62 * (level / 7),
-  ).hex);
+  const meshColor = ctx.semantic(appearance.meshColor);
+  const lightColor = appearance.lightColor === 'neutral' ? meshColor : ctx.semantic(appearance.lightColor);
+  const shades = Array.from({ length: 8 }, (_, level) => {
+    const intensity = level / 7;
+    const litColor = mix(meshColor, lightColor, 0.75 * intensity);
+    return mix({ hex: field.bg ?? field.hex }, litColor, 0.38 + 0.62 * intensity).hex;
+  });
   const left = Math.floor((screen.width - columns) / 2);
   const top = Math.floor((screen.height - rows) / 2);
   for (let row = 0; row < rows; row += 1) {

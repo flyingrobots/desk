@@ -6,6 +6,7 @@ import type { KeyMsg } from '@flyingrobots/bijou-tui';
 import { createWorkspaceSurface } from './bijou-workspace.js';
 import { cursorEffects, cursorShapes, defaultCursor, type CursorAppearance } from './cursor-appearance.js';
 import { DESK_CHARCOAL, DESK_PORCELAIN } from './desk-theme.js';
+import { defaultKnotAppearance, knotLightColors, knotMeshColors, type KnotAppearance } from './torus-knot.js';
 import { drawerProgress, drawerVisibleWidth } from './drawer-motion.js';
 
 export interface SettingsPanel {
@@ -14,10 +15,11 @@ export interface SettingsPanel {
   readonly selected: number;
   readonly light: boolean;
   readonly cursor: CursorAppearance;
+  readonly knot: KnotAppearance;
 }
 
 export const initialSettings: SettingsPanel = {
-  open: false, progress: 0, selected: 0, light: false, cursor: defaultCursor,
+  open: false, progress: 0, selected: 0, light: false, cursor: defaultCursor, knot: defaultKnotAppearance,
 };
 
 export function settingsContext(ctx: BijouContext, light: boolean): BijouContext {
@@ -53,6 +55,17 @@ function settingsSections(panel: SettingsPanel): PreferenceSection[] {
       { id: 'cursor-effect', label: 'Effect', valueLabel: panel.cursor.effect, kind: 'choice',
         description: cursorEffects.join(', ') },
     ],
+  }, {
+    id: 'torus-knot',
+    title: 'Torus Knot',
+    rows: [
+      { id: 'knot-distance', label: 'Distance', valueLabel: panel.knot.distance.toFixed(1), kind: 'choice' },
+      { id: 'knot-yaw', label: 'Yaw', valueLabel: `${panel.knot.yaw}°`, kind: 'choice' },
+      { id: 'knot-pitch', label: 'Pitch', valueLabel: `${panel.knot.pitch}°`, kind: 'choice' },
+      { id: 'knot-tilt', label: 'Tilt', valueLabel: `${panel.knot.tilt}°`, kind: 'choice' },
+      { id: 'knot-mesh', label: 'Mesh color', valueLabel: panel.knot.meshColor, kind: 'choice' },
+      { id: 'knot-light', label: 'Light color', valueLabel: panel.knot.lightColor, kind: 'choice' },
+    ],
   }];
 }
 
@@ -60,6 +73,14 @@ export function moveSettings(panel: SettingsPanel, offset: number): SettingsPane
   const count = settingsSections(panel).reduce((sum, section) => sum + section.rows.length, 0);
   const selected = Math.max(0, Math.min(count - 1, panel.selected + offset));
   return selected === panel.selected ? panel : { ...panel, selected };
+}
+
+function cycleChoice<T>(choices: readonly T[], current: T, direction: number): T {
+  return choices[(choices.indexOf(current) + direction + choices.length) % choices.length] ?? current;
+}
+
+function turnAngle(angle: number, direction: number): number {
+  return ((angle + 15 * direction + 180 + 360) % 360) - 180;
 }
 
 export function settingsKey(panel: SettingsPanel, key: KeyMsg): SettingsPanel {
@@ -73,18 +94,30 @@ export function settingsKey(panel: SettingsPanel, key: KeyMsg): SettingsPanel {
     case 'pagedown':
     case 'end': return moveSettings(panel, Number.POSITIVE_INFINITY);
     case 'enter':
-    case 'space': break;
+    case 'space':
+    case 'left':
+    case 'right': break;
     default: return panel;
   }
-  const { cursor } = panel;
-  switch (panel.selected) {
-    case 0: return { ...panel, light: !panel.light };
-    case 1: return { ...panel, cursor: { ...cursor, blinkRate: ((Math.round(cursor.blinkRate * 10) + 1) % 11) / 10 } };
-    case 2: {
-      const shape = cursorShapes[(cursorShapes.indexOf(cursor.shape) + 1) % cursorShapes.length] ?? defaultCursor.shape;
-      return { ...panel, cursor: { ...cursor, shape } };
+  const direction = key.key === 'left' ? -1 : 1;
+  const { cursor, knot } = panel;
+  const id = settingsSections(panel).flatMap((section) => section.rows)[panel.selected]?.id;
+  switch (id) {
+    case 'theme': return { ...panel, light: !panel.light };
+    case 'cursor-rate': return {
+      ...panel, cursor: { ...cursor, blinkRate: ((Math.round(cursor.blinkRate * 10) + direction + 11) % 11) / 10 },
+    };
+    case 'cursor-shape': return { ...panel, cursor: { ...cursor, shape: cycleChoice(cursorShapes, cursor.shape, direction) } };
+    case 'cursor-effect': return { ...panel, cursor: { ...cursor, effect: cycleChoice(cursorEffects, cursor.effect, direction) } };
+    case 'knot-distance': {
+      const distance = Math.max(4.5, Math.min(18, Math.round((knot.distance + direction * 0.5) * 10) / 10));
+      return { ...panel, knot: { ...knot, distance } };
     }
-    case 3: return { ...panel, cursor: { ...cursor, effect: cursor.effect === 'alpha ease-in' ? 'alpha ease-out' : 'alpha ease-in' } };
+    case 'knot-yaw': return { ...panel, knot: { ...knot, yaw: turnAngle(knot.yaw, direction) } };
+    case 'knot-pitch': return { ...panel, knot: { ...knot, pitch: turnAngle(knot.pitch, direction) } };
+    case 'knot-tilt': return { ...panel, knot: { ...knot, tilt: turnAngle(knot.tilt, direction) } };
+    case 'knot-mesh': return { ...panel, knot: { ...knot, meshColor: cycleChoice(knotMeshColors, knot.meshColor, direction) } };
+    case 'knot-light': return { ...panel, knot: { ...knot, lightColor: cycleChoice(knotLightColors, knot.lightColor, direction) } };
     default: return panel;
   }
 }
@@ -120,7 +153,7 @@ export function drawSettings(ctx: BijouContext, panel: SettingsPanel, width: num
   const accent = ctx.semantic(focused ? 'accent' : 'muted');
   surface.fill({ char: ' ', fg: overlay.hex, bg: overlay.bg });
   const contentWidth = Math.max(1, width - 3);
-  const header = stringToSurface('Settings', contentWidth, 1);
+  const header = stringToSurface('Settings  ←/→ Adjust', contentWidth, 1);
   header.fill({ char: ' ', fg: accent.hex, bg: overlay.bg }, 0, 0, contentWidth, 1, { fg: true, bg: true });
   surface.blit(header, 1, 0);
   const height = Math.max(1, rows - 2);
