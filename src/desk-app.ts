@@ -513,10 +513,17 @@ export function createDeskApp(
         paintStarfield(activeContext, workspace, model.starTime);
         if (bunny !== undefined) drawBunnyFlyby(activeContext, workspace, model.starTime, bunny, bunnySeed);
         const knot = model.settings.knot;
+        const agent = model.agentRun;
+        const flash = model.flash;
+        const preparing = agent?.running || (flash?.speechId !== undefined && flash.caption === undefined);
         drawKnotPair(activeContext, workspace, model.starTime, {
           ...knot, distance: arrivingKnotDistance(knot.distance, model.knotArrivalTime),
-        }, model.speechRotation, model.speechLevel === undefined ? undefined : model.agentRun?.id === 'agy' ? 1 : 0, model.speechLevel === null
-          ? 0.58 + 0.34 * Math.sin(model.starTime * 13) : model.speechLevel ?? 0);
+        }, model.speechRotation, {
+          preparing: preparing ? agent?.id : undefined,
+          speaking: model.speechLevel === undefined ? undefined : agent?.id,
+          queued: followUp?.profile.id,
+          level: model.speechLevel === null ? 0.58 + 0.34 * Math.sin(model.starTime * 13) : model.speechLevel ?? 0,
+        });
       }
       if (model.flash !== undefined && (model.view === 'workspace' || model.flash.speechId !== undefined)) {
         const inset = knotPairInset(rows);

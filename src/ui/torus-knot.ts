@@ -1,4 +1,4 @@
-import { mix, type BijouContext, type Surface } from '@flyingrobots/bijou';
+import { mix, stringToSurface, type BijouContext, type Surface } from '@flyingrobots/bijou';
 
 const RINGS = 96;
 const SIDES = 12;
@@ -272,15 +272,34 @@ export function knotPairInset(height: number): number {
   return Math.floor(height * 0.27);
 }
 
+const SPEAKER_SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+interface KnotSpeakerStatus {
+  readonly preparing?: string | undefined;
+  readonly speaking?: string | undefined;
+  readonly queued?: string | undefined;
+  readonly level: number;
+}
+
+function speakerKnot(id: string | undefined): 0 | 1 | undefined {
+  return id === undefined ? undefined : id === 'agy' ? 1 : 0;
+}
+
 export function drawKnotPair(
   ctx: BijouContext, screen: Surface, seconds: number, appearance: KnotAppearance,
-  speechRotation: readonly [number, number], speakingKnot: 0 | 1 | undefined, speechLevel: number,
+  speechRotation: readonly [number, number], status: KnotSpeakerStatus,
 ): void {
   const top = knotPairInset(screen.height);
   const height = screen.height - 2 * top;
   const gap = screen.width >= 24 ? 2 : 0;
   const width = Math.min(56, Math.floor((screen.width - gap) / 2));
   const left = Math.floor((screen.width - 2 * width - gap) / 2);
+
+  const preparing = speakerKnot(status.preparing);
+  const speakingKnot = speakerKnot(status.speaking);
+  const queued = speakerKnot(status.queued);
+  const accent = ctx.semantic('accent').hex;
+  const primary = ctx.surface('primary');
 
   function draw(index: 0 | 1): void {
     const speaking = index === speakingKnot;
@@ -294,8 +313,26 @@ export function drawKnotPair(
       ...(index === 1 ? { meshColor: 'primary', lightColor: 'neutral' } : {}),
     };
     drawBrailleMesh(ctx, screen, time, pose, index === 0 ? knotMesh : cinquefoil,
-      { left: left + index * (width + gap), top, width, height }, 0, speaking ? 0.25 + 0.75 * speechLevel : 0);
+      { left: left + index * (width + gap), top, width, height }, 0, speaking ? 0.25 + 0.75 * status.level : 0);
+    if (top === 0 || width < 8) return;
+    const spinner = SPEAKER_SPINNER[Math.floor(seconds * 10) % SPEAKER_SPINNER.length] ?? '⠋';
+    const marker = index === preparing ? spinner : index === queued ? '☝' : undefined;
+    if (marker !== undefined) {
+      const badge = stringToSurface(marker, 2, 1);
+      badge.fill({ char: ' ', fg: accent, bg: primary.bg }, 0, 0, 2, 1, { fg: true, bg: true });
+      screen.blit(badge, left + index * (width + gap) + Math.floor((width - 2) / 2), top - 1);
+    }
   }
   draw(0);
   draw(1);
+  if (status.queued !== undefined && top > 1 && screen.width >= 14) {
+    const current = status.preparing ?? status.speaking;
+    const order = current === undefined ? `1. ${status.queued}` : `1. ${current}  2. ${status.queued}`;
+    const label = `Speaking order  ${order}`;
+    const text = label.length <= screen.width ? label : order;
+    if (text.length > screen.width) return;
+    const line = stringToSurface(text, text.length, 1);
+    line.fill({ char: ' ', fg: primary.hex, bg: primary.bg }, 0, 0, text.length, 1, { fg: true, bg: true });
+    screen.blit(line, Math.floor((screen.width - text.length) / 2), 0);
+  }
 }

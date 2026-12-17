@@ -102,6 +102,7 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   assert.equal(runtime.model.flash.text, '[AI] agy\nReply: hello $(date)');
   const readFrame = () => Array.from({ length: 24 }, (_, row) => runtime.frame.getRow(row).map(({ char }) => char).join(''));
   assert.doesNotMatch(readFrame().join('\n'), /Reply: hello/u);
+  assert.match(readFrame()[Math.floor(24 * 0.27) - 1], /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/u);
   beginSpeaking();
   await runtime.settle();
   const frame = readFrame();
@@ -178,13 +179,19 @@ test('Desk alternates open prompts and sequences both agents within one turn', a
   await finish();
   await submit('second');
   await finish();
+  await runtime.resize(100, 24);
   await submit('@both together');
+  await runtime.pulse(0.1);
+  const rowText = (row) => runtime.frame.getRow(row).map(({ char }) => char).join('');
+  assert.match(rowText(0), /Speaking order  1\. codex  2\. agy/u);
+  assert.match(rowText(Math.floor(24 * 0.27) - 1), /☝/u);
   await finish();
   assert.deepEqual(calls.map(({ id }) => id), ['codex', 'codex', 'agy', 'codex']);
   await runtime.pulse(1);
   assert.equal(calls.length, 4);
   await runtime.pulse(3);
   assert.equal(calls.length, 5);
+  assert.doesNotMatch(rowText(0), /Speaking order/u);
   const [first, second] = calls.slice(-2);
   assert.equal(second.id, 'agy');
   assert.equal(second.prompt, 'together');
