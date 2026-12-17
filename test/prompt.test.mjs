@@ -8,7 +8,7 @@ import { testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from '../dist/desk-app.js';
 import { lowerWorkspace } from '../dist/ui/bijou-workspace.js';
 import { cursorAlpha, defaultCursor } from '../dist/ui/cursor-appearance.js';
-import { createDeskInputNormalizer, normalizeDeskKeys } from '../dist/ui/terminal-keys.js';
+import { createDeskInputNormalizer, createDeskPasteReader, normalizeDeskKeys } from '../dist/ui/terminal-keys.js';
 
 test('modified terminal Enter encodings insert a newline and preserve normal Enter', () => {
   assert.equal(normalizeDeskKeys('a\x1b[13;2ub\x1b[27;2;13~c\r'), 'a\x0fb\x0fc\r');
@@ -170,4 +170,98 @@ test('Bijou renders Markdown captions while speech has a separate plain-text cha
   const rows = Array.from({ length: 5 }, (_, index) => screen.getRow(7 + index).map(({ char }) => char).join(''));
   assert.match(rows.join('\n'), /150 stars/u);
   assert.doesNotMatch(rows.join('\n'), /\*\*|One fifty/u);
+});
+
+test('split bracketed paste enters a multiline draft without sending it', async (t) => {
+  const ctx = initDefaultContext();
+  const commands = [];
+  let publishDraft;
+  let publishPaste;
+  const engine = {
+    subscribeToDraft(receive) {
+      publishDraft = receive;
+      return { dispose() {} };
+    },
+    dispatch(command) {
+      commands.push(command);
+      if (command.type === 'draft.replace') publishDraft({ type: 'draft.changed', text: command.text, revision: 1n });
+    },
+  };
+  const runtime = await testRuntime(createDeskApp(ctx, engine, undefined, undefined, undefined, undefined, 0, undefined,
+    (receive) => {
+      publishPaste = receive;
+      return { dispose() {} };
+    }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  const keys = [];
+  const reader = createDeskPasteReader((text) => keys.push(text), publishPaste);
+  t.after(() => reader.dispose());
+  const lines = Array.from({ length: 114 }, (_, index) => `line ${index}`);
+  reader.write('\x1b');
+  reader.write('[20');
+  reader.write('0~' + lines.slice(0, 57).join('\r\n') + '\r');
+  reader.write('\n' + lines.slice(57).join('\r\n') + '\x1b[2');
+  reader.write('01~');
+  await runtime.settle();
+  assert.deepEqual(keys, []);
+  assert.equal(runtime.model.text, lines.join('\n'));
+  assert.equal(runtime.model.queuedMessages.length, 0);
+  assert.deepEqual(commands.map(({ type }) => type), ['draft.replace']);
+  reader.write('\r');
+  assert.deepEqual(keys, ['\r']);
+});
+
+test('Ctrl+X aborts speech and clears pending turns and queued messages', async (t) => {
+  const ctx = initDefaultContext();
+  let publishDraft;
+  let emitAgent;
+  let signal;
+  let starts = 0;
+  const engine = {
+    subscribeToDraft(receive) {
+      publishDraft = receive;
+      return { dispose() {} };
+    },
+    dispatch(command) {
+      if (command.type === 'draft.replace') publishDraft({ type: 'draft.changed', text: command.text, revision: 1n });
+      else return { type: 'prompt.submitted', text: command.text };
+    },
+  };
+  const agents = {
+    profiles: ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' })),
+    defaultAgent: 'codex',
+    start(_profile, _prompt, emit) {
+      starts += 1;
+      emitAgent = emit;
+      return { dispose() {} };
+    },
+  };
+  const speech = {
+    engines: ['test'], canInstallKokoro: false,
+    speak(_source, text, _engine, cancellation, _level, caption) {
+      signal = cancellation;
+      caption(text);
+      return new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+    },
+  };
+  const runtime = await testRuntime(createDeskApp(ctx, engine, undefined, agents, undefined, speech),
+    { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.press('i');
+  await runtime.press('a');
+  await runtime.press('\r');
+  emitAgent({ type: 'agent.ended', response: 'Speaking.' });
+  await runtime.settle();
+  assert.ok(signal);
+  await runtime.press('i');
+  await runtime.press('b');
+  await runtime.press('\r');
+  assert.equal(runtime.model.queuedMessages.length, 1);
+  await runtime.press('\x18');
+  assert.equal(signal.aborted, true);
+  assert.equal(runtime.model.queuedMessages.length, 0);
+  emitAgent({ type: 'agent.ended', response: 'Late reply.' });
+  await runtime.pulse(5);
+  assert.equal(runtime.model.flash, undefined);
+  assert.equal(starts, 1);
 });

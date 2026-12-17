@@ -41,7 +41,8 @@ export function parseAgentProfiles(value: unknown): AgentProfile[] {
 
 function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEvent) => void) {
   const args = profile.input === 'argument' ? [...profile.args, prompt] : profile.args;
-  const child = spawn(profile.command, args, { shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
+  const ownProcessGroup = process.platform !== 'win32';
+  const child = spawn(profile.command, args, { detached: ownProcessGroup, shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
   let output = '';
   const response: string[] = [];
   let failure: string | undefined;
@@ -86,10 +87,20 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
     dispose() {
       if (closed || cancelled) return;
       cancelled = true;
-      child.kill('SIGTERM');
-      setTimeout(() => {
-        if (!closed && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-      }, 2000).unref();
+      if (child.pid === undefined) return;
+      const pid = child.pid;
+      function terminate(signal: NodeJS.Signals): void {
+        if (!ownProcessGroup) {
+          if (!closed) child.kill(signal);
+          return;
+        }
+        try { process.kill(-pid, signal); }
+        catch (error) {
+          if (!(error instanceof Error) || !('code' in error) || error.code !== 'ESRCH') throw error;
+        }
+      }
+      terminate('SIGTERM');
+      setTimeout(() => terminate('SIGKILL'), 2000).unref();
     },
   };
 }

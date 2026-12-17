@@ -1,3 +1,4 @@
+import type { ReadPaste } from './ui/terminal-keys.js';
 import { plainSpeech } from './agent-reply.js';
 import { createRecordListBlock, type RecordSnapshot } from './blocks/record-list.js';
 import { chatDrawerSize, paintChatControl } from './ui/chat-drawer.js';
@@ -33,7 +34,7 @@ import { cycleView, dismissView, focusView, initialViewFocus, type ViewFocus } f
 
 type SpeechEvent = { type: 'speech.caption'; id: number; text: string }
   | { type: 'speech.level'; id: number; level: number | null; progress?: number | undefined } | { type: 'speech.done'; id: number; error?: string } | { type: 'speech.setup'; service?: Speech };
-type Message = { type: 'chat.snapshot'; snapshot: RecordSnapshot } | SpeechEvent | DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot };
+type Message = { type: 'terminal.paste'; text: string } | { type: 'chat.snapshot'; snapshot: RecordSnapshot } | SpeechEvent | DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot };
 type InputAction = KeyMsg | 'open-editor' | 'close-editor';
 
 interface Model {
@@ -79,7 +80,7 @@ function drawerLayout(columns: number, settings: SettingsPanel, history: History
 
 export function createDeskApp(
   ctx: BijouContext, engine: DeskEngine, readHistory: ReadHistory = async () => ({ status: 'missing' }),
-  agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0, readChat: () => Promise<RecordSnapshot> = async () => ({ status: 'missing' }),
+  agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0, readChat: () => Promise<RecordSnapshot> = async () => ({ status: 'missing' }), readPaste?: ReadPaste,
 ): App<Model, Message> {
   const renderWorkspace = lowerWorkspace();
   let activeContext = settingsContext(ctx, initialSettings.light);
@@ -87,7 +88,8 @@ export function createDeskApp(
   let renderedFrames = 0;
   let pendingStarTime = 0;
   let speechService = speech;
-  const speechLifetime = new AbortController();
+  let speechLifetime = new AbortController();
+  let activeGeneration = 0;
   let nextSpeechId = 0;
   let activeAgent: ReturnType<Agents['start']> | undefined;
   let captionCount = 0;
@@ -111,7 +113,10 @@ export function createDeskApp(
 
   function launchAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEvent) => void, priorTurn?: string, required = false): AgentEvent | undefined {
     try {
-      activeAgent = agents?.start(profile, prompt, emit, priorTurn, required);
+      const generation = ++activeGeneration;
+      activeAgent = agents?.start(profile, prompt, (event) => {
+        if (generation === activeGeneration) emit(event);
+      }, priorTurn, required);
       return undefined;
     } catch (error) {
       return { type: 'agent.ended', error: error instanceof Error ? error.message : 'Agent could not start.' };
@@ -253,7 +258,7 @@ export function createDeskApp(
           agentModels: new Map(agents?.profiles.flatMap(({ id, models }) => models === undefined ? [] : [[id, models]])),
         }, agentOffset: 0, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, speechRotation: [0, 0], spinImpulse: [0, 0], queuedMessages: [], knotArrivalTime: 0,
         history: initialHistoryPanel, chat: initialHistoryPanel, focus: initialViewFocus, cursorTime: 0, composerProgress: 0,
-      }, [(emit) => engine.subscribeToDraft(emit), () => ({ dispose: () => { activeAgent?.dispose(); speechLifetime.abort(); } })]];
+      }, [(emit) => engine.subscribeToDraft(emit), (emit) => readPaste?.((text) => emit({ type: 'terminal.paste', text })), () => ({ dispose: () => { activeAgent?.dispose(); speechLifetime.abort(); } })]];
     },
     update: (msg, model) => {
       if (isPulseMsg(msg)) {
@@ -411,6 +416,16 @@ export function createDeskApp(
           agentRun: { ...run, running: false, error: msg.error },
         }, commands];
       }
+      if (msg.type === 'terminal.paste') {
+        if (msg.text === '' || (model.focus.active !== 'main' && model.focus.active !== 'chat')
+          || model.view === 'theme-playground') return [model, []];
+        const text = model.text.slice(0, model.cursor) + msg.text + model.text.slice(model.cursor);
+        const next = { ...openEditor(model), cursor: model.cursor + msg.text.length };
+        return [next, [() => {
+          engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
+          return undefined;
+        }]];
+      }
       if (msg.type === 'draft.changed') {
         return [{ ...model, text: msg.text, basis: msg.basis, cursor: Math.min(model.cursor, msg.text.length) }, []];
       }
@@ -462,10 +477,22 @@ export function createDeskApp(
       }
       if (!isKeyMsg(msg)) return [model, []];
       if (msg.ctrl && msg.key === 'c') return [model, [quit()]];
-      if (msg.ctrl && msg.key === 'x' && (model.agentRun?.running || followUp !== undefined)) {
+      if (msg.ctrl && msg.key === 'x') {
+        const busy = model.agentRun?.running || model.flash?.speechId !== undefined
+          || followUp !== undefined || model.queuedMessages.length > 0;
+        if (!busy) return [model, []];
+        activeGeneration += 1;
         followUp = undefined;
+        exchange = undefined;
+        earthlingNext = false;
         activeAgent?.dispose();
-        return [model, []];
+        activeAgent = undefined;
+        speechLifetime.abort();
+        speechLifetime = new AbortController();
+        return [{
+          ...model, queuedMessages: [], flash: undefined, speechLevel: undefined,
+          agentRun: model.agentRun === undefined ? undefined : { ...model.agentRun, running: false, error: 'Stopped' },
+        }, []];
       }
       if (!msg.ctrl && !msg.alt && msg.key === '~') {
         return [applySettings(model, { ...model.settings, fpsVisible: !model.settings.fpsVisible }), []];

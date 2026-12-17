@@ -50,7 +50,7 @@ Add profiles to `$XDG_CONFIG_HOME/desk/agents.json` (default `~/.config/desk/age
 
 _Listing 1. Example profiles for locally installed Codex and Claude CLIs, plus a local echo profile._
 
-Choose a default under **F2 → Agents**. To override it for one prompt, start with the profile ID, such as `@codex Explain this test`. **Local preview** keeps ordinary prompts inside Desk. Agent Output streams the current run’s output. Press `Ctrl+X` to stop a running subprocess, or reopen its output from **F5 → Agent Output**. Desk runs one prompt at a time and keeps the most recent output in memory.
+Choose a default under **F2 → Agents**. To override it for one prompt, start with the profile ID, such as `@codex Explain this test`. **Local preview** keeps ordinary prompts inside Desk. Agent Output streams the current run’s output. Press `Ctrl+X` to stop the current agent and speech and clear queued turns. Reopen process output from **F5 → Agent Output**. Pasting multiline text adds it to the editor as one draft. Press Enter when you want to send it. Desk runs one prompt at a time and keeps the most recent output in memory.
 
 ## Shared chat and speech
 

@@ -15,7 +15,8 @@ export function paintChatControl(
   if (screen.width === 0 || screen.height === 0) return;
   const order = next === undefined ? '' : current === undefined ? `  Next ${next}` : `  ${current} → ${next}`;
   const count = queued === 0 ? '' : `  ${queued} ${queued === 1 ? 'message' : 'messages'} queued`;
-  const label = `${open ? '▾' : '▴'} Chat${order}${count}`;
+  const stop = current !== undefined || next !== undefined || queued > 0 ? '  Ctrl+X Stop' : '';
+  const label = `${open ? '▾' : '▴'} Chat${order}${count}${stop}`;
   const token = ctx.surface('secondary');
   const row = stringToSurface(clipToWidth(label, screen.width), screen.width, 1);
   row.fill({ char: ' ', fg: token.hex, bg: token.bg }, 0, 0, screen.width, 1, { fg: true, bg: true });
