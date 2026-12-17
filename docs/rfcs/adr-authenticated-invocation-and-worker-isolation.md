@@ -1,7 +1,7 @@
 ---
 title: "Accept authenticated invocation and worker isolation for Desk"
 type: adr
-status: draft
+status: accepted
 visibility: private
 date: 2026-12-17
 decision_owner: James Ross
@@ -10,12 +10,12 @@ related: [0010-authenticated-invocation-and-worker-isolation.md]
 
 # Accept authenticated invocation and worker isolation for Desk
 
-**Proposed for James's approval · December 17, 2026 · Architecture only**
+**Accepted by James Ross · December 17, 2026 · Architecture only**
 
-The proposed decision adopts [RFC 0010 · Authenticated Invocation and Worker
-Isolation](0010-authenticated-invocation-and-worker-isolation.md). Approval
-would establish the design boundary. Implementation and execution would still
-require separate authorization.
+Desk adopts [RFC 0010 · Authenticated Invocation and Worker
+Isolation](0010-authenticated-invocation-and-worker-isolation.md). This decision establishes the design boundary. James Ross separately
+authorized the bounded experiment on December 17, 2026, with the RFC's
+controls and weaker verdicts when guarantees cannot be established.
 
 ## Context
 
@@ -25,7 +25,7 @@ archived recovered records with fresh fixture tags, including the deliberate
 acknowledgment divergence. Independent native cold-restart reproduction
 remains pending. Gates 2 and 4 remain deferred.
 
-## Proposed decision
+## Decision
 
 1. Use a host-issued invocation bound to a dedicated isolated worker channel.
    Explicitly trust the launch host for its OS observations.
@@ -58,7 +58,7 @@ by its pinned host, isolation measurements and evidence. A subsequent
 owner decision reviews those boundaries before any production integration,
 LLM invocation, live delegation or real external effect.
 
-## Proposed ratification record
+## Ratification record
 
-The SHA-256 digest of the exact proposed RFC bytes is `499304f065145bb89b82492f186e4f0c4974fe249c86fa56929c7a12cb5193d9`.
-The digest identifies the review candidate and conveys no authorization.
+The SHA-256 digest of the exact accepted RFC bytes is `499304f065145bb89b82492f186e4f0c4974fe249c86fa56929c7a12cb5193d9`.
+The digest identifies the ratified text and conveys no authorization.
