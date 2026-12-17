@@ -25,6 +25,8 @@ close it and return to the workspace. The draft is there when you reopen it.
 From the workspace, press `F2` for Bijou settings, then `F2` or `Esc` to close
 the settings drawer. Use `Ctrl+C` to quit.
 
+Press `Ctrl+P` to open the debug command palette. Choose **Theme Playground** to browse the active theme’s colors and token names. Scroll with the arrow keys or Page Up and Page Down. Press `Esc` to return to the workspace.
+
 ## UI source
 
 The workspace is authored in `src/ui/workspace.graphql`. Wesley UI compiles it
