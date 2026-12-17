@@ -11,15 +11,17 @@ import { promptWithContext } from '../dist/node-chat.js';
 
 test('only a partner reply in this exchange invites banter, in either speaking order', () => {
   for (const [agent, partner, title] of [
-    ['codex', 'agy', 'Olympian of the Void'], ['agy', 'codex', 'Oracle of the Event Horizon'],
+    ['codex', 'agy', 'Cosmic Stoic.'], ['agy', 'codex', 'Cosmic Stoic of Immaculate Vibes.'],
   ]) {
     const history = [{ turn: 'first', role: 'assistant', agent: partner, text: 'Test the null case.' }];
     const assemble = turn => promptWithContext('Review', history, agent, turn, false, 'Authoring unavailable');
-    assert.match(assemble('first'), new RegExp(title, 'u'));
+    assert.ok(assemble('first').includes(title));
+    assert.ok(assemble(undefined).includes(title));
+    assert.equal(assemble('first').includes('The Stoke'), agent === 'agy');
     assert.match(assemble('first'), /banter/u);
     assert.doesNotMatch(assemble('later'), /banter/u);
     assert.doesNotMatch(assemble(undefined), /banter/u);
-    assert.doesNotMatch(promptWithContext('Review', history, 'other', 'first', false, ''), /Olympian|Oracle/u);
+    assert.doesNotMatch(promptWithContext('Review', history, 'other', 'first', false, ''), /Cosmic Stoic/u);
   }
 });
 
