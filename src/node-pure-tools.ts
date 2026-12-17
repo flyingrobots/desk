@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { access, cp, link, mkdir, mkdtemp, open, readdir, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
-import { authorSource, BYTE_HEX, object, RELEASE_HASH, TOOL_HELP, TOOL_NAME, type ToolRequest } from './pure-tool-protocol.js';
+import { authorSource, BYTE_HEX, object, parseToolCall, RELEASE_HASH, TOOL_HELP, TOOL_NAME, type ToolRequest } from './pure-tool-protocol.js';
 
 interface Provenance {
   readonly agent: string;
@@ -127,15 +127,43 @@ type Progress = (message: string) => void;
 export class PureTools {
   constructor(private readonly directory: string | undefined, private readonly store: string) {}
 
-  async chatCapabilities(): Promise<string> {
+  async chatSession() {
+    const prefix = 'DESK_TOOL ' + randomUUID().replaceAll('-', '').slice(0, 16);
+    let available: Retained[] = [];
+    let authoring = false;
+    let runtime = false;
     try {
       await this.ready();
-      const tools = await this.catalog();
-      const authoring = tools.length < MAX_TOOLS && await this.ready(true).then(() => true, () => false);
-      return `Echo runtime present. Ambyte authoring ${authoring ? 'available' : 'unavailable'}. Retained names: ${JSON.stringify(tools.map(tool => tool.name))}`;
-    } catch {
-      return 'Desk tools unavailable. Check F6 before suggesting a run.';
-    }
+      available = await this.catalog();
+      runtime = true;
+      authoring = available.length < MAX_TOOLS && await this.ready(true).then(() => true, () => false);
+    } catch { /* Ordinary chat remains available when the local kit or shelf is missing. */ }
+    const capabilities = [
+      `Echo runtime ${runtime ? 'present' : 'unavailable'}. Ambyte authoring ${authoring ? 'available' : 'unavailable'}.`,
+      'Retained tools: ' + JSON.stringify(available.map(({ name, summary }) => ({ name, summary }))),
+      'Call prefix: ' + prefix,
+    ].join('\n');
+    return {
+      capabilities,
+      finish: async (reply: string, author: Provenance, progress: Progress, signal: AbortSignal) => {
+        if (!reply.startsWith(prefix + ' ')) throw new Error('Tool call does not match this invocation.');
+        const call = parseToolCall(reply.slice(prefix.length + 1));
+        signal.throwIfAborted();
+        if (call.action === 'use') {
+          const retained = available.find(tool => tool.name === call.name);
+          if (!retained) throw new Error('Agent selected an unavailable tool.');
+          return this.invoke(await this.ready(), retained, call.bytesHex, author, progress, signal);
+        }
+        const source = authorSource(call.expression);
+        if (!authoring) throw new Error('Ambyte authoring unavailable. Check the toolchain and shelf capacity.');
+        const directory = await this.ready(true);
+        const tool = await this.retain(directory, call.name, call.summary, source, author, progress, signal);
+        if (call.bytesHex === undefined) return this.creationReceipt(tool);
+        const result = await this.invoke(directory, tool, call.bytesHex, author, progress, signal);
+        return { output: 'Created and retained · Echo verifier accepted\n' + result.output,
+          spoken: 'Created and verified. ' + result.spoken };
+      },
+    };
   }
 
   async shelf(): Promise<string> {
@@ -188,26 +216,46 @@ export class PureTools {
           if (retained === undefined || typeof bytes !== 'string' || !BYTE_HEX.test(bytes)) {
             throw new Error('Agent selected an unavailable tool or invalid hexadecimal input.');
           }
-          progress(`Discovered ${retained.name} by @${retained.author.agent}. Running retained Echo package…`);
-          const result = await this.run(directory, retained, bytes, signal);
-          const output = [
-            'Executed retained tool · no compilation', receipt(retained),
-            `Run by @${author.agent} · invocation ${author.invocation}`,
-            `Input ${bytes.length / 2} bytes · hex ${bytes.slice(0, 64) || '(empty)'}${bytes.length > 64 ? '…' : ''}`,
-            `Echo result ${JSON.stringify({ valid: result.valid })}`,
-            `${result.steps} steps · ${result.allocatedBytes} bytes allocated`,
-          ].join('\n');
-          return { output, spoken: `${retained.name} returned ${result.valid}.` };
+          return this.invoke(directory, retained, bytes, author, progress, signal);
         }
         const summary = response['summary'];
         const expression = response['expression'];
         if (!validSummary(summary) || typeof expression !== 'string') throw new Error('Agent did not provide an Ambyte expression and short summary.');
-        progress(`Compiling ${request.name} with Ambyte and checking the Echo package…`);
-        const retained = await this.compile(directory, request.name, summary, authorSource(expression), author, signal);
-        const output = ['Created and retained · Echo verifier accepted', receipt(retained)].join('\n');
-        return { output, spoken: `Echo verified ${request.name}. It is on the shared shelf.` };
+        const retained = await this.retain(directory, request.name, summary, authorSource(expression), author, progress, signal);
+        return this.creationReceipt(retained);
       },
     };
+  }
+
+  private creationReceipt(tool: Retained) {
+    const output = ['Created and retained · Echo verifier accepted', receipt(tool)].join('\n');
+    return { output, spoken: `Echo verified ${tool.name}. It is on the shared shelf.` };
+  }
+
+  private async retain(directory: string, name: string, summary: string, source: string,
+    author: Provenance, progress: Progress, signal: AbortSignal) {
+    if (!validSummary(summary)) throw new Error('Invalid Ambyte tool summary.');
+    const tools = await this.catalog();
+    if (tools.length >= MAX_TOOLS) throw new Error('The local tool shelf is full.');
+    if (tools.some(tool => tool.name === name)) throw new Error(`Tool ${name} already exists.`);
+    signal.throwIfAborted();
+    progress(`Compiling ${name} with Ambyte and checking the Echo package…`);
+    return this.compile(directory, name, summary, source, author, signal);
+  }
+
+  private async invoke(directory: string, tool: Retained, bytes: string,
+    author: Provenance, progress: Progress, signal: AbortSignal) {
+    signal.throwIfAborted();
+    progress(`Running ${tool.name} by @${tool.author.agent} through Echo…`);
+    const result = await this.run(directory, tool, bytes, signal);
+    const output = [
+      tool.author.invocation === author.invocation ? 'Executed new tool' : 'Executed retained tool · no compilation',
+      receipt(tool), `Run by @${author.agent} · invocation ${author.invocation}`,
+      `Input ${bytes.length / 2} bytes · hex ${bytes.slice(0, 64) || '(empty)'}${bytes.length > 64 ? '…' : ''}`,
+      `Echo result ${JSON.stringify({ valid: result.valid })}`,
+      `${result.steps} steps · ${result.allocatedBytes} bytes allocated`,
+    ].join('\n');
+    return { output, spoken: `${tool.name} returned ${result.valid}.` };
   }
 
   private async ready(authoring = false): Promise<string> {

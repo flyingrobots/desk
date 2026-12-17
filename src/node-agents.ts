@@ -151,10 +151,21 @@ function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocat
     const cancellation = new AbortController();
     const invocation = randomUUID();
 
+    function progress(text: string): void {
+      if (!cancelled) emit({ type: 'agent.output', text, replace: true, toolProgress: true });
+    }
+
+    async function publish({ output, spoken }: { output: string; spoken: string }): Promise<void> {
+      if (cancelled) return;
+      await appendChatMessage(path, { turn, role: 'assistant', agent, text: output, spoken });
+      if (cancelled) return;
+      emit({ type: 'agent.output', text: output, replace: true });
+      emit({ type: 'agent.ended', response: spoken, spoken });
+    }
+
     async function launchTool(): Promise<void> {
       const request = toolRequest(prompt);
       if (request === undefined) throw new Error(TOOL_HELP);
-      const progress = (text: string) => emit({ type: 'agent.output', text, replace: true });
       const tool = await tools.authorize(request, { agent, invocation }, progress, cancellation.signal);
       if (cancelled) return;
       await appendChatMessage(path, { turn, role: 'user', agent, text: prompt });
@@ -167,13 +178,7 @@ function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocat
       child = startAgent(profile, tool.prompt, (event) => {
         if (event.type !== 'agent.ended' || cancelled) return;
         if (event.error !== undefined) { reportError(new Error(event.error)); return; }
-        void tool.finish(event.response?.trim() ?? '').then(async ({ output, spoken }) => {
-          if (cancelled) return;
-          await appendChatMessage(path, { turn, role: 'assistant', agent, text: output, spoken });
-          if (cancelled) return;
-          progress(output);
-          emit({ type: 'agent.ended', response: spoken, spoken });
-        }).catch(reportError);
+        void tool.finish(event.response?.trim() ?? '').then(publish).catch(reportError);
       }, observer, true);
     }
 
@@ -184,19 +189,25 @@ function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocat
       if (priorTurn === undefined) await appendChatMessage(path, { turn, role: 'user', agent, text: prompt });
       if (cancelled) return;
       const selected = recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn);
-      const capabilities = await tools.chatCapabilities();
+      const session = await tools.chatSession();
       if (cancelled) return;
-      const assembled = promptWithContext(prompt, selected, agent, priorTurn, required, capabilities);
+      const assembled = promptWithContext(prompt, selected, agent, priorTurn, required, session.capabilities);
       const observer = capture === undefined || context === undefined ? undefined : capture({
         id: invocation, turn, profile, prompt: Buffer.from(assembled),
         context: { ...context, recent: context.recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn) },
       });
       child = startAgent(profile, assembled, (event) => {
+        if (cancelled) return;
         if (event.type !== 'agent.ended' || event.error !== undefined || !event.response?.trim()) {
           emit(event);
           return;
         }
-        if (event.response.trim() === '[PASS]') {
+        const reply = event.response.trim();
+        if (reply.startsWith('DESK_TOOL ')) {
+          void session.finish(reply, { agent, invocation }, progress, cancellation.signal).then(publish).catch(reportError);
+          return;
+        }
+        if (reply === '[PASS]') {
           if (required) {
             emit({ type: 'agent.ended', error: 'The mentioned agent returned [PASS] instead of a reply.' });
             return;
@@ -225,7 +236,7 @@ function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocat
         if (cancelled) return;
         cancelled = true;
         cancellation.abort();
-        if (toolMode || child === undefined) emit({ type: 'agent.ended', error: 'Stopped' });
+        emit({ type: 'agent.ended', error: 'Stopped' });
         child?.dispose();
       },
     };

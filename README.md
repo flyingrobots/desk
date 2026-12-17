@@ -54,24 +54,28 @@ Choose a default under **F2 → Agents**. To override it for one prompt, start w
 
 ## Shared pure tools
 
-Press **F6** or submit `/tools` to open the shared tool shelf. With the local
-Ambyte and Echo kit installed and two agent profiles configured, try:
+Ask a configured agent in chat to create, test or reuse a tool. With the local
+Ambyte and Echo kit installed, try these prompts in separate turns.
 
 ```text
-@author /tool create utf8-check Check whether input bytes are valid UTF-8
-@reader /tool use Discover a retained tool and check if hexadecimal ff is valid UTF-8
+@codex Make a reusable Ambyte tool called utf8-check that checks UTF-8 validity and test it on hex ff.
+@agy Check whether hex 6869 is valid UTF-8 using a shared tool.
 ```
 
-_Listing 2. Replace the two profile names with configured agents._
+_Listing 2. Codex can create and test a predicate. Agy can discover the release and run it without recompiling._
 
-Desk opens the result panel, shows the author and invoking attempt separately,
-and records the authoring and reuse results in chat. The first prompt asks a
-fresh subprocess to author a bounded Ambyte byte predicate. Desk assembles its
-fixed wrapper, compiles it, verifies the resulting Echo package binding and
-retains the immutable named release. The second subprocess gets a fresh
-catalog containing interface and release metadata, with no source or chat
-history. Desk checks the selected release against the discovery snapshot and
-runs it through Echo, using the original package and report.
+Each chat agent receives the current shelf names and summaries alongside
+recent chat. It can request one action in its reply. Desk accepts a complete
+structured call with the current invocation's prefix. A creation can include
+one test input. Desk compiles the fixed wrapper with the agent's predicate,
+checks the Echo package binding and retains the immutable release. Reuse checks
+the release against the discovery snapshot and runs the original package and
+report through Echo. Desk records the receipt in chat and speaks a short result
+when speech is enabled. Press **F6** to inspect the shared shelf.
+
+The optional commands `/tool create <name> <goal>` and `/tool use <request>`
+open the result panel. These direct requests use a separate agent prompt
+without chat history.
 
 The current experimental profile has one byte-string input of up to 16 KiB and
 one Boolean result. It evaluates without reads, effects, file access or network

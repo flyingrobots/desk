@@ -412,7 +412,8 @@ export function createDeskApp(
         const run = model.agentRun;
         if (!run?.running) return [model, []];
         if (msg.type === 'agent.output') {
-          return [{ ...model, agentRun: { ...run, output: (msg.replace ? msg.text : run.output + msg.text).slice(-AGENT_OUTPUT_LIMIT) } }, []];
+          const output = (msg.replace ? msg.text : run.output + msg.text).slice(-AGENT_OUTPUT_LIMIT);
+          return [{ ...model, agentRun: { ...run, output, toolProgress: msg.toolProgress ? msg.text : undefined } }, []];
         }
         activeAgent = undefined;
         if (msg.error === 'Stopped') {
@@ -759,7 +760,8 @@ export function createDeskApp(
           renderChat(activeContext, initialHistoryPanel, 0, 0);
         }
         const active = model.agentRun?.running || model.flash?.speechId !== undefined ? model.agentRun?.id : undefined;
-        paintChatControl(activeContext, workspace, model.chat.open, active, earthlingNext ? 'Earthling' : followUp?.profile.id, model.queuedMessages.length, audio);
+        const activity = model.agentRun?.running ? model.agentRun.toolProgress ?? audio : audio;
+        paintChatControl(activeContext, workspace, model.chat.open, active, earthlingNext ? 'Earthling' : followUp?.profile.id, model.queuedMessages.length, activity);
       }
 
       let screen = workspace;

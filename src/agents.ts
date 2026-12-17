@@ -7,7 +7,7 @@ export interface AgentProfile {
 }
 
 export type AgentEvent =
-  | { readonly type: 'agent.output'; readonly text: string; readonly replace?: true }
+  | { readonly type: 'agent.output'; readonly text: string; readonly replace?: true; readonly toolProgress?: true }
   | { readonly type: 'agent.ended'; readonly response?: string; readonly spoken?: string; readonly declined?: true; readonly error?: string | undefined };
 
 export interface Agents {
@@ -22,6 +22,7 @@ export interface AgentRun {
   readonly id: string;
   readonly output: string;
   readonly running: boolean;
+  readonly toolProgress?: string | undefined;
   readonly tool?: 'shelf' | 'agent';
   readonly error?: string | undefined;
 }

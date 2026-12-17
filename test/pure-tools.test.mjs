@@ -39,7 +39,8 @@ test('a fresh consumer runs a retained release with no compiler installed', {
     const release = join(storage, 'utf8-check.json');
     const original = await readFile(release);
     const newSession = new PureTools(readerKit, storage);
-    const context = await newSession.chatCapabilities();
+    const chat = await newSession.chatSession();
+    const context = chat.capabilities;
     assert.match(context, /utf8-check/u);
     assert.match(context, /authoring unavailable/iu);
     assert.doesNotMatch(context, /package jedit|isUtf8|\.json/u);
@@ -58,6 +59,11 @@ test('a fresh consumer runs a retained release with no compiler installed', {
     await assert.rejects(use.finish('{"name":"utf8-check","bytesHex":"file:///etc/passwd"}'), /invalid hexadecimal/u);
     await writeFile(release, Buffer.concat([original, Buffer.from(' ')]));
     await assert.rejects(use.finish('{"name":"utf8-check","bytesHex":"ff"}'), /changed after discovery/u);
+    const prefix = context.match(/^Call prefix: (.*)$/mu)[1];
+    const call = prefix + ' {"action":"use","name":"utf8-check","bytesHex":"ff"}';
+    await assert.rejects(chat.finish(call, reader, () => {}, cancel.signal), /changed after discovery/u);
+    const another = await newSession.chatSession();
+    await assert.rejects(another.finish(call, reader, () => {}, cancel.signal), /invocation/u);
   } finally {
     await rm(root, { force: true, recursive: true });
   }

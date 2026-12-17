@@ -124,9 +124,10 @@ export function promptWithContext(
     : 'Answer the current user message. Earlier Desk chat messages are context.';
   const instruction = task + (required ? ' You were directly mentioned and should reply.'
     : ' If you have nothing to add, return exactly [PASS].');
-  return 'Background only for Desk tool questions. Ignore for other topics.\n' + ambyteSkill
-    + '\nCurrent Desk capabilities: ' + capabilities + '\n\n' + setting + instruction
+  return setting + instruction
     + ' Count any flourish toward the requested length. Keep the spoken version equally concise.\n\n'
+    + ambyteSkill + '\n\nCurrent Desk capabilities: ' + capabilities
+    + '\nWhen acting, the call format overrides all conversational style instructions.\n\n'
     + JSON.stringify({ history: messages, current: { role: 'user', text: prompt } });
 }
 

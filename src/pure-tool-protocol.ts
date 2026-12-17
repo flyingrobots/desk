@@ -19,10 +19,30 @@ export function isToolCommand(prompt: string): boolean {
   return /^\/tools?(?:\s|$)/u.test(prompt);
 }
 
-export const TOOL_HELP = '/tools lists retained tools. Use @agent /tool create <name> <goal> or @agent /tool use <request>.';
+export const TOOL_HELP = 'Ask an agent to make or use a byte predicate in chat. F6 lists retained tools. Optional commands: @agent /tool create <name> <goal> or @agent /tool use <request>.';
 
 export function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+export type AgentToolCall =
+  | { action: 'use'; name: string; bytesHex: string }
+  | { action: 'create'; name: string; summary: string; expression: string; bytesHex?: string };
+
+export function parseToolCall(text: string): AgentToolCall {
+  const invalid = new Error('Invalid Desk tool call. Expected one bounded create or use request.');
+  if (text.length > 40_000) throw invalid;
+  let request: Record<string, unknown> | undefined;
+  try { request = object(JSON.parse(text)); } catch { throw invalid; }
+  if (!request) throw invalid;
+  const { action, name, bytesHex, summary, expression } = request;
+  const fields = Object.keys(request).length;
+  if (typeof name !== 'string' || !TOOL_NAME.test(name)) throw invalid;
+  if (bytesHex !== undefined && (typeof bytesHex !== 'string' || !BYTE_HEX.test(bytesHex))) throw invalid;
+  if (action === 'use' && fields === 3 && bytesHex !== undefined) return { action, name, bytesHex };
+  if (action !== 'create' || fields !== (bytesHex === undefined ? 4 : 5)
+    || typeof summary !== 'string' || typeof expression !== 'string') throw invalid;
+  return { action, name, summary, expression, ...(bytesHex === undefined ? {} : { bytesHex }) };
 }
 
 /** Keep the agent-authored expression in the fixed pure byte-predicate scaffold. */
