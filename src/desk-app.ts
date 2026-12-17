@@ -82,6 +82,15 @@ export function createDeskApp(
       }
     });
   }
+  function applySettings(model: Model, settings: SettingsPanel): Model {
+    if (settings === model.settings) return model;
+    if (settings.light !== model.settings.light) activeContext = settingsContext(ctx, settings.light);
+    const focus = settings.open ? model.focus : dismissView(model.focus, 'settings');
+    if (settings.fpsVisible === model.settings.fpsVisible) return { ...model, settings, focus };
+    fpsElapsed = 0;
+    renderedFrames = 0;
+    return { ...model, settings, focus, fps: settings.fpsVisible ? 0 : undefined };
+  }
   const input = createInputStack<KeyMsg, InputAction>();
   input.push({
     handle(msg) {
@@ -183,9 +192,7 @@ export function createDeskApp(
       if (!isKeyMsg(msg)) return [model, []];
       if (msg.ctrl && msg.key === 'c') return [model, [quit()]];
       if (!msg.ctrl && !msg.alt && msg.key === '~') {
-        fpsElapsed = 0;
-        renderedFrames = 0;
-        return [{ ...model, fps: model.fps === undefined ? 0 : undefined }, []];
+        return [applySettings(model, { ...model.settings, fpsVisible: !model.settings.fpsVisible }), []];
       }
       if (!msg.ctrl && !msg.alt && msg.key === 'tab') {
         const focus = cycleView(model.focus, msg.shift);
@@ -213,10 +220,7 @@ export function createDeskApp(
       }
 
       if (active === 'settings') {
-        const settings = settingsKey(model.settings, msg);
-        if (settings.light !== model.settings.light) activeContext = settingsContext(ctx, settings.light);
-        const focus = settings.open ? model.focus : dismissView(model.focus, 'settings');
-        return [settings === model.settings ? model : { ...model, settings, focus }, []];
+        return [applySettings(model, settingsKey(model.settings, msg)), []];
       }
 
       if (active === 'palette' && model.palette !== undefined) {

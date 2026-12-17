@@ -10,6 +10,7 @@ import { createDeskInputNormalizer, normalizeDeskKeys } from '../dist/ui/termina
 test('modified terminal Enter encodings insert a newline and preserve normal Enter', () => {
   assert.equal(normalizeDeskKeys('a\x1b[13;2ub\x1b[27;2;13~c\r'), 'a\x0fb\x0fc\r');
   assert.equal(normalizeDeskKeys('\x1b[112;5u\x1b[13u'), '\x10\r');
+  assert.equal(normalizeDeskKeys('\x1b[96;2u\x1b[27;2;96~'), '~~');
 });
 
 test('the terminal adapter reassembles split mouse packets without delaying Escape', () => {

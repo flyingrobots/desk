@@ -14,12 +14,13 @@ export interface SettingsPanel {
   readonly progress: number;
   readonly selected: number;
   readonly light: boolean;
+  readonly fpsVisible: boolean;
   readonly cursor: CursorAppearance;
   readonly knot: KnotAppearance;
 }
 
 export const initialSettings: SettingsPanel = {
-  open: false, progress: 0, selected: 0, light: false, cursor: defaultCursor, knot: defaultKnotAppearance,
+  open: false, progress: 0, selected: 0, light: false, fpsVisible: false, cursor: defaultCursor, knot: defaultKnotAppearance,
 };
 
 export function settingsContext(ctx: BijouContext, light: boolean): BijouContext {
@@ -67,6 +68,10 @@ function settingsSections(panel: SettingsPanel): PreferenceSection[] {
       { id: 'knot-light', label: 'Light color', valueLabel: panel.knot.lightColor, kind: 'choice' },
       { id: 'knot-glow', label: 'Glow color', valueLabel: panel.knot.glowColor, kind: 'choice' },
     ],
+  }, {
+    id: 'display',
+    title: 'Display',
+    rows: [{ id: 'fps', label: 'FPS meter', kind: 'toggle', checked: panel.fpsVisible }],
   }];
 }
 
@@ -104,6 +109,7 @@ export function settingsKey(panel: SettingsPanel, key: KeyMsg): SettingsPanel {
   const { cursor, knot } = panel;
   const id = settingsSections(panel).flatMap((section) => section.rows)[panel.selected]?.id;
   switch (id) {
+    case 'fps': return { ...panel, fpsVisible: !panel.fpsVisible };
     case 'theme': return { ...panel, light: !panel.light };
     case 'cursor-rate': return {
       ...panel, cursor: { ...cursor, blinkRate: ((Math.round(cursor.blinkRate * 10) + direction + 11) % 11) / 10 },

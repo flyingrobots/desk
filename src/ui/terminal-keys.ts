@@ -5,6 +5,7 @@ export function normalizeDeskKeys(raw: string): string {
       kittyCode: string | undefined, kittyMods: string | undefined) => {
       const code = Number(xterm ? xtermCode : kittyCode);
       const modifiers = Number((xterm ? xtermMods : kittyMods) ?? 1);
+      if (code === 96 && modifiers === 2) return '~';
       if (code === 13 && modifiers === 2) return '\x0f'; // Bijou decodes this as Ctrl+O.
       if (code === 13 && modifiers === 1) return '\r';
       if (code === 27 && modifiers === 1) return '\x1b';

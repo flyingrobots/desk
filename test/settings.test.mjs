@@ -125,3 +125,20 @@ test('torus controls change distance, all three angles, mesh color and light col
   await runtime.press('\x1b[C');
   assert.equal(runtime.model.settings.knot.glowColor, 'warning');
 });
+
+test('the Display setting and tilde toggle the same FPS meter', async (t) => {
+  const ctx = initDefaultContext();
+  const engine = { subscribeToDraft: () => ({ dispose() {} }) };
+  const runtime = await testRuntime(createDeskApp(ctx, engine), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 30);
+  await runtime.press('\x1bOQ');
+  await runtime.pulse(0.25);
+  await runtime.press('\x1b[F');
+  await runtime.press('\r');
+  assert.equal(runtime.model.settings.fpsVisible, true);
+  assert.match(row(runtime.frame, 0), /FPS/u);
+  await runtime.press('~');
+  assert.equal(runtime.model.settings.fpsVisible, false);
+  assert.doesNotMatch(row(runtime.frame, 0), /FPS/u);
+});
