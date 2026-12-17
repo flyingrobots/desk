@@ -1,0 +1,116 @@
+{
+  "experiment": "Desk RFC 0006 Gate 0, pure UTF-8 compiler/runtime witness",
+  "producer": {
+    "repo": "ambyte-lang/ambyte",
+    "commit": "0d43e29c8093dd86d5a077c3e8806530b9c3551a",
+    "lock": {
+      "sha256": "f707baf6aad48d9df26d24c7d78997d0ec21fdefe4301cde3113d7792c664805",
+      "bytes": 60342
+    },
+    "binary": {
+      "sha256": "807fd54f27c3941bbf3fa4fc25694e4f2958fcf5461892c9eb8c388d7214157e",
+      "bytes": 84340592
+    }
+  },
+  "consumer": {
+    "repo": "flyingrobots/echo",
+    "commit": "d35b68a24e35fa89bec46b2b88e59d343d1e457e",
+    "lock": {
+      "sha256": "a9091b2b313189bbe2c5e4f3cf59232db3f59ce2c144cd0e55fd99b490f43d18",
+      "bytes": 58930
+    }
+  },
+  "toolchain": {
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew)",
+    "target": "aarch64-apple-darwin"
+  },
+  "provider": {
+    "coordinate": "echo.edict-provider@1",
+    "digest": "sha256:96b0c415d679f4db03aa343dce2d0c5e79271cef115f60c64981fd274221c1b1",
+    "manifest": {
+      "sha256": "4b1adefe92e38862fcb35a7a542cac227fbe281cc60e6a2e80be7975dec75ad2",
+      "bytes": 14226
+    },
+    "lowerer": {
+      "sha256": "165b41a85d70cfe9f2578cc920ff40e41e2e48d3e1f31410b6b28bea4603e528",
+      "bytes": 802832
+    },
+    "verifier": {
+      "sha256": "6872448b7913b3bc65396fa8ef6f3f92aed6f0dd06bddd33164814f8adfb6f86",
+      "bytes": 851403
+    }
+  },
+  "inputs": {
+    "Utf8.edict": {
+      "sha256": "2dae87fa9b75b340746cf1eb01226d48575a7e0f377926221d5ac0a72074dbc0",
+      "bytes": 533
+    },
+    "edict.lawpack.json": {
+      "sha256": "ce13d5993e9b80517538e85bad39ed825ecaf466692063ffd99d17248a68cc66",
+      "bytes": 6953
+    },
+    "edict.application.json": {
+      "sha256": "68fb1701ca997dba3acaafb593553d76e9b1e49b84ddcb16c837a2141673ed57",
+      "bytes": 518
+    }
+  },
+  "artifacts": {
+    "artifacts/executable-operation-package.cbor": {
+      "sha256": "d6ebd536a53ecc7304e842e2f3f2d00d477229a5bca656114e67fb0d0e44aad5",
+      "bytes": 6266,
+      "matchesRetainedFixture": true,
+      "matchesIndependentBuildInvocation": true
+    },
+    "artifacts/verification-report.cbor": {
+      "sha256": "eaad31a640233c326aba2277b959949f5a46da76d200e42b83758f7c7f34da57",
+      "bytes": 930,
+      "matchesRetainedFixture": true,
+      "matchesIndependentBuildInvocation": true
+    }
+  },
+  "execution": {
+    "verificationOutcome": "accepted",
+    "operationPackageDigest": "e0c6f66f78f302216de650127b6b35c8d9489f87c45a6d3da36714f8921fbf70",
+    "cases": [
+      {
+        "inputHex": "cebbf09f9982",
+        "valid": true,
+        "resultCborHex": "a16576616c6964f5",
+        "steps": 46,
+        "allocatedBytes": 1190,
+        "repeatedIdentically": true
+      },
+      {
+        "inputHex": "ff",
+        "valid": false,
+        "resultCborHex": "a16576616c6964f4",
+        "steps": 35,
+        "allocatedBytes": 1047,
+        "repeatedIdentically": true
+      },
+      {
+        "input": "1048576 ASCII a bytes",
+        "maxSteps": 1048575,
+        "refusal": "StepBudgetExceeded"
+      }
+    ]
+  },
+  "deskPilot": {
+    "wasm": {
+      "sha256": "46e2fbc2b8c2d85f88a818aff3d335dfde5cfd1b61bc8b4335bf8f89710cb9d6",
+      "bytes": 10115675
+    },
+    "asyncOverflowRecovery": {
+      "recoveryReads": 1,
+      "extraProposals": 0,
+      "extraTicks": 0
+    },
+    "asyncPublicationFailureRecovery": {
+      "recoveryReads": 1,
+      "extraProposals": 0,
+      "extraTicks": 0
+    },
+    "historicalDraftText": "Unavailable through the pinned pilot bindings. The older tick identity remains accessible."
+  },
+  "scope": "Application-level pure evaluation and experiment evidence. Echo did not create a Tick or causal Receipt for this operation."
+}

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { setImmediate } from 'node:timers/promises';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
@@ -31,11 +32,11 @@ test('Desk renders the Echo reading and recovers a dropped publication without a
     await runtime.pulse(0.25);
     await runtime.press('D');
     assert.equal(runtime.model.text, 'D');
-    assert.match(runtime.frame.getRow(22).map(({ char }) => char).join(''), /^:: D/u);
+    assert.match(runtime.frame.getRow(21).map(({ char }) => char).join(''), /^:: D/u);
     await runtime.press('\x1b');
     await runtime.press('i');
     await runtime.pulse(0.25);
-    assert.match(runtime.frame.getRow(22).map(({ char }) => char).join(''), /^:: D/u);
+    assert.match(runtime.frame.getRow(21).map(({ char }) => char).join(''), /^:: D/u);
     await runtime.press('\x7f');
     assert.equal(runtime.model.text, '');
     const changes = runtime.messages.filter(({ type }) => type === 'draft.changed');
@@ -116,5 +117,118 @@ test('a prompt beyond the Echo budget remains editable and submits through Rust 
   } finally {
     listener.dispose();
     engine.dispose();
+  }
+});
+
+test('a bounded asynchronous subscriber restores the committed Wasm head without proposing again', async (t) => {
+  for (const fault of ['overflow', 'publication failure']) {
+    await t.test(fault, async () => {
+      let pilot;
+      let proposals = 0;
+      let recoveryReads = 0;
+      let pending;
+      let stale = false;
+      let scheduled;
+      let live;
+      const commits = [];
+      const exports = {
+        PilotDraft: class extends bindings.PilotDraft {
+          constructor() {
+            super();
+            pilot = this;
+          }
+
+          replace(basis, text) {
+            proposals += 1;
+            return super.replace(basis, text);
+          }
+        },
+      };
+      const core = openEchoDraftEngine(exports, 'normal', (artifact) => commits.push(artifact));
+      const projections = [];
+      const subscription = core.subscribeToDraft((reading) => {
+        live = reading;
+        if (reading.revision === 0n) {
+          projections.push(reading);
+          return;
+        }
+        if (pending !== undefined || (fault === 'publication failure' && reading.revision === 1n)) {
+          stale = true;
+          pending = undefined;
+        } else if (!stale) {
+          pending = reading;
+        }
+        scheduled ??= setImmediate().then(() => {
+          scheduled = undefined;
+          if (!stale) {
+            projections.push(pending);
+          } else {
+            recoveryReads += 1;
+            const head = pilot.read();
+            try {
+              projections.push({ text: head.text, revision: head.revision, commitId: head.commitId });
+            } finally {
+              head.free();
+            }
+          }
+          stale = false;
+          pending = undefined;
+        });
+      });
+
+      try {
+        core.dispatch({ type: 'draft.replace', basis: live.basis, text: 'A' });
+        if (fault === 'overflow') core.dispatch({ type: 'draft.replace', basis: live.basis, text: 'B' });
+        assert.equal(stale, true);
+        assert.equal(projections.length, 1);
+        const before = { proposals, ticks: commits.length, revision: live.revision, commitId: live.commitId };
+        await scheduled;
+        assert.equal(recoveryReads, 1);
+        assert.equal(projections.at(-1).text, fault === 'overflow' ? 'B' : 'A');
+        assert.equal(projections.at(-1).revision, before.revision);
+        assert.equal(projections.at(-1).commitId, before.commitId);
+        assert.equal(proposals, before.proposals);
+        assert.equal(commits.length, before.ticks);
+        core.dispatch({ type: 'draft.replace', basis: live.basis, text: 'C' });
+        await scheduled;
+        assert.equal(projections.at(-1).text, 'C');
+        assert.equal(projections.at(-1).revision, before.revision + 1n);
+        assert.equal(recoveryReads, 1);
+      } finally {
+        subscription.dispose();
+        core.dispose();
+      }
+    });
+  }
+});
+
+test('the Desk Wasm pilot retains A’s tick identity but has no historical text read port', () => {
+  const draft = new bindings.PilotDraft();
+  try {
+    const initial = draft.read();
+    const a = draft.replace(initial.basis, 'A');
+    initial.free();
+    const first = draft.tickArtifact(0);
+    const b = draft.replace(a.basis, 'B');
+    a.free();
+    try {
+      assert.equal(draft.tickArtifact(0).commitId, first.commitId);
+      assert.notEqual(first.commitId, b.commitId);
+      assert.equal(first.worldlineTickAfter, '1');
+      assert.ok(!Object.hasOwn(first, 'text'));
+      assert.equal(typeof draft.readAt, 'undefined');
+      assert.equal(typeof draft.observe, 'undefined');
+      const head = draft.read();
+      try {
+        assert.equal(head.text, 'B');
+        assert.equal(head.commitId, b.commitId);
+      } finally {
+        head.free();
+      }
+    } finally {
+      b.free();
+    }
+  } finally {
+    draft.free();
   }
 });
