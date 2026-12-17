@@ -1,0 +1,90 @@
+import { createEventBus } from '@flyingrobots/bijou-tui';
+import type { DeskEngine, DraftChanged } from './desk-engine.js';
+
+interface PilotReading {
+  readonly text: string;
+  readonly basis: string;
+  readonly revision: bigint;
+  readonly commitId?: string;
+  free(): void;
+}
+
+interface PilotDraft {
+  read(): PilotReading;
+  replace(basis: string, text: string): PilotReading;
+  free(): void;
+}
+
+export function openEchoDraftEngine(
+  module: unknown,
+  publications: 'normal' | 'drop-first' = 'normal',
+): DeskEngine & { dispose(): void } {
+  if (!hasPilotDraft(module)) throw new Error('The Echo draft pilot bindings are incompatible.');
+  const pilot = new module.PilotDraft();
+  const bus = createEventBus<DraftChanged>();
+  let latest: DraftChanged;
+  let dropNext = publications === 'drop-first';
+
+  try {
+    latest = takeReading(pilot.read());
+  } catch (error) {
+    bus.dispose();
+    pilot.free();
+    throw error;
+  }
+
+  return {
+    dispatch(command) {
+      if (command.basis === undefined) throw new Error('An Echo edit requires an observed basis.');
+      let next = takeReading(pilot.replace(command.basis, command.text));
+      if (next.revision === latest.revision) return;
+      if (dropNext) {
+        dropNext = false;
+        // Simulate a known publication gap. A fresh read repairs delivery.
+        next = Object.freeze({ ...takeReading(pilot.read()), recovered: true });
+      }
+      latest = next;
+      bus.emit(latest);
+    },
+    subscribeToDraft(handler) {
+      const subscription = bus.on((event) => {
+        if (event.type === 'draft.changed') handler(event);
+      });
+      try {
+        handler(latest);
+      } catch (error) {
+        subscription.dispose();
+        throw error;
+      }
+      return subscription;
+    },
+    dispose() {
+      bus.dispose();
+      pilot.free();
+    },
+  };
+}
+
+function takeReading(reading: PilotReading): DraftChanged {
+  try {
+    return Object.freeze({
+      type: 'draft.changed',
+      text: reading.text,
+      revision: reading.revision,
+      basis: reading.basis,
+      commitId: reading.commitId,
+    });
+  } finally {
+    reading.free();
+  }
+}
+
+function hasPilotDraft(module: unknown): module is { PilotDraft: new () => PilotDraft } {
+  if (typeof module !== 'object' || module === null || !('PilotDraft' in module)) return false;
+  if (typeof module.PilotDraft !== 'function') return false;
+  const prototype: unknown = module.PilotDraft.prototype;
+  return typeof prototype === 'object' && prototype !== null
+    && 'read' in prototype && typeof prototype.read === 'function'
+    && 'replace' in prototype && typeof prototype.replace === 'function'
+    && 'free' in prototype && typeof prototype.free === 'function';
+}

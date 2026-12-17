@@ -27,6 +27,8 @@ the settings drawer. Use `Ctrl+C` to quit.
 
 Press `Ctrl+P` to open the debug command palette. Choose **Theme Playground** to browse the active theme’s colors and token names. Scroll with the arrow keys or Page Up and Page Down. Press `Esc` to return to the workspace.
 
+The [Echo draft pilot](experiments/echo-draft/README.md) runs the editor against a pinned Echo host through Node/Wasm.
+
 ## UI source
 
 The workspace is authored in `src/ui/workspace.graphql`. Wesley UI compiles it

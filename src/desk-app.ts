@@ -18,6 +18,7 @@ interface Model {
   columns: number;
   rows: number;
   text: string;
+  basis?: string | undefined;
   cursor: number;
   editorLayer: number | undefined;
   settings: FrameModel<true>;
@@ -69,7 +70,7 @@ export function createDeskApp(ctx: BijouContext, engine: DeskEngine): App<Model,
         return [{ ...model, settings: settingsModel }, commands];
       }
       if (msg.type === 'draft.changed') {
-        return [{ ...model, text: msg.text, cursor: Math.min(model.cursor, msg.text.length) }, []];
+        return [{ ...model, text: msg.text, basis: msg.basis, cursor: Math.min(model.cursor, msg.text.length) }, []];
       }
       if (!isKeyMsg(msg)) return [model, []];
       if (msg.ctrl && msg.key === 'c') return [model, [quit()]];
@@ -131,7 +132,7 @@ export function createDeskApp(ctx: BijouContext, engine: DeskEngine): App<Model,
       const next = { ...model, cursor: before.length };
       if (text === model.text) return [next, []];
       return [next, [() => {
-        engine.dispatch({ type: 'draft.replace', text });
+        engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
         return undefined;
       }]];
     },

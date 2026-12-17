@@ -4,11 +4,15 @@ export interface DraftChanged {
   readonly type: 'draft.changed';
   readonly text: string;
   readonly revision: bigint;
+  readonly basis?: string | undefined;
+  readonly commitId?: string | undefined;
+  readonly recovered?: true;
 }
 
 export interface DeskCommand {
   readonly type: 'draft.replace';
   readonly text: string;
+  readonly basis?: string | undefined;
 }
 
 export interface DeskEngine {

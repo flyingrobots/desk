@@ -1,0 +1,30 @@
+# Echo draft pilot
+
+This opt-in experiment routes the existing Desk editor through Echo’s trusted text host at revision `139823a1baf0e9f4604cc4c4dcc1466fc1a98bef`. The regular Desk build still uses the in-memory draft engine. The pilot opens one empty text atom per session and permits up to 256 edit attempts.
+
+## Run the experiment
+
+Use the Rust and wasm-bindgen versions from Desk’s normal build. Build the pilot, then launch it with the dropped-publication injection enabled.
+
+```sh
+npm run test:echo-pilot
+DESK_ECHO_PILOT=1 DESK_ECHO_DROP_FIRST=1 npm start
+```
+
+_Listing 1. Build and test the Node/Wasm pilot, then deliberately skip its first draft publication._
+
+Press `i` and type a short synthetic draft, then close and reopen the editor. The first successful edit commits through Echo. When the adapter skips that publication, it reads the current Echo value and sends the recovered reading to Desk. The recovery path calls read without submitting another edit.
+
+## Observed results
+
+The Node/Wasm run used Rust 1.97.1, wasm-bindgen 0.2.130, and Node 26.13.1. The built pilot’s native Wasm export list keeps 20 of the 42 original exports. The Node entry exposes only the Desk pilot class. The restricted Wasm removes the upstream trusted control, scheduler metadata, and standalone edit functions from the callable module.
+
+Four integration checks passed. The Desk/Bijou driver received revisions 0, 1, and 2 across an initial read, a recovered first edit, and a clear. Reopening retained the draft. A separate Wasm-port check round-tripped Unicode and rejected stale, foreign, and oversized edits. A deterministic input replay across fresh sessions reproduced the checked commit IDs.
+
+The pilot Wasm measured 10,105,254 bytes. The normal Desk Wasm measured 24,901 bytes. The four-test Node process reported 139,640,832 bytes maximum resident set size. These measurements describe the test run and artifacts, separate from live editor performance.
+
+## Limits of the evidence
+
+The Rex keyboard check used ASCII input. The installed Bijou key parser returned an unknown key for an emoji in the driver. Unicode passed at the Wasm command boundary. The simulated loss exercises a skipped publication and immediate synchronous readback. It does not exercise a bounded asynchronous queue or the full observation protocol in [RFC 0004](../../docs/rfcs/0004-model-observation-and-projections.md). Historical readback, an unresolved host failure after commit, and edit-to-render benchmarking remain separate checks. The pilot’s Echo host keeps history in memory.
+
+The separate [RFC 0005 compatibility gate](../../docs/rfcs/0005-agent-execution-model.md#7-evidence-and-rollout) reached source preflight. At the pinned revisions, Ambyte’s checked-in provider declares digest `422514fd53eac6cbf0677c61e6239a3f447b04e9a8a17ef3032e12cfa30d1b98` and Echo’s checked-in provider declares `42ae7448f9c0f30ab84cbf3e1c2a18858ea4ee306d5ba17b2efe586affe7f514`. The documented public compiler witness requires a guarded Docker worker and pinned input inventory. No such run was performed, and matching producer and consumer inputs still need to be selected and verified.
