@@ -1,12 +1,21 @@
 import { clipToWidth, stringToSurface, wrapToWidth, type BijouContext, type Surface } from '@flyingrobots/bijou';
 import type { KeyMsg, MouseMsg } from '@flyingrobots/bijou-tui';
 import type { HistoryRecord, HistorySnapshot } from '../parley-history.js';
+import { historyJsonLine, prettyHistoryJson, type JsonLine } from './history-json.js';
 import { createWorkspaceSurface } from './bijou-workspace.js';
 
 const HEADER_ROWS = 3;
 const CARD_ROWS = 6;
 const CARD_STRIDE = CARD_ROWS + 1;
 const SLIDE_SECONDS = 0.25;
+
+interface HistoryDetail {
+  readonly title: string;
+  readonly lines: readonly JsonLine[];
+  readonly longestLine: number;
+  readonly top: number;
+  readonly left: number;
+}
 
 export interface HistoryPanel {
   readonly open: boolean;
@@ -16,6 +25,8 @@ export interface HistoryPanel {
   readonly followHead: boolean;
   readonly pan: number;
   readonly snapshot: HistorySnapshot | undefined;
+  readonly detail?: HistoryDetail | undefined;
+  readonly pendingSnapshot?: HistorySnapshot | undefined;
 }
 
 export const initialHistoryPanel: HistoryPanel = { open: false, progress: 0, offset: 0, selected: 0, followHead: true, pan: 0, snapshot: undefined };
@@ -56,13 +67,61 @@ function scrollHistoryViewport(panel: HistoryPanel, rows: number, offset: number
   return clamped === panel.offset ? panel : { ...panel, offset: clamped };
 }
 
+function detailRows(rows: number): number {
+  return Math.max(1, rows - HEADER_ROWS - 2);
+}
+
+function moveDetail(panel: HistoryPanel, detail: HistoryDetail, rows: number, top: number, left: number): HistoryPanel {
+  const nextTop = Math.max(0, Math.min(detail.lines.length - detailRows(rows), top));
+  const nextLeft = Math.max(0, Math.min(detail.longestLine - 1, left));
+  if (nextTop === detail.top && nextLeft === detail.left) return panel;
+  return { ...panel, detail: { ...detail, top: nextTop, left: nextLeft } };
+}
+
 export function resizeHistory(panel: HistoryPanel, rows: number): HistoryPanel {
-  return scrollHistoryViewport(panel, rows, panel.offset);
+  const resized = scrollHistoryViewport(panel, rows, panel.offset);
+  const detail = resized.detail;
+  return detail === undefined ? resized : moveDetail(resized, detail, rows, detail.top, detail.left);
+}
+
+function openHistoryDetail(panel: HistoryPanel): HistoryPanel {
+  const record = panel.snapshot?.status === 'ready' ? panel.snapshot.records[panel.selected] : undefined;
+  if (record === undefined) return panel;
+  const lines = prettyHistoryJson(record.details);
+  const longestLine = lines.reduce((longest, line) => Math.max(longest, line.depth * 2 + line.text.length), 0);
+  return { ...panel, followHead: false, detail: { title: record.title, lines, longestLine, top: 0, left: 0 } };
+}
+
+function closeHistoryDetail(panel: HistoryPanel, rows: number): HistoryPanel {
+  const { detail: _detail, pendingSnapshot, ...list } = panel;
+  return pendingSnapshot === undefined ? list : updateHistory(list, pendingSnapshot, rows);
+}
+
+function detailKey(panel: HistoryPanel, detail: HistoryDetail, key: KeyMsg, rows: number): HistoryPanel {
+  switch (key.key) {
+    case 'escape':
+    case 'enter': return closeHistoryDetail(panel, rows);
+    case 'j':
+    case 'down': return moveDetail(panel, detail, rows, detail.top + 1, detail.left);
+    case 'k':
+    case 'up': return moveDetail(panel, detail, rows, detail.top - 1, detail.left);
+    case 'pageup': return moveDetail(panel, detail, rows, detail.top - detailRows(rows), detail.left);
+    case 'pagedown': return moveDetail(panel, detail, rows, detail.top + detailRows(rows), detail.left);
+    case 'home': return moveDetail(panel, detail, rows, 0, 0);
+    case 'end': return moveDetail(panel, detail, rows, Number.POSITIVE_INFINITY, detail.left);
+    case 'h':
+    case 'left': return moveDetail(panel, detail, rows, detail.top, detail.left - 8);
+    case 'l':
+    case 'right': return moveDetail(panel, detail, rows, detail.top, detail.left + 8);
+    default: return panel;
+  }
 }
 
 export function historyKey(panel: HistoryPanel, key: KeyMsg, rows: number): HistoryPanel | undefined {
   if (key.ctrl || key.alt) return undefined;
+  if (panel.detail !== undefined) return detailKey(panel, panel.detail, key, rows);
   switch (key.key) {
+    case 'enter': return openHistoryDetail(panel);
     case 'k':
     case 'up': return selectHistory(panel, rows, panel.selected - 1);
     case 'j':
@@ -91,11 +150,13 @@ function panHistory(panel: HistoryPanel, amount: number): HistoryPanel {
 
 export function historyMouse(panel: HistoryPanel, mouse: MouseMsg, rows: number): HistoryPanel | undefined {
   if (mouse.action === 'scroll-up' || mouse.action === 'scroll-down') {
-    const offset = panel.offset + (mouse.action === 'scroll-up' ? -1 : 1);
-    const scrolled = scrollHistoryViewport(panel, rows, offset);
+    const delta = mouse.action === 'scroll-up' ? -1 : 1;
+    const detail = panel.detail;
+    if (detail !== undefined) return moveDetail(panel, detail, rows, detail.top + delta, detail.left);
+    const scrolled = scrollHistoryViewport(panel, rows, panel.offset + delta);
     return scrolled === panel ? panel : { ...scrolled, followHead: false };
   }
-  if (mouse.action !== 'press' || mouse.button !== 'left') return undefined;
+  if (panel.detail !== undefined || mouse.action !== 'press' || mouse.button !== 'left') return undefined;
   const row = mouse.row - HEADER_ROWS;
   if (row < 0 || row % CARD_STRIDE >= CARD_ROWS) return undefined;
   const index = panel.offset + Math.floor(row / CARD_STRIDE);
@@ -104,6 +165,7 @@ export function historyMouse(panel: HistoryPanel, mouse: MouseMsg, rows: number)
 }
 
 export function updateHistory(panel: HistoryPanel, snapshot: HistorySnapshot, rows: number): HistoryPanel {
+  if (panel.detail !== undefined) return { ...panel, pendingSnapshot: snapshot };
   const previous = panel.snapshot;
   if (previous?.status === snapshot.status) {
     if (snapshot.status !== 'ready') return panel;
@@ -147,12 +209,12 @@ function paintLine(
   surface.blit(line, x, y);
 }
 
-function drawSelection(ctx: BijouContext, screen: Surface, top: number, width: number): void {
+function drawSelection(ctx: BijouContext, screen: Surface, top: number, width: number, height = CARD_ROWS): void {
   if (top >= screen.height) return;
   const ink = { fg: ctx.semantic('accent').hex, bg: ctx.surface('secondary').bg };
   const left = 2;
   const right = left + width - 1;
-  const bottom = top + CARD_ROWS - 1;
+  const bottom = top + height - 1;
   screen.fill({ ...ink, char: '─' }, left, top, width, 1);
   screen.set(left, top, { ...ink, char: '┌' });
   screen.set(right, top, { ...ink, char: '┐' });
@@ -185,7 +247,7 @@ export function createHistoryRenderer() {
       cachedContext = ctx;
     }
     const snapshot = panel.snapshot;
-    const records = snapshot?.status === 'ready'
+    const records = panel.detail === undefined && snapshot?.status === 'ready'
       ? snapshot.records.slice(panel.offset, panel.offset + visibleCards(rows))
       : [];
     const needed = new Set(records.map(({ key }) => key));
@@ -200,6 +262,22 @@ export function createHistoryRenderer() {
     if (width === 0 || rows === 0) return screen;
     screen.fill({ char: '│', fg: ctx.border('primary').hex, bg: primary.bg }, 0, 0, 1, rows);
     paintLine(screen, 'Parley-vous History Stream', 2, 0, { ...primary, hex: ctx.semantic('accent').hex });
+    if (panel.detail !== undefined) {
+      const detail = panel.detail;
+      paintLine(screen, safeText(detail.title), 2, 1, primary);
+      paintLine(screen, '↑/↓ Scroll  ←/→ Pan  Esc Back', 2, 2, primary);
+      const contentWidth = width - 5;
+      const boxHeight = rows - HEADER_ROWS;
+      if (contentWidth > 0 && boxHeight >= 3) {
+        screen.fill({ char: ' ', fg: secondary.hex, bg: secondary.bg }, 2, HEADER_ROWS, width - 3, boxHeight);
+        for (const [index, line] of detail.lines.slice(detail.top, detail.top + detailRows(rows)).entries()) {
+          const text = historyJsonLine(line, detail.left, contentWidth);
+          paintLine(screen, clipToWidth(safeText(text), contentWidth), 3, HEADER_ROWS + 1 + index, secondary);
+        }
+        drawSelection(ctx, screen, HEADER_ROWS, width - 3, boxHeight);
+      }
+      return screen;
+    }
     const recordCount = snapshot?.status === 'ready' ? snapshot.records.length : 0;
     paintLine(screen, recordCount ? `Records  ${panel.selected + 1}/${recordCount}` : 'Records', 2, 1, primary);
     paintLine(screen, '↑/↓ J/K Records  ←/→ H/L Pan', 2, 2, primary);

@@ -191,9 +191,9 @@ export function createDeskApp(
       }
 
       if (model.history.open && model.editorLayer === undefined && !msg.ctrl && !msg.alt) {
-        if (msg.key === 'escape') return [{ ...model, history: { ...model.history, open: false } }, []];
         const history = historyKey(model.history, msg, model.rows);
-        if (history !== undefined) return [{ ...model, history }, []];
+        if (history !== undefined) return [history === model.history ? model : { ...model, history }, []];
+        if (msg.key === 'escape') return [{ ...model, history: { ...model.history, open: false } }, []];
       }
 
       const action = input.dispatch(msg);

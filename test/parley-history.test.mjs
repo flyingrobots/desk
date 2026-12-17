@@ -127,3 +127,52 @@ test('animates the history panel beside the editor and keeps older records ancho
   await runtime.press('i');
   assert.equal(runtime.frame.get(99, 23).bg, DESK_CHARCOAL.surface.secondary.bg);
 });
+
+test('Enter opens one exact JSON record and routes scrolling to it until Escape', async (t) => {
+  const ctx = initDefaultContext();
+  const engine = { subscribeToDraft: () => ({ dispose() {} }) };
+  const details = '{"number":9007199254740993,"nested":{"empty":[],"raw":"[,]"},"values":['
+    + Array.from({ length: 40 }, (_, index) => index).join(',') + '],"last":"end"}';
+  let entries = [
+    record(0), { key: 'tick', title: 'desk.echo.tick · #4', details },
+    ...Array.from({ length: 7 }, (_, index) => record(index + 2)),
+  ];
+  const runtime = await testRuntime(createDeskApp(ctx, engine, async () => ({ status: 'ready', records: entries })), {
+    ctx, width: 100, height: 24, pulseFps: false,
+  });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  await runtime.press('\x10');
+  await runtime.settle();
+  await runtime.pulse(0.3);
+  await runtime.press('j');
+  await runtime.step(mouseWheel('down', 80, 10));
+  await runtime.press('\r');
+  assert.match(rowText(runtime.frame, 1), /desk.echo.tick · #4/u);
+  assert.equal(runtime.frame.get(52, 3).char, '┌');
+  assert.equal(runtime.frame.get(52, 23).char, '└');
+  assert.match(rowText(runtime.frame, 5), /"number": 9007199254740993,/u);
+  assert.match(rowText(runtime.frame, 7), /    "empty": \[\],/u);
+  assert.match(rowText(runtime.frame, 8), /"raw": "\[[,]\]"/u);
+
+  await runtime.step(mouseWheel('down', 80, 10));
+  assert.equal(runtime.model.history.offset, 1);
+  assert.equal(runtime.model.history.selected, 1);
+  assert.match(rowText(runtime.frame, 4), /"number": 9007199254740993,/u);
+  await runtime.press('\x1b[6~');
+  assert.ok(runtime.model.history.detail.top > 1);
+  await runtime.press('\x1b[F');
+  assert.match(rowText(runtime.frame, 21), /"last": "end"/u);
+  await runtime.step(mousePress('left', 80, 11));
+  assert.equal(runtime.model.history.selected, 1);
+
+  entries = [record(10), ...entries];
+  await runtime.pulse(0.75);
+  await runtime.settle();
+  assert.equal(runtime.model.history.offset, 1);
+  await runtime.press('\x1b');
+  assert.equal(runtime.model.history.detail, undefined);
+  assert.equal(runtime.model.history.offset, 2);
+  assert.match(rowText(runtime.frame, 4), /desk.echo.tick · #4/u);
+  assert.equal(runtime.frame.get(52, 3).char, '┌');
+});
