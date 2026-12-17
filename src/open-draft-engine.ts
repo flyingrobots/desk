@@ -15,7 +15,7 @@ function hasDeskCore(module: unknown): module is { DeskCore: new () => WasmDeskC
 
 const require = createRequire(import.meta.url);
 export function openDraftEngine(emitTick?: TickArtifactSink): DeskEngine & { dispose(): void } {
-  if (process.env['DESK_ECHO_PILOT'] === '1') {
+  if (emitTick || process.env['DESK_ECHO_PILOT'] !== '0') {
     let bindings: unknown;
     try {
       bindings = require('../target/desk-echo/index.cjs');
@@ -23,7 +23,7 @@ export function openDraftEngine(emitTick?: TickArtifactSink): DeskEngine & { dis
       throw new Error('Could not load the Echo draft pilot. Run npm run build:echo-pilot.', { cause: error });
     }
     const publications = process.env['DESK_ECHO_DROP_FIRST'] === '1' ? 'drop-first' : 'normal';
-    return openEchoDraftEngine(bindings, publications, emitTick);
+    return openEchoDraftEngine(bindings, publications, emitTick, true);
   }
 
   let bindings: unknown;

@@ -8,7 +8,7 @@ the application state. The terminal keeps cursor position and layout local.
 
 ## Run locally
 
-Use Node.js, npm, rustup, and `wasm-bindgen` CLI 0.2.130 on your PATH.
+Use Node.js, npm, Bun, a local Parley-vous checkout, rustup, and `wasm-bindgen` CLI 0.2.130 on your PATH.
 The project’s Rust toolchain file selects the compiler and WebAssembly target.
 
 ```sh
@@ -30,7 +30,7 @@ Under **Torus Knot** in Settings, use `↑`/`↓` to pick a control and `←`/`�
 
 Press `Tab` to move focus to the previous open view and `Shift+Tab` to cycle the other way. This preserves open panels and drafts. Opening a panel gives it keyboard focus.
 
-Press `Ctrl+P` to toggle the Parley-vous Records panel next to the workspace. You can also open it from the debug palette. Click a card to select it, or move the selection with `J`/`K`, Up/Down, or Page Up/Page Down. The mouse wheel scrolls the viewport while preserving the selected card. Use `H`/`L` or Left/Right to pan across the selected payload. Press `Enter` to expand the selected record into a scrollable JSON view. Press `Esc` to return to the list at the same position, or press it again to close the panel. It follows the newest complete entries in the shared history directory selected by `PARLEY_VOUS_HISTORY` or by the Parley-vous state directory. Desk reads up to 512 KiB of recent history and keeps up to 256 records in the panel.
+Press `Ctrl+P` to toggle the Parley-vous Records panel next to the workspace. You can also open it from the debug palette. Click a card to select it, or move the selection with `J`/`K`, Up/Down, or Page Up/Page Down. The mouse wheel scrolls the viewport while preserving the selected card. Use `H`/`L` or Left/Right to pan across the selected payload. Press `Enter` to expand the selected record into a scrollable JSON view. Press `Esc` to return to the list at the same position, or press it again to close the panel. Opening and closing this panel only changes its visibility. Desk records history throughout the session. Desk reads up to 512 KiB of recent history and keeps up to 256 records in the panel.
 
 The [Echo draft pilot](experiments/echo-draft/README.md) runs the editor against a pinned Echo host through Node/Wasm.
 
@@ -150,7 +150,7 @@ Desk reads completed replies aloud using a local speech process. Desk prefers Ko
 
 ## Parley-vous command-line output
 
-Build the writer from the local Parley-vous checkout with Bun after building Desk. The build uses `~/git/parley-vous` by default. Set `PARLEY_VOUS_ROOT` to select a different checkout. The integration was verified with Parley-vous at `7007ee0f`.
+The normal build bundles the Parley-vous writer from the local checkout with Bun. The build uses `~/git/parley-vous` by default. Set `PARLEY_VOUS_ROOT` to select a different checkout. The integration was verified with Parley-vous at `7007ee0f`.
 
 ```sh
 npm run build:parley
@@ -159,16 +159,25 @@ npm run --silent cli -- status --help
 npm run --silent cli -- --schema
 ```
 
-The status command opens the same engine as the terminal app and checks that it supplies an initial draft. Its JSON Lines output identifies the engine and points to the Parley-vous receipt. Draft content stays out of the output and receipt. Use `DESK_ECHO_PILOT=1` to check the opt-in Echo build, or pass `--human` for prose. The terminal workspace still launches with `npm start`.
+Desk opens a shared history stream whenever it starts, including `npm start`,
+`npm run dev` and the CLI. It creates `$XDG_STATE_HOME/parley-vous/history`
+or `~/.local/state/parley-vous/history` on first use. An absolute directory
+in `PARLEY_VOUS_HISTORY` relocates the stream. Values like `off` select
+the default directory. The writer applies Parley-vous retention.
 
-Launch the terminal workspace through Parley-vous to capture the Echo pilot’s committed tick artifacts.
+The workspace records new Echo draft and project commits in both the live
+receipt under `.parley-vous/receipts/` and shared history. Each
+[`desk.echo.tick@1.0.0`](schemas/desk.echo.tick.v1.json) record carries the
+commit ID, state roots, basis digests, worldline ticks and byte counts.
+Draft and project text stay out of these records. Replaying a project or
+recovering a missed notification does not publish duplicate ticks.
 
-```sh
-npm run build:echo-pilot
-DESK_ECHO_PILOT=1 npm run --silent cli -- open
-```
+The editor starts fresh Echo sessions as each edit budget fills. Tick
+numbers are session-local. Drafts larger than 256 KiB stay editable locally.
+Recording resumes with the next nonempty edit that fits the budget.
 
-In this mode, each committed edit appends one [`desk.echo.tick@1.0.0`](schemas/desk.echo.tick.v1.json) record to the live Parley-vous receipt under `.parley-vous/receipts/` and to the Parley-vous history stream when configured. The record carries Echo’s commit ID, state roots, basis digests, worldline ticks and edit byte counts. Draft text stays out of the record. Recovering a missed UI notification does not emit another artifact.
+The status command checks engine initialization. Its JSON Lines output
+points to the receipt and history segment. Pass `--human` for prose.
 
 Run `npm run test:parley` after building both the writer and the standard Desk engine. The tests also exercise Echo when its Wasm build is present, including a live terminal run when Expect is available.
 

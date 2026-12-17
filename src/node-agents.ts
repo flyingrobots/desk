@@ -1,3 +1,4 @@
+import type { TickArtifactSink } from './echo-draft-engine.js';
 import { StringDecoder } from 'node:string_decoder';
 import type { CaptureInvocation, FrozenContext, InvocationObserver } from './invocation-capture.js';
 import { plainSpeech, splitAgentReply } from './agent-reply.js';
@@ -265,8 +266,8 @@ function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocat
   };
 }
 
-export async function openAgents(capture?: CaptureInvocation): Promise<Agents> {
-  const tools = openPureTools();
+export async function openAgents(capture?: CaptureInvocation, emitTick?: TickArtifactSink): Promise<Agents> {
+  const tools = openPureTools(emitTick);
   const start = startChatAgent(chatLogPath(), tools, capture);
   const toolShelf = () => tools.shelf();
   const xdg = process.env['XDG_CONFIG_HOME'];

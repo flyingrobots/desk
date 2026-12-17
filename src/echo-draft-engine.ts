@@ -23,9 +23,12 @@ export function openEchoDraftEngine(
   module: unknown,
   publications: 'normal' | 'drop-first' = 'normal',
   emitTick?: TickArtifactSink,
+  continuous = false,
 ): DeskEngine & { dispose(): void } {
   if (!hasPilotDraft(module)) throw new Error('The Echo draft pilot bindings are incompatible.');
-  const pilot = new module.PilotDraft();
+  const { PilotDraft } = module;
+  let pilot = new PilotDraft();
+  let revisionBase = 0n;
   const bus = createEventBus<DraftChanged>();
   let latest: DraftChanged;
   let tickIndex = 0;
@@ -46,15 +49,34 @@ export function openEchoDraftEngine(
         return text === undefined ? undefined : { type: 'prompt.submitted', text };
       }
       if (command.basis === undefined) throw new Error('An Echo edit requires an observed basis.');
+      let basis = command.basis;
+      // Leave one attempt for a clear. A nonempty replacement can start
+      // a new Echo session without inventing a synthetic edit for the old text.
+      const local = latest.revision > 0n && latest.commitId === undefined;
+      const rotate = local ? Buffer.byteLength(command.text) <= 256 * 1024 : latest.revision - revisionBase >= 255n;
+      if (continuous && rotate && command.text && command.text !== latest.text) {
+        if (basis !== latest.basis) throw new Error('Stale Echo draft basis.');
+        const replacement = new PilotDraft();
+        const initial = takeReading(replacement.read());
+        if (initial.basis === undefined) {
+          replacement.free();
+          throw new Error('Missing initial Echo draft basis.');
+        }
+        pilot.free();
+        pilot = replacement;
+        revisionBase = latest.revision;
+        tickIndex = 0;
+        basis = initial.basis;
+      }
       try {
-        let next = takeReading(pilot.replace(command.basis, command.text));
-        if (next.revision === latest.revision) return;
+        let next = takeReading(pilot.replace(basis, command.text));
+        if (next.revision + revisionBase === latest.revision) return;
         if (dropNext) {
           dropNext = false;
           // Simulate a known publication gap. A fresh read repairs delivery.
           next = Object.freeze({ ...takeReading(pilot.read()), recovered: true });
         }
-        latest = next;
+        latest = Object.freeze({ ...next, revision: next.revision + revisionBase });
         bus.emit(latest);
       } finally {
         // Export committed evidence even if draft readback or publication fails.

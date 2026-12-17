@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:f
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
-import { openEchoDraftEngine } from './echo-draft-engine.js';
+import { openEchoDraftEngine, type TickArtifactSink } from './echo-draft-engine.js';
 import type { DraftChanged } from './desk-engine.js';
 import type { Change, Collaboration, ProjectFile, ProjectState, Tick } from './project.js';
 import { TOOL_NAME } from './pure-tool-protocol.js';
@@ -91,7 +91,7 @@ function projectEvent(state: ProjectState, event: Event): ProjectFile | undefine
 }
 
 export class Project {
-  constructor(private readonly root: string, private readonly kit: string | undefined, private readonly name = 'desk') {}
+  constructor(private readonly root: string, private readonly kit: string | undefined, private readonly name = 'desk', private readonly emitTick?: TickArtifactSink) {}
 
   private pending = Promise.resolve();
   private cached: ProjectState | undefined;
@@ -140,6 +140,7 @@ export class Project {
             await writeFile(join(stage, 'tick.json'), JSON.stringify({ event, admission, tick }), { mode: 0o600 });
             if (file) await writeFile(join(stage, file.name + '.ambyte'), file.source, { mode: 0o600 });
             await rename(stage, folder);
+            this.emitTick?.(tick);
           } finally { await rm(stage, { recursive: true, force: true }); }
         }
         state.ticks.push(tick);

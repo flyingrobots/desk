@@ -1,3 +1,4 @@
+import type { TickArtifactSink } from './echo-draft-engine.js';
 import { Project } from './node-project.js';
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
@@ -157,9 +158,9 @@ function describeResult(result: unknown): string {
 
 export class PureTools {
   readonly project: Project;
-  constructor(private readonly directory: string | undefined, private readonly store: string, name = 'desk') {
+  constructor(private readonly directory: string | undefined, private readonly store: string, name = 'desk', emitTick?: TickArtifactSink) {
     if (!TOOL_NAME.test(name)) throw new Error('Invalid DESK_PROJECT name.');
-    this.project = new Project(join(store, 'projects', name), directory, name);
+    this.project = new Project(join(store, 'projects', name), directory, name, emitTick);
   }
 
   async chatSession(prompt = '') {
@@ -451,11 +452,11 @@ export class PureTools {
   }
 }
 
-export function openPureTools(): PureTools {
+export function openPureTools(emitTick?: TickArtifactSink): PureTools {
   const data = process.env['XDG_DATA_HOME'];
   const dataRoot = data !== undefined && isAbsolute(data) ? data : join(homedir(), '.local', 'share');
   const directory = process.env['DESK_PURE_TOOLCHAIN'] ?? join(dataRoot, 'desk', 'pure-toolchain');
   const state = process.env['XDG_STATE_HOME'];
   const root = state !== undefined && isAbsolute(state) ? state : join(homedir(), '.local', 'state');
-  return new PureTools(isAbsolute(directory) ? directory : undefined, join(root, 'desk', 'pure-tools'), process.env['DESK_PROJECT'] ?? 'desk');
+  return new PureTools(isAbsolute(directory) ? directory : undefined, join(root, 'desk', 'pure-tools'), process.env['DESK_PROJECT'] ?? 'desk', emitTick);
 }

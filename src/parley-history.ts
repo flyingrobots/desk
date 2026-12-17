@@ -6,7 +6,6 @@ import { isAbsolute, join } from 'node:path';
 const MAX_BYTES = 512 * 1024;
 const MAX_RECORDS = 256;
 const SEGMENT = /^\d{4}-\d{2}-\d{2}\.jsonl$/u;
-const DISABLED = new Set(['', '0', 'off', 'false', 'no', 'none']);
 
 export interface HistoryRecord {
   readonly key: string;
@@ -20,9 +19,9 @@ export type HistorySnapshot =
 
 export type ReadHistory = () => Promise<HistorySnapshot>;
 
-function historyDirectory(): string | undefined {
+export function historyDirectory(): string {
   const configured = process.env['PARLEY_VOUS_HISTORY']?.trim();
-  if (configured !== undefined) return DISABLED.has(configured.toLowerCase()) ? undefined : configured;
+  if (configured && isAbsolute(configured)) return configured;
   const state = process.env['XDG_STATE_HOME'];
   return join(state && isAbsolute(state) ? state : join(homedir(), '.local', 'state'), 'parley-vous', 'history');
 }
@@ -55,8 +54,6 @@ function missing(error: unknown): boolean {
 
 export async function readParleyHistory(): Promise<HistorySnapshot> {
   const directory = historyDirectory();
-  if (directory === undefined) return { status: 'missing' };
-  if (!isAbsolute(directory)) return { status: 'unavailable' };
 
   try {
     const entries = await readdir(directory, { withFileTypes: true });
