@@ -117,10 +117,12 @@ test('animates the history panel beside the editor and keeps older records ancho
   assert.match(rowText(runtime.frame, 4), new RegExp(firstVisible, 'u'));
   assert.equal(records[runtime.model.history.selected].key, '12');
 
+  await runtime.press('\t');
   await runtime.press('i');
   assert.equal(runtime.frame.get(49, 23).bg, DESK_CHARCOAL.surface.secondary.bg);
   assert.equal(runtime.frame.get(50, 23).char, '│');
   await runtime.press('\x1b');
+  await runtime.press('\t');
   await runtime.press('\x1b');
   await runtime.pulse(0.25);
   assert.doesNotMatch(rowText(runtime.frame, 1), /Records/u);
@@ -175,4 +177,66 @@ test('Enter opens one exact JSON record and routes scrolling to it until Escape'
   assert.equal(runtime.model.history.offset, 2);
   assert.match(rowText(runtime.frame, 4), /desk.echo.tick · #4/u);
   assert.equal(runtime.frame.get(52, 3).char, '┌');
+});
+
+test('Tab cycles focus without closing history detail, the composer, or shell overlays', async (t) => {
+  const ctx = initDefaultContext();
+  let onDraft;
+  const engine = {
+    subscribeToDraft(handler) {
+      onDraft = handler;
+      return { dispose() {} };
+    },
+    dispatch(command) {
+      if (command.type === 'draft.replace') onDraft({ ...command, type: 'draft.changed', revision: 1n });
+    },
+  };
+  const records = [record(0), record(1)];
+  const runtime = await testRuntime(createDeskApp(ctx, engine, async () => ({ status: 'ready', records })), {
+    ctx, width: 100, height: 24, pulseFps: false,
+  });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  await runtime.press('i');
+  await runtime.press('A');
+  await runtime.press('\x10');
+  await runtime.settle();
+  await runtime.pulse(0.3);
+  assert.equal(runtime.model.focus.active, 'history');
+  await runtime.press('\r');
+  const detail = runtime.model.history.detail;
+  assert.ok(detail);
+
+  await runtime.press('\t');
+  assert.equal(runtime.model.focus.active, 'main');
+  assert.match(rowText(runtime.frame, 1), /record-0/u);
+  await runtime.press('B');
+  assert.equal(runtime.model.text, 'AB');
+  assert.equal(runtime.model.history.detail, detail);
+  await runtime.press('\t');
+  assert.equal(runtime.model.focus.active, 'history');
+
+  await runtime.press('\x1b[15~');
+  assert.equal(runtime.model.focus.active, 'palette');
+  await runtime.press('\x1b[Z');
+  assert.equal(runtime.model.focus.active, 'main');
+  assert.ok(runtime.model.palette);
+  await runtime.press('\t');
+  assert.equal(runtime.model.focus.active, 'palette');
+  await runtime.press('\x1b');
+  assert.equal(runtime.model.focus.active, 'history');
+
+  await runtime.press('\x1bOQ');
+  assert.equal(runtime.model.focus.active, 'settings');
+  await runtime.press('\t');
+  assert.equal(runtime.model.focus.active, 'history');
+  assert.equal(runtime.model.settings.settingsOpen, true);
+  await runtime.press('\x1b[Z');
+  assert.equal(runtime.model.focus.active, 'settings');
+  await runtime.press('\x1b');
+  assert.equal(runtime.model.focus.active, 'history');
+  await runtime.press('\x10');
+  assert.equal(runtime.model.focus.active, 'main');
+  assert.equal(runtime.model.history.open, false);
+  assert.equal(runtime.model.text, 'AB');
 });

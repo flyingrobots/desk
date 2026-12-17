@@ -10,6 +10,7 @@ export function normalizeDeskKeys(raw: string): string {
       if (code === 27 && modifiers === 1) return '\x1b';
       if (code === 127 && modifiers === 1) return '\x7f';
       if (code === 9 && modifiers === 1) return '\t';
+      if (code === 9 && modifiers === 2) return '\x1b[Z';
       if (modifiers === 5 && code >= 97 && code <= 122) return String.fromCharCode(code - 96);
       if (code >= 32 && code <= 126 && (modifiers === 1 || modifiers === 2)) {
         const character = String.fromCharCode(code);

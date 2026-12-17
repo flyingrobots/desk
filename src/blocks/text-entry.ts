@@ -100,6 +100,7 @@ interface TextEntryConfig {
   readonly rows: number;
   readonly cursor: CursorAppearance;
   readonly cursorTime: number;
+  readonly focused?: boolean;
 }
 
 export const textEntryBlock = defineBlock<TextEntryConfig, Surface>({
@@ -120,7 +121,7 @@ export const textEntryBlock = defineBlock<TextEntryConfig, Surface>({
     const prefix = columns >= 3 ? '> ' : columns === 2 ? '>' : '';
     const width = Math.max(1, columns - prefix.length);
     const { lines, cursor } = layoutDraft(
-      draft, width, Math.max(1, Math.min(MAX_COMPOSER_ROWS, rows)), config.cursor.shape === 'bar',
+      draft, width, Math.max(1, Math.min(MAX_COMPOSER_ROWS, rows)), config.focused !== false && config.cursor.shape === 'bar',
     );
     const field = ctx.surface('secondary');
     const accent = ctx.semantic('accent');
@@ -133,7 +134,7 @@ export const textEntryBlock = defineBlock<TextEntryConfig, Surface>({
 
     const x = cursor.column + prefix.length;
     const cell = { ...output.get(x, cursor.row), fgRGB: undefined, bgRGB: undefined };
-    const opacity = cursorAlpha(config.cursor, config.cursorTime);
+    const opacity = config.focused === false ? 0 : cursorAlpha(config.cursor, config.cursorTime);
     if (opacity > 0) {
       const ink = mix({ hex: field.bg ?? field.hex }, accent, opacity).hex;
       if (config.cursor.shape === 'box') {

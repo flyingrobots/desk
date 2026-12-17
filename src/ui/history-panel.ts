@@ -209,9 +209,9 @@ function paintLine(
   surface.blit(line, x, y);
 }
 
-function drawSelection(ctx: BijouContext, screen: Surface, top: number, width: number, height = CARD_ROWS): void {
+function drawSelection(ctx: BijouContext, screen: Surface, top: number, width: number, focused: boolean, height = CARD_ROWS): void {
   if (top >= screen.height) return;
-  const ink = { fg: ctx.semantic('accent').hex, bg: ctx.surface('secondary').bg };
+  const ink = { fg: ctx.semantic(focused ? 'accent' : 'muted').hex, bg: ctx.surface('secondary').bg };
   const left = 2;
   const right = left + width - 1;
   const bottom = top + height - 1;
@@ -236,7 +236,7 @@ export function createHistoryRenderer() {
   const cards = new Map<string, { record: HistoryRecord; surface: Surface; pan: number }>();
   const pool: Surface[] = [];
 
-  return (ctx: BijouContext, panel: HistoryPanel, width: number, rows: number): Surface => {
+  return (ctx: BijouContext, panel: HistoryPanel, width: number, rows: number, focused = true): Surface => {
     const screen = createWorkspaceSurface(ctx, width, rows);
     const primary = ctx.surface('primary');
     const secondary = ctx.surface('secondary');
@@ -260,8 +260,9 @@ export function createHistoryRenderer() {
     pool.length = Math.min(pool.length, Math.max(0, visibleCards(rows) - cards.size));
 
     if (width === 0 || rows === 0) return screen;
-    screen.fill({ char: '│', fg: ctx.border('primary').hex, bg: primary.bg }, 0, 0, 1, rows);
-    paintLine(screen, 'Parley-vous History Stream', 2, 0, { ...primary, hex: ctx.semantic('accent').hex });
+    screen.fill({ char: '│', fg: ctx.semantic(focused ? 'accent' : 'muted').hex, bg: primary.bg }, 0, 0, 1, rows);
+    paintLine(screen, 'Parley-vous History Stream', 2, 0, focused
+      ? { ...primary, hex: ctx.semantic('accent').hex } : primary);
     if (panel.detail !== undefined) {
       const detail = panel.detail;
       paintLine(screen, safeText(detail.title), 2, 1, primary);
@@ -274,7 +275,7 @@ export function createHistoryRenderer() {
           const text = historyJsonLine(line, detail.left, contentWidth);
           paintLine(screen, clipToWidth(safeText(text), contentWidth), 3, HEADER_ROWS + 1 + index, secondary);
         }
-        drawSelection(ctx, screen, HEADER_ROWS, width - 3, boxHeight);
+        drawSelection(ctx, screen, HEADER_ROWS, width - 3, focused, boxHeight);
       }
       return screen;
     }
@@ -310,7 +311,7 @@ export function createHistoryRenderer() {
       }
       const top = HEADER_ROWS + index * CARD_STRIDE;
       screen.blit(card, 2, top);
-      if (selected && cardWidth >= 2) drawSelection(ctx, screen, top, cardWidth);
+      if (selected && cardWidth >= 2) drawSelection(ctx, screen, top, cardWidth, focused);
     }
     return screen;
   };
