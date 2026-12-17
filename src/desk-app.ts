@@ -1,4 +1,4 @@
-import { stringToSurface, type BijouContext } from '@flyingrobots/bijou';
+import { sanitizePlainTerminalText, stringToSurface, type BijouContext } from '@flyingrobots/bijou';
 import {
   createInputStack, isKeyMsg, isMouseMsg, isPulseMsg, isResizeMsg, quit,
   type App, type Cmd, type CommandPaletteState, type KeyMsg,
@@ -15,13 +15,14 @@ import {
   createHistoryRenderer, historyKey, historyMouse, historyWidths, initialHistoryPanel, resizeHistory,
   slideHistory, updateHistory, type HistoryPanel,
 } from './ui/history-panel.js';
+import { drawBunnyFlyby } from './ui/bunny-flyby.js';
 import { drawPromptFlash, PROMPT_FLASH_SECONDS } from './ui/prompt-flash.js';
 import {
   drawSettings, initialSettings, moveSettings, selectSettingsRow, settingsContext,
   settingsKey, settingsWidths, slideSettings, type SettingsPanel,
 } from './ui/settings.js';
 import { drawerProgress } from './ui/drawer-motion.js';
-import { arrivingKnotDistance, drawTorusKnot, KNOT_ARRIVAL_SECONDS } from './ui/torus-knot.js';
+import { arrivingKnotDistance, drawTorusKnot, KNOT_ARRIVAL_SECONDS, type BrailleMesh } from './ui/torus-knot.js';
 import { paintStarfield, STARFIELD_FRAME_SECONDS } from './ui/starfield.js';
 import { cycleView, dismissView, focusView, initialViewFocus, type ViewFocus } from './ui/view-focus.js';
 
@@ -66,7 +67,7 @@ function drawerLayout(columns: number, settings: SettingsPanel, history: History
 
 export function createDeskApp(
   ctx: BijouContext, engine: DeskEngine, readHistory: ReadHistory = async () => ({ status: 'missing' }),
-  agents?: Agents,
+  agents?: Agents, bunny?: BrailleMesh,
 ): App<Model, Message> {
   const renderWorkspace = lowerWorkspace();
   let activeContext = settingsContext(ctx, initialSettings.light);
@@ -172,7 +173,14 @@ export function createDeskApp(
           return [{ ...model, agentRun: { ...run, output: (run.output + msg.text).slice(-AGENT_OUTPUT_LIMIT) } }, []];
         }
         activeAgent = undefined;
-        return [{ ...model, agentRun: { ...run, running: false, error: msg.error } }, []];
+        const response = msg.error === undefined
+          ? sanitizePlainTerminalText(msg.response ?? '', { preserveNewlines: true }).trim()
+          : '';
+        const flash = model.view === 'workspace' && response !== ''
+          ? { text: `[AI] ${run.id}\n${response}`, age: 0 }
+          : model.flash;
+        const view = msg.error !== undefined && model.view === 'workspace' ? 'agent-output' : model.view;
+        return [{ ...model, view, flash, agentRun: { ...run, running: false, error: msg.error } }, []];
       }
       if (msg.type === 'draft.changed') {
         return [{ ...model, text: msg.text, basis: msg.basis, cursor: Math.min(model.cursor, msg.text.length) }, []];
@@ -348,7 +356,7 @@ export function createDeskApp(
           }
         };
         return [{
-          ...model, view: 'agent-output', editorLayer: undefined, agentOffset: 0, agentNotice: undefined,
+          ...model, view: 'workspace', flash: undefined, editorLayer: undefined, agentOffset: 0, agentNotice: undefined,
           agentRun: { id, output: '', running: true },
         }, [launch]];
       }
@@ -376,6 +384,7 @@ export function createDeskApp(
           : createWorkspaceSurface(activeContext, layout.workspace, rows);
       if (model.view === 'workspace') {
         paintStarfield(activeContext, workspace, model.starTime);
+        if (bunny !== undefined) drawBunnyFlyby(activeContext, workspace, model.starTime, bunny);
         const knot = model.settings.knot;
         drawTorusKnot(activeContext, workspace, model.starTime, {
           ...knot, distance: arrivingKnotDistance(knot.distance, model.knotArrivalTime),

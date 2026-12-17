@@ -41,7 +41,7 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   process.env.DESK_AGENTS_CONFIG = config;
   await writeFile(config, JSON.stringify({ agents: [
     { id: 'echo', command: process.execPath, args: ['-e', 'process.stdin.pipe(process.stdout)'] },
-    { id: 'arg', command: process.execPath, args: ['-e', 'process.stdout.write(process.argv[1])', '--'], input: 'argument' },
+    { id: 'arg', command: process.execPath, args: ['-e', 'process.stderr.write("diagnostic\\n"); process.stdout.write("Reply: " + process.argv[1])', '--'], input: 'argument' },
   ] }));
   const loaded = await openAgents();
   assert.equal(loaded.configError, undefined);
@@ -72,11 +72,14 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   assert.equal((await finished).error, undefined);
   await runtime.settle();
   assert.equal(runtime.model.agentRun.id, 'arg');
-  assert.equal(runtime.model.agentRun.output, 'hello $(date)');
+  assert.equal(runtime.model.agentRun.output.includes('diagnostic'), true);
   assert.equal(runtime.model.agentRun.running, false);
   assert.equal(runtime.model.settings.agent, 'echo');
   assert.equal(runtime.model.text, '');
-  assert.match(runtime.frame.getRow(0).map(({ char }) => char).join(''), /\[AI\] arg · Finished/u);
+  assert.equal(runtime.model.view, 'workspace');
+  assert.equal(runtime.model.flash.text, '[AI] arg\nReply: hello $(date)');
+  const frame = Array.from({ length: 24 }, (_, row) => runtime.frame.getRow(row).map(({ char }) => char).join(''));
+  assert.match(frame.join('\n'), /Reply: hello \$\(date\)/u);
 
   const echo = loaded.profiles.find(({ id }) => id === 'echo');
   let echoed = '';

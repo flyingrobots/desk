@@ -44,10 +44,10 @@ export function arrivingKnotDistance(target: number, elapsed: number): number {
   return target + (SPAWN_DISTANCE - target) * (1 + phase) * Math.exp(-phase);
 }
 
-type Vec3 = readonly [number, number, number];
-type Triangle = readonly [number, number, number];
+export type Vec3 = readonly [number, number, number];
+export type Triangle = readonly [number, number, number];
 
-function cross(a: Vec3, b: Vec3): Vec3 {
+export function cross(a: Vec3, b: Vec3): Vec3 {
   return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 }
 
@@ -87,7 +87,12 @@ export function createTorusKnot() {
   return { vertices, triangles };
 }
 
-const mesh = createTorusKnot();
+export interface BrailleMesh {
+  readonly vertices: readonly { position: Vec3; normal: Vec3 }[];
+  readonly triangles: readonly Triangle[];
+}
+
+const knotMesh = createTorusKnot();
 
 interface Projected {
   readonly x: number;
@@ -127,8 +132,15 @@ function rasterize(a: Projected, b: Projected, c: Projected, width: number, heig
 }
 
 export function drawTorusKnot(ctx: BijouContext, screen: Surface, seconds: number, appearance = defaultKnotAppearance): void {
-  const columns = Math.min(64, Math.floor(screen.width * 0.85));
-  const rows = Math.min(32, Math.floor(screen.height * 0.78));
+  drawBrailleMesh(ctx, screen, seconds, appearance, knotMesh);
+}
+
+export function drawBrailleMesh(
+  ctx: BijouContext, screen: Surface, seconds: number, appearance: KnotAppearance,
+  mesh: BrailleMesh, maxColumns = 64, maxRows = 32, horizontalOffset = 0, verticalOffset = 0,
+): void {
+  const columns = Math.min(maxColumns, Math.floor(screen.width * 0.85));
+  const rows = Math.min(maxRows, Math.floor(screen.height * 0.78));
   if (columns < 12 || rows < 7) return;
   const width = columns * 2;
   const height = rows * 4;
@@ -175,8 +187,8 @@ export function drawTorusKnot(ctx: BijouContext, screen: Surface, seconds: numbe
   const haloShades = Array.from({ length: 8 }, (_, level) => mix(background, glowColor, level / 7 * 0.53).hex);
   const occupied = new Uint8Array(columns * rows);
   const halo = new Float32Array(columns * rows);
-  const left = Math.floor((screen.width - columns) / 2);
-  const top = Math.floor((screen.height - rows) / 2);
+  const left = Math.floor((screen.width - columns) / 2 + horizontalOffset);
+  const top = Math.floor((screen.height - rows) / 2 + verticalOffset);
   for (let row = 0; row < rows; row += 1) {
     for (let col = 0; col < columns; col += 1) {
       let mask = 0;
@@ -211,6 +223,7 @@ export function drawTorusKnot(ctx: BijouContext, screen: Surface, seconds: numbe
         }
       }
       const fg = shades[Math.min(7, Math.round((sum / hits) * 7))]?.[Math.round(rimPeak * 7)];
+      if (left + col < 0 || left + col >= screen.width) continue;
       screen.set(left + col, top + row, {
         char: String.fromCharCode(0x2800 + (mask || brightestDot)),
         fg,
@@ -221,6 +234,7 @@ export function drawTorusKnot(ctx: BijouContext, screen: Surface, seconds: numbe
   for (const [index, strength] of halo.entries()) {
     if (strength < 0.075 || occupied[index] !== 0) continue;
     const x = left + index % columns;
+    if (x < 0 || x >= screen.width) continue;
     const y = top + Math.floor(index / columns);
     let mask = 0;
     const dotCount = Math.min(5, Math.ceil(strength * 6));

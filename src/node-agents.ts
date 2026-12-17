@@ -40,6 +40,7 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
   const args = profile.input === 'argument' ? [...profile.args, prompt] : profile.args;
   const child = spawn(profile.command, args, { shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
   let output = '';
+  let response = '';
   let failure: string | undefined;
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
@@ -59,7 +60,10 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
     flushTimer ??= setTimeout(flush, 40);
   }
 
-  child.stdout.setEncoding('utf8').on('data', append);
+  child.stdout.setEncoding('utf8').on('data', (text: string) => {
+    response = (response + text).slice(0, AGENT_OUTPUT_LIMIT);
+    append(text);
+  });
   child.stderr.setEncoding('utf8').on('data', append);
   child.on('error', (error) => { failure = error.message; });
   child.stdin.on('error', (error) => {
@@ -70,7 +74,7 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
     if (flushTimer !== undefined) clearTimeout(flushTimer);
     flush();
     emit({
-      type: 'agent.ended',
+      type: 'agent.ended', response,
       error: cancelled ? 'Stopped' : failure ?? (code === 0 ? undefined : `Agent exited with ${signal ?? code}.`),
     });
   });

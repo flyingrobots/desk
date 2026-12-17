@@ -8,7 +8,7 @@ export interface AgentProfile {
 
 export type AgentEvent =
   | { readonly type: 'agent.output'; readonly text: string }
-  | { readonly type: 'agent.ended'; readonly error?: string | undefined };
+  | { readonly type: 'agent.ended'; readonly response?: string; readonly error?: string | undefined };
 
 export interface Agents {
   readonly profiles: readonly AgentProfile[];
