@@ -54,6 +54,12 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   const root = await mkdtemp(join(tmpdir(), 'desk-agent-test-'));
   const config = join(root, 'agents.json');
   const log = join(root, 'chat.jsonl');
+  const previousState = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = root;
+  t.after(() => {
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previousState;
+  });
   const previousLog = process.env.DESK_CHAT_LOG;
   const previous = process.env.DESK_AGENTS_CONFIG;
   t.after(async () => {
