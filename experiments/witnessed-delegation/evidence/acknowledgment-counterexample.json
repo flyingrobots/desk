@@ -1,0 +1,176 @@
+{
+  "review": 2,
+  "supersedes": 1,
+  "reviewer": "synthetic:independent-review",
+  "policy": "fixture-1",
+  "criteria": "matching lifecycle and independently read effect",
+  "basis": [
+    {
+      "id": "complete:retain",
+      "attempt": "complete",
+      "handoff": "f21a45f414409c54289381b0ad4131477f2a25a35168bb3a98903a570aef45e7",
+      "cause": 1,
+      "kind": "retain",
+      "actor": "custodian",
+      "detail": {
+        "length": 58,
+        "sha256": "f21a45f414409c54289381b0ad4131477f2a25a35168bb3a98903a570aef45e7"
+      },
+      "synthetic": true
+    },
+    {
+      "id": "complete:intent",
+      "attempt": "complete",
+      "handoff": "f21a45f414409c54289381b0ad4131477f2a25a35168bb3a98903a570aef45e7",
+      "cause": 2,
+      "kind": "intent",
+      "actor": "dispatcher",
+      "detail": {
+        "delegate": "delegation:complete",
+        "delegator": "synthetic:coordinator",
+        "origin": "synthetic:owner",
+        "parent_delegation": "synthetic:base",
+        "parent_invocation": "synthetic:root-1",
+        "participant": "synthetic:agent-3"
+      },
+      "synthetic": true
+    },
+    {
+      "id": "complete:launch",
+      "attempt": "complete",
+      "handoff": "f21a45f414409c54289381b0ad4131477f2a25a35168bb3a98903a570aef45e7",
+      "cause": 3,
+      "kind": "launch",
+      "actor": "launch-host",
+      "detail": null,
+      "synthetic": true
+    },
+    {
+      "id": "complete:ack",
+      "attempt": "complete",
+      "handoff": "f21a45f414409c54289381b0ad4131477f2a25a35168bb3a98903a570aef45e7",
+      "cause": 4,
+      "kind": "ack",
+      "actor": "read-verifier",
+      "synthetic": true
+    },
+    {
+      "id": "complete:accept",
+      "attempt": "complete",
+      "handoff": "f21a45f414409c54289381b0ad4131477f2a25a35168bb3a98903a570aef45e7",
+      "cause": 5,
+      "kind": "accept",
+      "actor": "participant",
+      "detail": null,
+      "synthetic": true
+    },
+    {
+      "id": "complete:judgment",
+      "attempt": "complete",
+      "handoff": "f21a45f414409c54289381b0ad4131477f2a25a35168bb3a98903a570aef45e7",
+      "cause": 6,
+      "kind": "judgment",
+      "actor": "remit-fixture",
+      "detail": {
+        "case": "base",
+        "receipt": "2439e3eddc01298324f4deb67fa8ab27bb0e6462f3aae454fac707c961a21919",
+        "verdict": "Authorized"
+      },
+      "synthetic": true
+    },
+    {
+      "id": "complete:grant",
+      "attempt": "complete",
+      "handoff": "f21a45f414409c54289381b0ad4131477f2a25a35168bb3a98903a570aef45e7",
+      "cause": 7,
+      "kind": "grant",
+      "actor": "issuer",
+      "detail": {
+        "basis": "synthetic:base-cut-1",
+        "holder": "synthetic:agent-3",
+        "issuer": "synthetic:issuer",
+        "scope": [
+          "fixture-repo",
+          "record",
+          1
+        ],
+        "subdelegable": false
+      },
+      "synthetic": true
+    },
+    {
+      "id": "complete:admit",
+      "attempt": "complete",
+      "handoff": "f21a45f414409c54289381b0ad4131477f2a25a35168bb3a98903a570aef45e7",
+      "cause": 8,
+      "kind": "admit",
+      "actor": "receiving-host",
+      "detail": {
+        "reserved": 1,
+        "scope": [
+          "fixture-repo",
+          "record",
+          1
+        ]
+      },
+      "synthetic": true
+    },
+    {
+      "id": "complete:start",
+      "attempt": "complete",
+      "handoff": "f21a45f414409c54289381b0ad4131477f2a25a35168bb3a98903a570aef45e7",
+      "cause": 9,
+      "kind": "start",
+      "actor": "receiving-host",
+      "detail": null,
+      "synthetic": true
+    },
+    {
+      "id": "complete:effect",
+      "attempt": "complete",
+      "handoff": "f21a45f414409c54289381b0ad4131477f2a25a35168bb3a98903a570aef45e7",
+      "cause": 10,
+      "kind": "effect",
+      "actor": "effect-host",
+      "detail": {
+        "operation_id": "effect:complete"
+      },
+      "synthetic": true
+    },
+    {
+      "id": "complete:outcome",
+      "attempt": "complete",
+      "handoff": "f21a45f414409c54289381b0ad4131477f2a25a35168bb3a98903a570aef45e7",
+      "cause": 11,
+      "kind": "outcome",
+      "actor": "receiving-host",
+      "detail": {
+        "claim": "success",
+        "classification": "reported"
+      },
+      "synthetic": true
+    }
+  ],
+  "effect_read": "expected fixture value",
+  "finding": {
+    "seen": [
+      "accept",
+      "ack",
+      "admit",
+      "effect",
+      "grant",
+      "intent",
+      "judgment",
+      "launch",
+      "outcome",
+      "retain",
+      "start"
+    ],
+    "unresolved": [],
+    "violations": [],
+    "conflicts": [],
+    "start": "observed",
+    "ack": "independently-checked-fixture"
+  },
+  "verdict": "supported"
+}
