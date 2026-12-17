@@ -18,6 +18,7 @@ import {
   drawSettings, initialSettings, moveSettings, selectSettingsRow, settingsContext,
   settingsKey, settingsWidths, slideSettings, type SettingsPanel,
 } from './ui/settings.js';
+import { drawTorusKnot } from './ui/torus-knot.js';
 import { paintStarfield, STARFIELD_FRAME_SECONDS } from './ui/starfield.js';
 import { cycleView, dismissView, focusView, initialViewFocus, type ViewFocus } from './ui/view-focus.js';
 
@@ -299,6 +300,7 @@ export function createDeskApp(
         : createWorkspaceSurface(activeContext, layout.workspace, rows);
       if (model.view === 'workspace') {
         paintStarfield(activeContext, workspace, model.starTime);
+        drawTorusKnot(activeContext, workspace, model.starTime);
         if (model.flash !== undefined) drawPromptFlash(activeContext, workspace, model.flash.text, model.flash.age);
         if (editorLayer !== undefined) {
           renderWorkspace(activeContext, layout.workspace, rows, { draft: text }, cursor, workspace,
