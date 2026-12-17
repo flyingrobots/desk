@@ -37,8 +37,18 @@ test('reads newest complete records across history segments and sees subsequent 
   assert.equal(next.records[2].key, first.records[0].key);
   assert.match(next.records[0].details, /9007199254740993/u);
 
+  const state = process.env.XDG_STATE_HOME;
+  t.after(() => {
+    if (state === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = state;
+  });
+  process.env.XDG_STATE_HOME = root;
   process.env.PARLEY_VOUS_HISTORY = 'off';
-  assert.deepEqual(await readParleyHistory(), { status: 'missing' });
+  const { mkdir } = await import('node:fs/promises');
+  const fallback = join(root, 'parley-vous', 'history');
+  await mkdir(fallback, { recursive: true });
+  await writeFile(join(fallback, '2026-12-16.jsonl'), entry('enabled') + '\n');
+  assert.equal((await readParleyHistory()).records[0].title, 'enabled');
 });
 
 test('animates the history panel beside the editor and keeps older records anchored during live updates', async (t) => {

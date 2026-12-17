@@ -34,3 +34,17 @@ test('project revisions require Ambyte and replayable Echo ticks, with authorshi
   await writeFile(file, 'changed');
   await assert.rejects(new Project(root, kit).read(), /mismatch/u);
 });
+
+test('project history publishes only newly committed ticks and excludes private content', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-project-stream-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const published = [];
+  const open = () => new Project(root, undefined, 'desk', tick => published.push(tick));
+  const change = { action: 'activity', name: 'test', detail: 'private text' };
+  const first = await open().change('codex', change);
+  await open().read();
+  assert.deepEqual(published, first.ticks);
+  const next = await open().change('agy', change);
+  assert.deepEqual(published, next.ticks);
+  assert.doesNotMatch(JSON.stringify(published), /private text/u);
+});
