@@ -20,7 +20,7 @@ npm start
 For TypeScript development, run `npm run dev` after the initial build. Run
 `npm run build:wasm` again when the Rust source changes.
 
-Press `i` to open the prompt. Press `Enter` to submit it through Rust and briefly display it in the starfield. Use `Shift+Enter` for a new line, or `Ctrl+O` in terminals that send the same key for both Enter combinations. The composer shows up to six rows around the cursor. Press `Esc` to close it and retain the draft.
+Press `i` to open the prompt. Press `Enter` to submit it through Rust and briefly display it in the starfield. Use `Shift+Enter` for a new line, or `Ctrl+O` in terminals that send the same key for both Enter combinations. The composer opens three rows tall, with a blank row above and below the text. It grows to show up to six editable rows, plus the padding. Press `Esc` to close it and retain the draft.
 
 Press `F2` to slide open Settings from the left. Cycle **Cursor Appearance** options. Set the blink rate from 0 (solid) to 1 (fastest), choose bar, box or underscore, and pick alpha ease-in or ease-out. Press `F2` or `Esc` to close settings. Press `~` to toggle the workspace FPS meter. Use `Ctrl+C` to quit.
 

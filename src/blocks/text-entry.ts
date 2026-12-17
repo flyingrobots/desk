@@ -153,35 +153,39 @@ export const textEntryBlock = defineBlock<TextEntryConfig, Surface>({
     const draft = slots?.['draft'];
     if (!isDraft(draft)) throw new Error('TextEntry requires a valid draft slot.');
     const { ctx, columns, rows } = config;
+    if (columns === 0 || rows === 0) return { output: createSurface(0, 0) };
+    const padding = rows >= 3 ? 1 : 0;
     const prefix = columns >= 3 ? '> ' : columns === 2 ? '>' : '';
     const width = Math.max(1, columns - prefix.length);
     const { lines, cursor } = layoutDraft(
-      draft, width, Math.max(1, Math.min(MAX_COMPOSER_ROWS, rows)), config.focused !== false && config.cursor.shape === 'bar',
+      draft, width, Math.max(1, Math.min(MAX_COMPOSER_ROWS, rows - 2 * padding)), config.focused !== false && config.cursor.shape === 'bar',
     );
     const field = ctx.surface('secondary');
     const accent = ctx.semantic('accent');
-    const output = stringToSurface(lines.map((line, index) =>
-      (index === 0 ? prefix : ' '.repeat(prefix.length)) + line.join('')).join('\n'), columns, lines.length);
+    const text = lines.map((line, index) =>
+      (index === 0 ? prefix : ' '.repeat(prefix.length)) + line.join('')).join('\n');
+    const blank = '\n'.repeat(padding);
+    const output = stringToSurface(blank + text + blank, columns, lines.length + 2 * padding);
     output.fill({ char: ' ', fg: field.hex, bg: field.bg, empty: false, opacity: 1 },
       0, 0, output.width, output.height, { fg: true, bg: true, alpha: true });
-    if (columns === 0) return { output: createSurface(0, 0) };
-    if (prefix !== '') output.set(0, 0, { char: '>', fg: accent.hex, bg: field.bg });
+    if (prefix !== '') output.set(0, padding, { char: '>', fg: accent.hex, bg: field.bg });
 
     const x = cursor.column + prefix.length;
-    const cell = { ...output.get(x, cursor.row), fgRGB: undefined, bgRGB: undefined };
+    const y = cursor.row + padding;
+    const cell = { ...output.get(x, y), fgRGB: undefined, bgRGB: undefined };
     const opacity = config.focused === false ? 0 : cursorAlpha(config.cursor, config.cursorTime);
     if (opacity > 0) {
       const ink = mix({ hex: field.bg ?? field.hex }, accent, opacity).hex;
       if (config.cursor.shape === 'box') {
         const textInk = mix(field, { hex: field.bg ?? field.hex }, opacity).hex;
-        output.set(x, cursor.row, { ...cell, bg: ink, fg: textInk });
+        output.set(x, y, { ...cell, bg: ink, fg: textInk });
       } else if (config.cursor.shape === 'underscore') {
         const underlineInk = cell.char === ' ' ? ink : mix(field, accent, opacity).hex;
-        output.set(x, cursor.row, {
+        output.set(x, y, {
           ...cell, char: cell.char === ' ' ? '▁' : cell.char, fg: underlineInk, modifiers: ['underline'],
         });
       } else {
-        output.set(x, cursor.row, { ...cell, char: cell.char === ' ' ? '▏' : cell.char, fg: ink });
+        output.set(x, y, { ...cell, char: cell.char === ' ' ? '▏' : cell.char, fg: ink });
       }
     }
     return { output };
