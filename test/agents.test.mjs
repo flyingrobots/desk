@@ -155,10 +155,12 @@ test('Desk queues messages during speech and gives both room agents a turn', asy
   const calls = [];
   const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
   let finishSpeech;
+  let nextCaption;
   const speech = {
     engines: ['test'],
     canInstallKokoro: false,
     speak(_source, text, _engine, _signal, level, caption) {
+      nextCaption = caption;
       caption(text);
       level(0.5);
       return new Promise((resolve) => { finishSpeech = resolve; });
@@ -190,14 +192,21 @@ test('Desk queues messages during speech and gives both room agents a turn', asy
 
   calls[0].emit({ type: 'agent.ended', response: 'The stars are out. @agy, your turn.' });
   await runtime.settle();
-  const impulse = Math.abs(runtime.model.spinImpulse[0]);
+  const impulse = runtime.model.spinImpulse[0];
   assert.ok(impulse > 0);
   await submit('Codex, direct');
   await submit('second');
   await runtime.pulse(0.1);
   assert.match(rowText(23), /2 messages queued/u);
   assert.equal(calls.length, 1);
-  assert.ok(Math.abs(runtime.model.spinImpulse[0]) < impulse);
+  // The first 100 ms should add at least one second of idle rotation to the speaker alone.
+  assert.ok(runtime.model.speechRotation[0] >= 1);
+  assert.equal(runtime.model.speechRotation[1], 0);
+  const remaining = runtime.model.spinImpulse[0];
+  assert.ok(remaining > 0 && remaining < impulse);
+  nextCaption('Your turn.');
+  await runtime.settle();
+  assert.equal(runtime.model.spinImpulse[0], remaining);
   finishSpeech();
   await runtime.settle();
   await runtime.pulse(3);
