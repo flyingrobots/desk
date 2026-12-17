@@ -17,6 +17,10 @@ test('only a partner reply in this exchange invites banter, in either speaking o
     const assemble = turn => promptWithContext('Review', history, agent, turn, false, 'Authoring unavailable');
     assert.ok(assemble('first').includes(title));
     assert.ok(assemble(undefined).includes(title));
+    for (const turn of [undefined, 'first']) {
+      const payload = JSON.parse(assemble(turn).split('\n\n').at(-1));
+      assert.equal(payload.replyAs, agent);
+    }
     assert.equal(assemble('first').includes('The Stoke'), agent === 'agy');
     assert.match(assemble('first'), /banter/u);
     assert.doesNotMatch(assemble('later'), /banter/u);
