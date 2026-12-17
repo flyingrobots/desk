@@ -67,10 +67,11 @@ export function drawThemePlayground(ctx: BijouContext, columns: number, rows: nu
     row += itemHeight;
   }
   const header = ctx.style.styled(ctx.semantic('accent'), `Theme Playground  ·  ${ctx.theme.theme.name}`);
+  const background = ctx.surface('primary').bg;
   screen.blit(viewportSurface({
     content, width: columns, height: Math.max(1, rows - 3), scrollY: offset,
-    scrollbarTrackCell: { char: '│', fg: ctx.ui('scrollTrack').hex },
-    scrollbarThumbCell: { char: '┃', fg: ctx.ui('scrollThumb').hex },
+    scrollbarTrackCell: { char: '│', fg: ctx.ui('scrollTrack').hex, bg: background },
+    scrollbarThumbCell: { char: '┃', fg: ctx.ui('scrollThumb').hex, bg: background },
   }), 0, 2);
   const footer = '↑/↓ Scroll  PgUp/PgDn Page  Ctrl+P Commands  Esc Workspace';
   screen.blit(parseAnsiToSurface(ctx.style.styled(ctx.surface('primary'), footer), columns, 1), 0, rows - 1);

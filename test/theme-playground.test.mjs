@@ -3,7 +3,7 @@ import test from 'node:test';
 import { cloneContextWithResolvedTheme, createResolved } from '@flyingrobots/bijou';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { parseKey } from '@flyingrobots/bijou-tui';
-import { DESK_CHARCOAL } from '../dist/ui/desk-theme.js';
+import { DESK_CHARCOAL, DESK_PORCELAIN } from '../dist/ui/desk-theme.js';
 import { openDebugPalette, updateDebugPalette } from '../dist/ui/debug-palette.js';
 import { drawThemePlayground, scrollThemePlayground, themeSwatches } from '../dist/ui/theme-playground.js';
 
@@ -35,4 +35,16 @@ test('renders swatches and scrolls through the token inventory', () => {
   assert.ok(endOffset > 0);
   const last = drawThemePlayground(ctx, 80, 24, endOffset);
   assert.notDeepEqual(first.getRow(2), last.getRow(2));
+});
+
+test('the Porcelain scrollbar track, thumb, and gutter use the workspace background', () => {
+  const ctx = cloneContextWithResolvedTheme(initDefaultContext(), createResolved(DESK_PORCELAIN, false));
+  const screen = drawThemePlayground(ctx, 80, 24, 0);
+  const rail = Array.from({ length: 21 }, (_, index) => screen.get(79, index + 2));
+  assert.ok(rail.some(({ fg }) => fg === ctx.ui('scrollThumb').hex));
+  assert.ok(rail.some(({ fg }) => fg === ctx.ui('scrollTrack').hex));
+  for (let y = 2; y < 23; y++) {
+    assert.equal(screen.get(79, y).bg, ctx.surface('primary').bg);
+    assert.equal(screen.get(78, y).bg, ctx.surface('primary').bg);
+  }
 });
