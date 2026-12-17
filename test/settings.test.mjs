@@ -20,6 +20,7 @@ test('F2 slides in a left drawer while the starfield and FPS meter stay live', a
   await runtime.pulse(0.125);
   assert.equal(runtime.frame.get(35, 0).char, '│');
   assert.match(row(runtime.frame, 0), /^ Settings/u);
+  assert.ok(runtime.frame.getRow(0).every(({ bg }) => bg === '#242424'));
   const sky = runtime.model.starTime;
   const background = runtime.frame.getRow(15).slice(36);
 
@@ -29,6 +30,7 @@ test('F2 slides in a left drawer while the starfield and FPS meter stay live', a
   assert.notDeepEqual(runtime.frame.getRow(15).slice(36), background);
   assert.ok(runtime.model.fps > 0);
   assert.match(row(runtime.frame, 0), /FPS [1-9]/u);
+  assert.ok(runtime.frame.getRow(0).every(({ bg }) => bg === '#242424'));
 
   await runtime.press('\x10');
   await runtime.pulse(0.25);

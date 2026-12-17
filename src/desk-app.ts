@@ -309,7 +309,7 @@ export function createDeskApp(
         const label = `FPS ${model.fps}`;
         const width = Math.min(label.length, layout.workspace);
         const meter = stringToSurface(label, width, 1);
-        const token = activeContext.surface('overlay');
+        const token = activeContext.surface('primary');
         meter.fill({ char: ' ', fg: token.hex, bg: token.bg }, 0, 0, width, 1, { fg: true, bg: true });
         workspace.blit(meter, layout.workspace - width, 0);
       }
@@ -326,6 +326,10 @@ export function createDeskApp(
           const drawer = renderHistory(activeContext, model.history, layout.history.full, rows, model.focus.active === 'history');
           screen.blit(drawer, columns - layout.history.visible, 0, 0, 0, layout.history.visible, rows);
         }
+      }
+      if (rows > 0 && columns > 0) {
+        // Keep the top edge on the workspace background as drawers enter and leave.
+        screen.fill({ char: ' ', bg: activeContext.surface('primary').bg }, 0, 0, columns, 1, { bg: true });
       }
       if (layout.history.visible === 0) renderHistory(activeContext, initialHistoryPanel, 0, 0);
       return model.focus.active === 'palette' && model.palette !== undefined

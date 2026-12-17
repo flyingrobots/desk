@@ -53,37 +53,72 @@ export function editDraft(draft: TextEntryDraft, { key, ctrl, alt, shift }: KeyM
 
 const MAX_COMPOSER_ROWS = 6;
 
+function* draftUnits(draft: TextEntryDraft): Generator<string | null> {
+  yield* draft.before;
+  yield null;
+  yield* draft.after;
+}
+
 function layoutDraft(draft: TextEntryDraft, width: number, maxRows: number, reserveBar: boolean) {
   const lines: string[][] = [[]];
+  let cursor: { row: number; column: number } | undefined;
   let column = 0;
-  function nextLine(): void {
+  function nextLine(): boolean {
+    if (cursor !== undefined && lines.length === maxRows) return false;
     lines.push([]);
     if (lines.length > maxRows) lines.shift();
     column = 0;
-  }
-  function add(grapheme: string): void {
-    if (/^[\r\n]+$/u.test(grapheme)) {
-      nextLine();
-      return;
-    }
-    const size = graphemeWidth(grapheme);
-    if (column + size > width) nextLine();
-    lines.at(-1)?.push(size > width ? '�' : grapheme);
-    column += Math.min(size, width);
+    return true;
   }
 
-  for (const grapheme of draft.before) add(grapheme);
-  const next = draft.after[0];
-  if (column === width && (reserveBar || !next?.includes('\n'))) nextLine();
-  if (!reserveBar && next !== undefined && next !== '\n' && column + graphemeWidth(next) > width) nextLine();
-  const cursor = { row: lines.length - 1, column: Math.min(column, width - 1) };
-  if (reserveBar) add(' ');
-  // Preserve the cursor row while filling the remaining visible rows below it.
-  for (const grapheme of draft.after) {
-    if (lines.length === maxRows && (/^[\r\n]+$/u.test(grapheme) || column + graphemeWidth(grapheme) > width)) break;
-    add(grapheme);
+  function size(unit: string | null): number {
+    return unit === null ? 0 : Math.min(graphemeWidth(unit), width);
   }
-  return { lines, cursor };
+
+  function append(unit: string | null, insertBar = false): boolean {
+    const cells = unit === null ? Number(insertBar) : size(unit);
+    if ((column + cells > width || (unit === null && column === width)) && !nextLine()) return false;
+    if (unit === null) cursor = { row: lines.length - 1, column };
+    if (unit !== null || insertBar) {
+      lines.at(-1)?.push(unit === null ? ' ' : graphemeWidth(unit) > width ? '�' : unit);
+    }
+    column += cells;
+    return true;
+  }
+
+  const word: (string | null)[] = [];
+  let wordWidth = 0;
+  function appendWord(): boolean {
+    if (wordWidth > 0 && wordWidth <= width && column + wordWidth > width && !nextLine()) return false;
+    // Reserve space for the bar only when it won't split a word that fits.
+    const insertBar = reserveBar && (column + wordWidth < width || word.at(-1) === null || wordWidth > width);
+    for (const unit of word) {
+      if (!append(unit, insertBar)) return false;
+    }
+    word.length = 0;
+    wordWidth = 0;
+    return true;
+  }
+
+  function finish() {
+    return { lines, cursor: cursor ?? { row: lines.length - 1, column: 0 } };
+  }
+
+  for (const unit of draftUnits(draft)) {
+    if (unit === null || !/^\s+$/u.test(unit)) {
+      word.push(unit);
+      wordWidth += size(unit);
+      continue;
+    }
+    if (!appendWord()) return finish();
+    if (/^[\r\n]+$/u.test(unit)) {
+      if (!nextLine()) return finish();
+    } else if (column + size(unit) <= width && !append(unit)) {
+      return finish();
+    }
+  }
+  appendWord();
+  return finish();
 }
 
 function isDraft(value: unknown): value is TextEntryDraft {

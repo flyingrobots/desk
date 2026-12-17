@@ -29,6 +29,36 @@ test('the composer caps its visible rows while retaining a long draft and cursor
   assert.match(screen.getRow(17).map(({ char }) => char).join(''), /line 899▏/u);
 });
 
+test('the composer wraps whole words and splits only tokens wider than a row', () => {
+  const ctx = initDefaultContext();
+  const render = lowerWorkspace();
+  const line = (screen, y) => screen.getRow(y).map(({ char }) => char).join('').trimEnd();
+  const draft = 'hello galaxy';
+  const wrapped = render(ctx, 11, 6, { draft }, draft.length);
+  assert.equal(line(wrapped, 4), '> hello');
+  assert.equal(line(wrapped, 5), '  galaxy▏');
+
+  const fullWidth = 'hi abcdefghi';
+  const middle = render(ctx, 11, 6, { draft: fullWidth }, 6);
+  assert.equal(line(middle, 4), '> hi');
+  assert.equal(line(middle, 5), '  abcdefghi');
+
+  const long = 'abcdefghijklmnop';
+  const split = render(ctx, 11, 6, { draft: long }, long.length);
+  assert.equal(line(split, 4), '> abcdefghi');
+  assert.equal(line(split, 5), '  jklmnop▏');
+
+  const explicit = 'abcdefghi \nlast';
+  const withNewline = render(ctx, 11, 6, { draft: explicit }, explicit.length);
+  assert.equal(line(withNewline, 4), '> abcdefghi');
+  assert.equal(line(withNewline, 5), '  last▏');
+
+  const wide = 'four 世界';
+  const graphemes = render(ctx, 10, 6, { draft: wide }, wide.length);
+  assert.equal(line(graphemes, 4), '> four');
+  assert.match(line(graphemes, 5), /^  世 ?界 ?▏$/u);
+});
+
 test('submit clears the prompt and the centered confirmation fades', async (t) => {
   const ctx = initDefaultContext();
   let updateDraft;
