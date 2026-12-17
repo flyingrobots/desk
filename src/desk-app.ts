@@ -33,6 +33,8 @@ import { arrivingKnotDistance, drawKnotPair, KNOT_ARRIVAL_SECONDS, knotPairInset
 import { paintStarfield, STARFIELD_FRAME_SECONDS } from './ui/starfield.js';
 import { cycleView, dismissView, focusView, initialViewFocus, type ViewFocus } from './ui/view-focus.js';
 
+const SPEECH_START_IMPULSE = 12;
+
 type SpeechEvent = { type: 'speech.caption'; id: number; text: string }
   | { type: 'speech.level'; id: number; level: number | null; progress?: number | undefined } | { type: 'speech.done'; id: number; error?: string } | { type: 'speech.setup'; service?: Speech };
 type Message = { type: 'terminal.paste'; text: string } | { type: 'chat.snapshot'; snapshot: RecordSnapshot } | SpeechEvent | DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot };
@@ -94,7 +96,6 @@ export function createDeskApp(
   let activeGeneration = 0;
   let nextSpeechId = 0;
   let activeAgent: ReturnType<Agents['start']> | undefined;
-  let captionCount = 0;
   let nextSpeaker: string | undefined;
   let followUp: { profile: AgentProfile; prompt: string; priorTurn?: string; required?: boolean } | undefined;
   let exchange: { prompt: string; first: string; priorTurn?: string } | undefined;
@@ -367,8 +368,7 @@ export function createDeskApp(
         const flash = model.flash;
         if (flash === undefined || flash.speechId !== msg.id) return [model, []];
         if (msg.type === 'speech.caption') {
-          const sample = (Math.imul(bunnySeed ^ ++captionCount, 0x9e3779b1) >>> 0) / 0x100000000;
-          const impulse = (sample < 0.5 ? -1 : 1) * (2 + 5 * Math.abs(sample - 0.5));
+          const impulse = flash.caption === undefined ? SPEECH_START_IMPULSE : 0;
           const [left, right] = model.spinImpulse;
           return [{
             ...model, spinImpulse: model.agentRun?.id === 'agy' ? [left, right + impulse] : [left + impulse, right],
