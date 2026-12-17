@@ -215,7 +215,7 @@ test('Desk queues messages during speech and respects a deliberate handoff', asy
   assert.doesNotMatch(rowText(Math.floor(24 * 0.27) - 1), /💬/u);
   assert.match(rowText(24 - Math.floor(24 * 0.27)), /Working\./u);
 
-  calls[0].emit({ type: 'agent.ended', response: 'The stars are out. @agy, your turn.' });
+  calls[0].emit({ type: 'agent.ended', response: 'The stars are out.\n@agy' });
   await runtime.settle();
   const impulse = runtime.model.spinImpulse[0];
   assert.ok(impulse > 0);
@@ -309,8 +309,46 @@ test('ordinary turns stay solo and the avatar button opens a live project drawer
   const screen = () => Array.from({length:24}, (_,i) => runtime.frame.getRow(i).map(c => c.char).join('')).join('\n');
   assert.match(screen(), /Project/u);
   assert.match(screen(), /Compiling schedule/u);
-  calls[0]({ type: 'agent.ended', response: 'Done.' });
+  calls[0]({ type: 'agent.ended', response: 'Done. The file is by @agy.' });
   await runtime.settle();
   await runtime.pulse(30);
   assert.equal(calls.length, 1);
+});
+
+test('clicking source anchors a human comment and a failed save keeps the draft out of chat', async t => {
+  const ctx = initDefaultContext();
+  const file = { name: 'focus', source: 'one\ntwo', author: 'codex', tick: 1, revision: 1, comments: [] };
+  const state = { name: 'planning', files: [file], history: [file], ticks: [], activity: [] };
+  const attempts = [];
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles: [],
+    project: {
+      async read() { return state; },
+      async contribute(change) {
+        attempts.push(change);
+        if (attempts.length === 1) throw new Error('Busy');
+        return state;
+      },
+    },
+    start() { assert.fail('A local comment must not start an agent'); },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  async function click(x, y) {
+    await runtime.step(mousePress('left', x, y));
+    await runtime.settle();
+  }
+  await click(24, 4);
+  await runtime.pulse(0.3);
+  await click(10, 2);
+  await click(5, 4);
+  await click(5, 6);
+  for (const key of 'why?\r') await runtime.press(key);
+  await runtime.settle();
+  assert.deepEqual(attempts[0], { name: 'focus', revision: 1, action: 'comment', line: 2, text: 'why?' });
+  assert.equal(runtime.model.text, 'why?');
+  await runtime.press('\r');
+  await runtime.settle();
+  assert.equal(runtime.model.text, '');
+  assert.deepEqual(attempts[0], attempts[1]);
 });
