@@ -134,7 +134,9 @@ Existing `rust/src/wasm.rs` moves commands and events across the Wasm boundary. 
 
 ## Follow a setting at runtime
 
-A launch flag and a drawer choice both request a settings change. Rust validates the request and publishes an event when the effective value changes. TypeScript uses the latest event to answer lookups such as `settings.get('appearance', 'theme')`. New subscribers immediately receive the latest value.
+A launch flag and a drawer choice both request a settings change. A command handler in Rust updates the settings **model**. For a model connected to the event stream, a successful change emits one event per changed field after Rust commits the update. The event identifies the model, its instance, the field, the new value, and the revision. TypeScript applies the event to its read-only projection, which answers lookups such as `settings.get('appearance', 'theme')`.
+
+The bus matches subscriptions by path segment. An event at `/settings/desk/appearance/theme` reaches a subscriber to that field, a subscriber to the instance at `/settings/desk`, and a subscriber to all settings instances at `/settings`. Here `desk` is the ID of the settings instance. A new subscriber gets the current projected value for its scope, then receives changes as they occur.
 
 ```mermaid
 sequenceDiagram
@@ -151,9 +153,9 @@ sequenceDiagram
     Bridge->>Rust: Dispatch settings command
     Rust->>Rust: Validate field and value
     opt Effective settings changed
-        Rust-->>Bridge: Publish settings event with revision
-        Bridge->>Bus: Update settings projection
-        Bus-->>UI: Apply effective theme
+        Rust-->>Bridge: Emit model field change with revision
+        Bridge->>Bus: Publish /settings/desk/appearance/theme
+        Bus-->>UI: Update projection and apply theme
     end
     Note over Bus,UI: New subscribers receive the latest settings
 ```
@@ -186,17 +188,20 @@ classDiagram
         settingPath
         requestedValue
     }
-    class SettingsChanged {
+    class ModelFieldChanged {
+        model
+        instanceId
+        fieldPath
+        value
         revision
-        effectiveSettings
     }
     class SettingsProjection {
         get(group, key)
         subscribe(handler)
     }
     SettingsCommand --> DeskSettings : updates through Rust
-    SettingsChanged --> DeskSettings : carries
-    SettingsProjection --> SettingsChanged : reads latest
+    ModelFieldChanged --> DeskSettings : reports change to
+    SettingsProjection --> ModelFieldChanged : applies
 ```
 
 _Figure 6. The generated settings model is the value contract shared by the command handler and the TypeScript projection._
@@ -270,6 +275,7 @@ Use these terms to distinguish what we author from what happens when Desk runs.
 
 | Term | Meaning in Desk |
 | --- | --- |
+| Model | The domain representation of an object. Rust owns its state and publishes field changes for models connected to the event stream. |
 | Setting field | The one GraphQL declaration of a preference and its value type. |
 | Setting path | The name used to reach the field, such as `appearance.theme`. |
 | Projection | A derived view of the source. A build projection feeds a compiler. The runtime settings projection is TypeScript’s copy of the latest effective settings. |
@@ -277,7 +283,8 @@ Use these terms to distinguish what we author from what happens when Desk runs.
 | Effective value | The value Desk uses for the current session after applying defaults and overrides. |
 | Launch override | An explicit CLI value for this run. |
 | Command | A request sent to Rust, such as changing the theme. |
-| Settings event | Rust’s report of the authoritative values after a change, with a revision number. |
+| Model field change | An event reporting a committed field change on a specific model instance. |
+| Subscription path | A slash-separated address for a model type, one instance, or a field on that instance. |
 | Channel | The TypeScript subscription point that publishes events and replays the latest value. |
 | Scene IR | Wesley UI’s intermediate view description and bindings. |
 | Block | A reusable interface element rendered by Bijou, such as Desk’s text-entry editor. |
