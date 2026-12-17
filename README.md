@@ -1,7 +1,7 @@
 # Desk
 
 Desk is a terminal workspace for working with agents. Its initial screen
-opens with a focused text entry box at the bottom.
+opens to an empty workspace.
 
 The TypeScript UI uses Bijou. A Rust library compiled to WebAssembly owns
 the application state. The terminal keeps cursor position and layout local.
@@ -20,8 +20,10 @@ npm start
 For TypeScript development, run `npm run dev` after the initial build. Run
 `npm run build:wasm` again when the Rust source changes.
 
-Type to edit the draft. Use Left, Right, Home, and End to move within the line,
-and Ctrl+C to quit.
+Press `i` to open the bottom text box and edit the draft. Press `Esc` to
+close it and return to the workspace. The draft is there when you reopen it.
+From the workspace, press `F2` for Bijou settings, then `F2` or `Esc` to close
+the settings drawer. Use `Ctrl+C` to quit.
 
 ## UI source
 
@@ -41,9 +43,9 @@ npm test
 
 ## Commands and events
 
-The text-entry layer handles editing keys through Bijou’s input stack.
-Workspace shortcuts, including Ctrl+C, sit below it. Cursor movement is local
-to the terminal UI.
+TypeScript pushes the text-entry layer onto Bijou’s input stack when the
+editor opens and removes it when the editor closes. View selection and cursor
+movement stay in the terminal UI.
 
 A draft edit sends a `draft.replace` command through Wasm to Rust. Rust queues
 a revisioned event, and the TypeScript bridge publishes it on the draft channel.
