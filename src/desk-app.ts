@@ -23,7 +23,7 @@ import {
   selectedSetting, settingsKey, settingsWidths, slideSettings, type SettingsPanel,
 } from './ui/settings.js';
 import { drawerProgress } from './ui/drawer-motion.js';
-import { arrivingKnotDistance, drawKnotPair, KNOT_ARRIVAL_SECONDS, type BrailleMesh } from './ui/torus-knot.js';
+import { arrivingKnotDistance, drawKnotPair, KNOT_ARRIVAL_SECONDS, knotPairInset, type BrailleMesh } from './ui/torus-knot.js';
 import { paintStarfield, STARFIELD_FRAME_SECONDS } from './ui/starfield.js';
 import { cycleView, dismissView, focusView, initialViewFocus, type ViewFocus } from './ui/view-focus.js';
 
@@ -55,7 +55,7 @@ interface Model {
   focus: ViewFocus;
   cursorTime: number;
   composerProgress: number;
-  flash?: { text: string; age: number; speechId?: number } | undefined;
+  flash?: { text: string; age: number; reply?: true; speechId?: number } | undefined;
 }
 
 function drawerLayout(columns: number, settings: SettingsPanel, history: HistoryPanel) {
@@ -193,7 +193,7 @@ export function createDeskApp(
       if (msg.type === 'speech.done') {
         if (model.flash?.speechId !== msg.id) return [model, []];
         return [{
-          ...model, speechLevel: undefined, flash: { text: model.flash.text, age: 0 },
+          ...model, speechLevel: undefined, flash: { text: model.flash.text, reply: true, age: 0 },
           settings: { ...model.settings, speechStatus: msg.error },
         }, []];
       }
@@ -217,7 +217,7 @@ export function createDeskApp(
         const response = msg.error === undefined
           ? sanitizePlainTerminalText(msg.response ?? '', { preserveNewlines: true }).trim()
           : '';
-        const flash = response !== '' ? { text: `[AI] ${run.id}\n${response}`, age: 0 } : undefined;
+        const flash = response !== '' ? { text: `[AI] ${run.id}\n${response}`, reply: true as const, age: 0 } : undefined;
         const engine = model.settings.speechEngine;
         const service = speechService;
         const speechId = ++nextSpeechId;
@@ -464,7 +464,11 @@ export function createDeskApp(
           ? 0.58 + 0.34 * Math.sin(model.starTime * 13) : model.speechLevel ?? 0);
       }
       if (model.flash !== undefined && (model.view === 'workspace' || model.flash.speechId !== undefined)) {
-        drawPromptFlash(activeContext, workspace, model.flash.text, model.flash.age);
+        const inset = knotPairInset(rows);
+        const replyTop = model.view === 'workspace' && model.flash.reply && inset > 0 ? rows - inset : 0;
+        const composerRows = model.composerProgress > 0 ? 3 : 0;
+        drawPromptFlash(activeContext, workspace, model.flash.text, model.flash.age, replyTop,
+          Math.max(replyTop, rows - (replyTop > 0 ? composerRows : 0)));
       }
       if (model.view !== 'theme-playground' && model.composerProgress > 0) {
         renderWorkspace(activeContext, layout.workspace, rows, { draft: text }, cursor, workspace,

@@ -1,5 +1,5 @@
 import type { BijouContext, Surface } from '@flyingrobots/bijou';
-import { defaultKnotAppearance, drawBrailleMesh, type BrailleMesh } from './torus-knot.js';
+import { defaultKnotAppearance, drawBrailleMesh, knotPairInset, type BrailleMesh } from './torus-knot.js';
 
 const FIRST_PASS_SECONDS = 3;
 const PASS_SECONDS = 16;
@@ -14,7 +14,7 @@ export function drawBunnyFlyby(ctx: BijouContext, screen: Surface, seconds: numb
   const angle = phase * Math.PI;
   const offset = -Math.cos(angle) * (screen.width / 2 + 16) * direction;
   const variation = (Math.imul(seed ^ (flight + 1), 0x9e3779b1) >>> 0) / 0x100000000;
-  const height = Math.floor(screen.height * 0.27);
+  const height = knotPairInset(screen.height);
   drawBrailleMesh(ctx, screen, phase * PASS_SECONDS, {
     ...defaultKnotAppearance,
     distance: 8 + 3 * variation - 3.4 * Math.sin(angle),

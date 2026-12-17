@@ -165,14 +165,23 @@ export function drawBrailleMesh(
     const v = cp * y - sp * w;
     return [ct * u - st * v, st * u + ct * v, sp * y + cp * w];
   }
+  let extentX = 0;
+  let extentY = 0;
   const projected = mesh.vertices.map(({ position, normal }) => {
     const [x, y, z] = rotate(position);
     const [nx, ny, nz] = rotate(normal);
     const light = Math.max(0, nx * -0.42 + ny * 0.53 + nz * 0.74);
     const rim = (1 - Math.abs(nz)) ** 2 * (0.28 + 0.72 * Math.max(0, nx * 0.48 + ny * 0.78 - nz * 0.4));
     const scale = Math.min(width, height) / (appearance.distance - z * 0.45);
-    return { x: width / 2 + x * scale, y: height / 2 - y * scale, z, light, rim };
+    extentX = Math.max(extentX, Math.abs(x * scale));
+    extentY = Math.max(extentY, Math.abs(y * scale));
+    return { x: x * scale, y: -y * scale, z, light, rim };
   });
+  const fit = Math.min(1, (width / 2 - 3) / extentX, (height / 2 - 2) / extentY);
+  for (const point of projected) {
+    point.x = width / 2 + point.x * fit;
+    point.y = height / 2 + point.y * fit;
+  }
   const depth = new Float32Array(width * height).fill(-Infinity);
   const light = new Float32Array(width * height);
   const rim = new Float32Array(width * height);
@@ -259,11 +268,15 @@ export function drawBrailleMesh(
   }
 }
 
+export function knotPairInset(height: number): number {
+  return Math.floor(height * 0.27);
+}
+
 export function drawKnotPair(
   ctx: BijouContext, screen: Surface, seconds: number, appearance: KnotAppearance,
   speechRotation: readonly [number, number], speakingKnot: 0 | 1, orbit: number, speechLevel: number,
 ): void {
-  const top = Math.floor(screen.height * 0.27);
+  const top = knotPairInset(screen.height);
   const height = screen.height - 2 * top;
   const gap = screen.width >= 24 ? 2 : 0;
   const width = Math.min(56, Math.floor((screen.width - gap) / 2));

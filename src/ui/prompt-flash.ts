@@ -3,13 +3,15 @@ import { createSurface, graphemeWidth, mix, segmentGraphemes, stringToSurface, w
 export const PROMPT_FLASH_SECONDS = 2.4;
 const HOLD_SECONDS = 1.25;
 
-export function drawPromptFlash(ctx: BijouContext, screen: Surface, text: string, age: number): void {
+export function drawPromptFlash(ctx: BijouContext, screen: Surface, text: string, age: number, firstRow = 0, endRow = screen.height): void {
   const width = Math.min(72, screen.width - 2);
-  if (width <= 0 || screen.height === 0) return;
+  const availableRows = endRow - firstRow;
+  if (width <= 0 || availableRows <= 0) return;
   const preview = text.slice(0, width * screen.height * 4)
     .replace(/[^\S\n\t ]/gu, ' ').replace(/[\p{Cc}\p{Bidi_Control}]/gu, (char) => char === '\n' ? char : ' ');
+  const maxLines = Math.max(1, firstRow === 0 ? Math.floor(availableRows / 3) : availableRows - 2);
   const lines = preview.split('\n').flatMap((line) => wrapToWidth(line, width))
-    .slice(0, Math.max(1, Math.floor(screen.height / 3)));
+    .slice(0, maxLines);
   const primary = ctx.surface('primary');
   const fraction = Math.max(0, (age - HOLD_SECONDS) / (PROMPT_FLASH_SECONDS - HOLD_SECONDS));
   const background = { hex: primary.bg ?? primary.hex };
@@ -17,7 +19,7 @@ export function drawPromptFlash(ctx: BijouContext, screen: Surface, text: string
   const ink = mix(background, primary, opacity).hex;
   const lineWidths = lines.map((line) =>
     segmentGraphemes(line).reduce((sum, grapheme) => sum + graphemeWidth(grapheme), 0));
-  const padding = screen.height >= lines.length + 2 ? 1 : 0;
+  const padding = availableRows >= lines.length + 2 ? 1 : 0;
   const panel = createSurface(Math.max(1, ...lineWidths) + 2 * padding, lines.length + 2 * padding);
   panel.fill({ char: ' ', fg: ink, bg: primary.bg });
   for (const [index, line] of lines.entries()) {
@@ -26,5 +28,5 @@ export function drawPromptFlash(ctx: BijouContext, screen: Surface, text: string
     text.fill({ char: ' ', fg: ink, bg: primary.bg }, 0, 0, columns, 1, { fg: true, bg: true });
     panel.blit(text, Math.floor((panel.width - columns) / 2), padding + index);
   }
-  screen.blit(panel, Math.floor((screen.width - panel.width) / 2), Math.floor((screen.height - panel.height) / 2));
+  screen.blit(panel, Math.floor((screen.width - panel.width) / 2), firstRow + Math.floor((availableRows - panel.height) / 2));
 }

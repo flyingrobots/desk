@@ -97,7 +97,9 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   assert.equal(runtime.model.view, 'workspace');
   assert.equal(runtime.model.flash.text, '[AI] agy\nReply: hello $(date)');
   const frame = Array.from({ length: 24 }, (_, row) => runtime.frame.getRow(row).map(({ char }) => char).join(''));
-  assert.match(frame.join('\n'), /Reply: hello \$\(date\)/u);
+  const knotEnd = 24 - Math.floor(24 * 0.27);
+  assert.doesNotMatch(frame.slice(0, knotEnd).join('\n'), /Reply: hello/u);
+  assert.match(frame.slice(knotEnd).join('\n'), /Reply: hello \$\(date\)/u);
   assert.deepEqual(spokenReplies, [{ source: 'desk-agy', text: 'Reply: hello $(date)', engine: 'test-engine' }]);
   await runtime.pulse(3);
   assert.equal(runtime.model.flash.age, 0);
