@@ -29,6 +29,21 @@ Press `Ctrl+P` to open the debug command palette. Choose **Theme Playground** to
 
 The [Echo draft pilot](experiments/echo-draft/README.md) runs the editor against a pinned Echo host through Node/Wasm.
 
+## Parley-vous command-line output
+
+Build the writer from the local Parley-vous checkout with Bun after building Desk. The build uses `~/git/parley-vous` by default. Set `PARLEY_VOUS_ROOT` to select a different checkout. The integration was verified with Parley-vous at `7007ee0f`.
+
+```sh
+npm run build:parley
+npm run --silent cli -- status
+npm run --silent cli -- status --help
+npm run --silent cli -- --schema
+```
+
+The status command opens the same engine as the terminal app and checks that it supplies an initial draft. Its JSON Lines output identifies the engine and points to the Parley-vous receipt. Draft content stays out of the output and receipt. Use `DESK_ECHO_PILOT=1` to check the opt-in Echo build, or pass `--human` for prose. The terminal workspace still launches with `npm start`.
+
+Run `npm run test:parley` after building both the writer and the standard Desk engine. The test also exercises the Echo engine when its Wasm build is present.
+
 ## UI source
 
 The workspace is authored in `src/ui/workspace.graphql`. Wesley UI compiles it

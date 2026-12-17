@@ -12,7 +12,10 @@
     "start": "node dist/main.js",
     "test": "npm run build:ui && node --test test/*.test.mjs",
     "build:echo-pilot": "sh scripts/build-wasm.sh --echo-pilot && npm run build:ui",
-    "test:echo-pilot": "npm run build:echo-pilot && node --test experiments/echo-draft/pilot.integration.mjs"
+    "test:echo-pilot": "npm run build:echo-pilot && node --test experiments/echo-draft/pilot.integration.mjs",
+    "build:parley": "bun scripts/build-parley.mjs",
+    "cli": "node scripts/desk-cli.mjs",
+    "test:parley": "node --test test/parley.integration.mjs"
   },
   "dependencies": {
     "@flyingrobots/bijou": "latest",

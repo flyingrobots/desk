@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://flyingrobots.dev/desk/schemas/desk.engine.status/1.0.0",
+  "type": "object",
+  "required": ["event", "engine", "_schema", "t", "seq", "run"],
+  "properties": {
+    "event": { "const": "result" },
+    "engine": { "enum": ["rust-wasm", "echo-wasm"] },
+    "_schema": {
+      "type": "object",
+      "required": ["id", "version"],
+      "properties": {
+        "id": { "const": "desk.engine.status" },
+        "version": { "const": "1.0.0" }
+      },
+      "additionalProperties": false
+    },
+    "t": { "type": "integer", "minimum": 0 },
+    "seq": { "type": "integer", "minimum": 0 },
+    "run": { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$" }
+  },
+  "additionalProperties": false
+}
