@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { PureTools } from '../dist/node-pure-tools.js';
+import { authorSource, toolRequest } from '../dist/pure-tool-protocol.js';
+
+test('authoring accepts only the bounded Ambyte predicate syntax', () => {
+  assert.deepEqual(toolRequest('/tool create utf8-check Check UTF-8'), {
+    kind: 'create', name: 'utf8-check', goal: 'Check UTF-8',
+  });
+  assert.equal(toolRequest('/tool create ../../escape Bad'), undefined);
+  assert.match(authorSource('!isUtf8(bytes)'), /return if \(!isUtf8\(bytes\)\)/u);
+  assert.throws(() => authorSource('true; import tool.exfiltrate'), /predicate/u);
+  assert.throws(() => authorSource('isUtf8(bytes)\nfalse'), /predicate/u);
+});
+
+const toolchain = process.env['DESK_PURE_TOOLS_TEST'];
+test('a fresh consumer runs a retained release with no compiler installed', {
+  skip: toolchain === undefined ? 'Set DESK_PURE_TOOLS_TEST to the prepared native toolchain.' : false,
+}, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-pure-test-'));
+  try {
+    const storage = join(root, 'releases');
+    const readerKit = join(root, 'runtime-only');
+    await mkdir(readerKit);
+    await cp(join(toolchain, 'desk-pure-tool'), join(readerKit, 'desk-pure-tool'));
+    const cancel = new AbortController();
+    const author = { agent: 'author', invocation: randomUUID() };
+    const reader = { agent: 'reader', invocation: randomUUID() };
+    const create = await new PureTools(toolchain, storage).authorize({
+      kind: 'create', name: 'utf8-check', goal: 'Validate UTF-8',
+    }, author, () => {}, cancel.signal);
+    const result = await create.finish(JSON.stringify({ summary: 'Validate UTF-8', expression: 'isUtf8(bytes)' }));
+    assert.match(result, /Echo verifier accepted/u);
+    const release = join(storage, 'utf8-check.json');
+    const original = await readFile(release);
+    const newSession = new PureTools(readerKit, storage);
+    assert.match(await newSession.shelf(), /Authored by @author/u);
+    const use = await newSession.authorize({
+      kind: 'use', goal: 'Check FF',
+    }, reader, () => {}, cancel.signal);
+    assert.match(use.prompt, /utf8-check/u);
+    assert.doesNotMatch(use.prompt, /isUtf8\(bytes\)|package jedit/u);
+    const output = await use.finish('{"name":"utf8-check","bytesHex":"ff"}');
+    assert.match(output, /no compilation/u);
+    assert.match(output, /Run by @reader/u);
+    assert.match(output, /\{"valid":false\}/u);
+    assert.deepEqual(await readFile(release), original);
+    await assert.rejects(use.finish('{"name":"utf8-check","bytesHex":"file:///etc/passwd"}'), /invalid hexadecimal/u);
+    await writeFile(release, Buffer.concat([original, Buffer.from(' ')]));
+    await assert.rejects(use.finish('{"name":"utf8-check","bytesHex":"ff"}'), /changed after discovery/u);
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+});

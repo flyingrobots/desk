@@ -15,7 +15,7 @@ export function drawAgentOutput(ctx: BijouContext, columns: number, rows: number
   const screen = createWorkspaceSurface(ctx, columns, rows);
   if (columns === 0 || rows === 0) return screen;
   const status = run === undefined ? 'No agent run' : run.running ? 'Running · Ctrl+X Stop' : run.error ?? 'Finished';
-  const header = run === undefined ? status : `[AI] ${run.id} · ${status}`;
+  const header = run === undefined ? status : `${run.tool === 'shelf' ? '' : '[AI] '}${run.id} · ${status}`;
   const lines = outputLines(run, columns);
   const bodyRows = Math.max(0, rows - 2);
   const end = Math.max(bodyRows, lines.length - offset);

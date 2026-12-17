@@ -215,3 +215,20 @@ test('Desk queues messages during speech and gives both room agents a turn', asy
   assert.equal(calls[3].prompt, 'second');
   assert.equal(calls[3].id, 'agy');
 });
+
+test('F6 opens the shared tool shelf through the workspace without starting an agent', async (t) => {
+  const ctx = initDefaultContext();
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles: [],
+    start() { assert.fail('The tool shelf must not launch an agent'); },
+    async toolShelf() { return 'utf8-check · retained Echo release'; },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  await runtime.press('\x1b[17~');
+  await runtime.settle();
+  assert.equal(runtime.model.view, 'agent-output');
+  assert.equal(runtime.model.agentRun.tool, 'shelf');
+  assert.equal(runtime.model.agentRun.output, 'utf8-check · retained Echo release');
+  assert.equal(runtime.model.agentRun.running, false);
+});

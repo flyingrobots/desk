@@ -52,6 +52,58 @@ _Listing 1. Example profiles for locally installed Codex and Claude CLIs, plus a
 
 Choose a default under **F2 → Agents**. To override it for one prompt, start with the profile ID, such as `@codex Explain this test`. **Local preview** keeps ordinary prompts inside Desk. Agent Output streams the current run’s output. Press `Ctrl+X` to stop the current agent and speech and clear queued turns. Reopen process output from **F5 → Agent Output**. Pasting multiline text adds it to the editor as one draft. Press Enter when you want to send it. Desk runs one prompt at a time and keeps the most recent output in memory.
 
+## Shared pure tools
+
+Press **F6** or submit `/tools` to open the shared tool shelf. With the local
+Ambyte and Echo kit installed and two agent profiles configured, try:
+
+```text
+@author /tool create utf8-check Check whether input bytes are valid UTF-8
+@reader /tool use Discover a retained tool and check if hexadecimal ff is valid UTF-8
+```
+
+_Listing 2. Replace the two profile names with configured agents._
+
+Desk opens the result panel, shows the author and invoking attempt separately,
+and records the authoring and reuse results in chat. The first prompt asks a
+fresh subprocess to author a bounded Ambyte byte predicate. Desk assembles its
+fixed wrapper, compiles it, verifies the resulting Echo package binding and
+retains the immutable named release. The second subprocess gets a fresh
+catalog containing interface and release metadata, with no source or chat
+history. Desk checks the selected release against the discovery snapshot and
+runs it through Echo, using the original package and report.
+
+The current experimental profile has one byte-string input of up to 16 KiB and
+one Boolean result. It evaluates without reads, effects, file access or network
+access. Those restrictions apply to the Echo operation. Configured agents are
+trusted local subprocesses under the existing Desk profile contract. Local
+provenance and integrity checks rely on the operator's filesystem and installed
+toolchain. The workspace does not issue authenticated invocation receipts or
+claim independent execution provenance for the agent.
+
+### Prepare the local toolchain
+
+Use the pinned [Ambyte compiler and Echo runtime revisions](experiments/ambyte-echo/README.md).
+Build Ambyte with its locked `amblicit-cli` package. Build `warp-core` from
+the pinned Echo checkout with `--locked --features trusted_runtime`, using
+a clean Cargo target directory. Use the same Rust compiler to build the Desk
+native evaluator. The setup command installs a compatible provider and built
+lawpack alongside the compiler and evaluator in an operator-controlled folder.
+
+```sh
+install -d "${XDG_DATA_HOME:-$HOME/.local/share}/desk"
+node scripts/prepare-pure-tools.mjs \
+  "${XDG_DATA_HOME:-$HOME/.local/share}/desk/pure-toolchain" \
+  /path/to/amblicit /path/to/echo /path/to/echo-target/debug/deps
+npm start
+```
+
+Desk discovers that folder automatically. Set `DESK_PURE_TOOLCHAIN` to an
+absolute path for a different installation. A runtime-only kit can consume
+retained tools verified with the same runtime. Authoring also requires the
+compiler, provider and built lawpack. Releases live in
+`$XDG_STATE_HOME/desk/pure-tools` or `~/.local/state/desk/pure-tools`.
+
 ## Shared chat and speech
 
 When Codex and `agy` are both configured and one is selected in Settings, both get a turn on unaddressed prompts and alternate who goes first. The second agent can pass when it has nothing to add. Address one with `@codex`, `@agy`, or its name followed by a comma. Use `@both` for two replies in sequence. The second agent sees the first reply and can respond to it. Press Enter during work or speech to send your message to the queue. Desk submits queued messages in order after the current exchange.

@@ -7,6 +7,8 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { appendChatMessage, chatLogPath, promptWithContext, readChatContext } from './node-chat.js';
+import { openPureTools, type PureTools } from './node-pure-tools.js';
+import { isToolCommand, toolRequest, TOOL_HELP } from './pure-tool-protocol.js';
 import { AGENT_OUTPUT_LIMIT, type AgentEvent, type AgentProfile, type Agents } from './agents.js';
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -41,12 +43,13 @@ export function parseAgentProfiles(value: unknown): AgentProfile[] {
   });
 }
 
-function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEvent) => void, observer?: InvocationObserver) {
+function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEvent) => void, observer?: InvocationObserver, boundedToolReply = false) {
   const args = profile.input === 'argument' ? [...profile.args, prompt] : profile.args;
   const ownProcessGroup = process.platform !== 'win32';
   const child = spawn(profile.command, args, { detached: ownProcessGroup, shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
   let output = '';
   const response: string[] = [];
+  let responseBytes = 0;
   let failure: string | undefined;
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
@@ -94,6 +97,11 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
   const stdoutDecoder = new StringDecoder('utf8');
   const stderrDecoder = new StringDecoder('utf8');
   child.stdout.on('data', (bytes: Buffer) => {
+    if (boundedToolReply && (responseBytes += bytes.length) > 40_000) {
+      failure = 'Agent tool reply exceeded its aperture.';
+      terminate('SIGKILL');
+      return;
+    }
     record('stdout', bytes);
     const text = stdoutDecoder.write(bytes);
     response.push(text);
@@ -134,12 +142,40 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
   };
 }
 
-function startChatAgent(path: string, capture?: CaptureInvocation): Agents['start'] {
+function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocation): Agents['start'] {
   return (profile, prompt, emit, priorTurn, required = false) => {
     const turn = priorTurn ?? randomUUID();
     const agent = profile.id;
     let child: ReturnType<typeof startAgent> | undefined;
     let cancelled = false;
+    const cancellation = new AbortController();
+    const invocation = randomUUID();
+
+    async function launchTool(): Promise<void> {
+      const request = toolRequest(prompt);
+      if (request === undefined) throw new Error(TOOL_HELP);
+      const progress = (text: string) => emit({ type: 'agent.output', text, replace: true });
+      const tool = await tools.authorize(request, { agent, invocation }, progress, cancellation.signal);
+      if (cancelled) return;
+      await appendChatMessage(path, { turn, role: 'user', agent, text: prompt });
+      if (cancelled) return;
+      progress(request.kind === 'create' ? 'Authoring an Ambyte predicate…' : 'Discovering a retained pure tool…');
+      const observer = capture?.({
+        id: invocation, turn, profile, prompt: Buffer.from(tool.prompt),
+        context: { prefix: Buffer.alloc(0), totalMessages: 0, recent: [] },
+      });
+      child = startAgent(profile, tool.prompt, (event) => {
+        if (event.type !== 'agent.ended' || cancelled) return;
+        if (event.error !== undefined) { reportError(new Error(event.error)); return; }
+        void tool.finish(event.response?.trim() ?? '').then(async (result) => {
+          if (cancelled) return;
+          await appendChatMessage(path, { turn, role: 'assistant', agent, text: result });
+          if (cancelled) return;
+          progress(result);
+          emit({ type: 'agent.ended' });
+        }).catch(reportError);
+      }, observer, true);
+    }
 
     async function launch(): Promise<void> {
       let context: FrozenContext | undefined;
@@ -150,7 +186,7 @@ function startChatAgent(path: string, capture?: CaptureInvocation): Agents['star
       const selected = recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn);
       const assembled = promptWithContext(prompt, selected, agent, priorTurn !== undefined, required);
       const observer = capture === undefined || context === undefined ? undefined : capture({
-        id: randomUUID(), turn, profile, prompt: Buffer.from(assembled),
+        id: invocation, turn, profile, prompt: Buffer.from(assembled),
         context: { ...context, recent: context.recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn) },
       });
       child = startAgent(profile, assembled, (event) => {
@@ -175,25 +211,29 @@ function startChatAgent(path: string, capture?: CaptureInvocation): Agents['star
     }
 
     function reportError(error: unknown): void {
-      if (cancelled && child === undefined) return;
+      if (cancelled) return;
       emit({ type: 'agent.ended', error: error instanceof Error ? error.message : 'Desk chat failed.' });
     }
 
-    void launch().catch(reportError);
+    const toolMode = isToolCommand(prompt);
+    void (toolMode ? launchTool() : launch()).catch(reportError);
     return {
       turnId: turn,
       dispose() {
         if (cancelled) return;
         cancelled = true;
-        if (child === undefined) emit({ type: 'agent.ended', error: 'Stopped' });
-        else child.dispose();
+        cancellation.abort();
+        if (toolMode || child === undefined) emit({ type: 'agent.ended', error: 'Stopped' });
+        child?.dispose();
       },
     };
   };
 }
 
 export async function openAgents(capture?: CaptureInvocation): Promise<Agents> {
-  const start = startChatAgent(chatLogPath(), capture);
+  const tools = openPureTools();
+  const start = startChatAgent(chatLogPath(), tools, capture);
+  const toolShelf = () => tools.shelf();
   const xdg = process.env['XDG_CONFIG_HOME'];
   const root = xdg && isAbsolute(xdg) ? xdg : join(homedir(), '.config');
   const configured = process.env['DESK_AGENTS_CONFIG'];
@@ -202,13 +242,13 @@ export async function openAgents(capture?: CaptureInvocation): Promise<Agents> {
     const config: unknown = JSON.parse(await readFile(path, 'utf8'));
     const profiles = parseAgentProfiles(config);
     const defaultAgent = isObject(config) ? config['defaultAgent'] : undefined;
-    if (defaultAgent === undefined) return { profiles, start };
+    if (defaultAgent === undefined) return { profiles, start, toolShelf };
     if (typeof defaultAgent !== 'string' || !profiles.some(({ id }) => id === defaultAgent)) {
       throw new Error('defaultAgent must name a configured profile.');
     }
-    return { profiles, defaultAgent, start };
+    return { profiles, defaultAgent, start, toolShelf };
   } catch (error) {
-    if (configured === undefined && isObject(error) && error['code'] === 'ENOENT') return { profiles: [], start };
-    return { profiles: [], start, configError: `Agent configuration: ${error instanceof Error ? error.message : 'unavailable'}` };
+    if (configured === undefined && isObject(error) && error['code'] === 'ENOENT') return { profiles: [], start, toolShelf };
+    return { profiles: [], start, toolShelf, configError: `Agent configuration: ${error instanceof Error ? error.message : 'unavailable'}` };
   }
 }

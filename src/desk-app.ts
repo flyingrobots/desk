@@ -1,3 +1,4 @@
+import { isToolCommand, TOOL_HELP } from './pure-tool-protocol.js';
 import type { ReadPaste } from './ui/terminal-keys.js';
 import { plainSpeech } from './agent-reply.js';
 import { createRecordListBlock, type RecordSnapshot } from './blocks/record-list.js';
@@ -189,15 +190,38 @@ export function createDeskApp(
     },
   }, { name: 'workspace' });
 
+  function openTools(model: Model, clearDraft = false): [Model, Cmd<Message>[]] {
+    if (model.agentRun?.running) return [model, []];
+    if (clearDraft && model.editorLayer !== undefined) input.remove(model.editorLayer);
+    const commands: Cmd<Message>[] = [(emit) => {
+      if (clearDraft) engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
+      void (agents?.toolShelf?.() ?? Promise.resolve(TOOL_HELP)).then((output) => {
+        emit({ type: 'agent.output', text: output, replace: true });
+        emit({ type: 'agent.ended' });
+      }, (error: unknown) => emit({ type: 'agent.ended', error: error instanceof Error ? error.message : 'Tool shelf unavailable.' }));
+      return undefined;
+    }];
+    return [{
+      ...model, view: 'agent-output', agentOffset: 0, agentNotice: undefined,
+      editorLayer: clearDraft ? undefined : model.editorLayer, focus: focusView(model.focus, 'main'),
+      agentRun: { id: 'Desk tools', output: '', running: true, tool: 'shelf' },
+    }, commands];
+  }
+
   function submitPrompt(model: Model, text: string, selected: string | undefined, clearDraft: boolean): [Model, Cmd<Message>[]] {
     const { id: prefix, prompt } = routePrompt(text, undefined);
-    const mention = mentionedSpeaker(text);
+    if (prefix === undefined && prompt.trim() === '/tools') return openTools(model, clearDraft);
+    const tools = isToolCommand(prompt);
+    const mention = tools ? undefined : mentionedSpeaker(text);
     const addressed = prefix ?? (mention === 'earthling' ? undefined : mention);
     earthlingNext = false;
-    const alternate = addressed === undefined && codex !== undefined && agy !== undefined
+    const alternate = !tools && addressed === undefined && codex !== undefined && agy !== undefined
       && (selected === codex.id || selected === agy.id);
-    const both = (addressed === 'both' || alternate) && codex !== undefined && agy !== undefined;
+    const both = !tools && (addressed === 'both' || alternate) && codex !== undefined && agy !== undefined;
     const id = alternate ? nextSpeaker ?? selected : both ? (selected === agy.id ? agy.id : codex.id) : addressed ?? selected;
+    if (id === undefined && tools) {
+      return [{ ...model, view: 'agent-output', agentNotice: `Choose a configured agent. ${TOOL_HELP}` }, []];
+    }
     if (id === undefined) {
       return [{ ...model, view: 'workspace' }, [() => {
         const submitted = engine.dispatch({ type: 'prompt.submit', text: prompt });
@@ -235,10 +259,10 @@ export function createDeskApp(
       }
     };
     return [{
-      ...model, view: 'workspace', flash: undefined, editorLayer: clearDraft ? undefined : model.editorLayer,
-      focus: clearDraft && model.chat.open ? focusView(model.focus, 'chat') : model.focus,
+      ...model, view: tools ? 'agent-output' : 'workspace', flash: undefined, editorLayer: clearDraft ? undefined : model.editorLayer,
+      focus: tools ? focusView(model.focus, 'main') : clearDraft && model.chat.open ? focusView(model.focus, 'chat') : model.focus,
       agentOffset: 0, agentNotice: undefined,
-      agentRun: { id, output: '', running: true },
+      agentRun: { id, output: '', running: true, ...(tools ? { tool: 'agent' as const } : {}) },
     }, [launch]];
   }
 
@@ -375,7 +399,7 @@ export function createDeskApp(
         const run = model.agentRun;
         if (!run?.running) return [model, []];
         if (msg.type === 'agent.output') {
-          return [{ ...model, agentRun: { ...run, output: (run.output + msg.text).slice(-AGENT_OUTPUT_LIMIT) } }, []];
+          return [{ ...model, agentRun: { ...run, output: (msg.replace ? msg.text : run.output + msg.text).slice(-AGENT_OUTPUT_LIMIT) } }, []];
         }
         activeAgent = undefined;
         if (msg.error === 'Stopped') {
@@ -522,6 +546,8 @@ export function createDeskApp(
         const focus = open ? focusView(model.focus, 'history') : dismissView(model.focus, 'history');
         return [{ ...model, focus, history: { ...model.history, open } }, commands];
       }
+
+      if (!msg.ctrl && !msg.alt && msg.key === 'f6' && model.editorLayer === undefined) return openTools(model);
 
       if (active === 'settings') {
         const service = speechService;
