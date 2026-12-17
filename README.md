@@ -38,3 +38,15 @@ and its Bijou compile adapter. The current scene was generated with Bijou
 WUI_ROOT=/path/to/wesley-ui BIJOU_ROOT=/path/to/bijou npm run compile:ui
 npm test
 ```
+
+## Commands and events
+
+The text-entry layer handles editing keys through Bijou’s input stack.
+Workspace shortcuts, including Ctrl+C, sit below it. Cursor movement is local
+to the terminal UI.
+
+A draft edit sends a `draft.replace` command through Wasm to Rust. Rust queues
+a revisioned event, and the TypeScript bridge publishes it on the draft channel.
+The terminal subscribes to that channel and renders the authoritative text.
+New subscribers receive the latest event immediately, including the initial
+empty draft at revision zero.

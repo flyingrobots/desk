@@ -1,12 +1,8 @@
 import type { BijouContext } from '@flyingrobots/bijou';
-import { isKeyMsg, isResizeMsg, quit, type App } from '@flyingrobots/bijou-tui';
+import { createInputStack, isKeyMsg, isResizeMsg, quit, type App, type KeyMsg } from '@flyingrobots/bijou-tui';
 import { editDraft } from './blocks/text-entry.js';
+import type { DeskEngine, DraftChanged } from './desk-engine.js';
 import { lowerWorkspace, splitDraft } from './ui/bijou-workspace.js';
-
-export interface DeskCore {
-  readDraft(): string;
-  replaceDraft(text: string): void;
-}
 
 interface Model {
   columns: number;
@@ -15,26 +11,39 @@ interface Model {
   cursor: number;
 }
 
-export function createDeskApp(ctx: BijouContext, core: DeskCore): App<Model> {
+export function createDeskApp(ctx: BijouContext, engine: DeskEngine): App<Model, DraftChanged> {
   const renderWorkspace = lowerWorkspace();
+  const input = createInputStack<KeyMsg, KeyMsg | 'quit'>();
+  input.push({
+    handle: (msg) => msg.ctrl && msg.key === 'c' ? 'quit' : undefined,
+  }, { name: 'workspace' });
+  input.push({
+    handle: (msg) => msg.ctrl || msg.alt ? undefined : msg,
+  }, { name: 'text-entry', passthrough: true });
+
   return {
-    init: () => {
-      const text = core.readDraft();
-      return [{ columns: ctx.runtime.columns, rows: ctx.runtime.rows, text, cursor: text.length }, []];
-    },
+    init: () => [
+      { columns: ctx.runtime.columns, rows: ctx.runtime.rows, text: '', cursor: 0 },
+      [(emit) => engine.subscribeToDraft(emit)],
+    ],
     update: (msg, model) => {
+      if (msg.type === 'draft.changed') {
+        return [{ ...model, text: msg.text, cursor: Math.min(model.cursor, msg.text.length) }, []];
+      }
       if (isResizeMsg(msg)) return [{ ...model, columns: msg.columns, rows: msg.rows }, []];
       if (!isKeyMsg(msg)) return [model, []];
-      if (msg.ctrl && msg.key === 'c') return [model, [quit()]];
 
-      const edited = editDraft(splitDraft(model.text, model.cursor), msg);
+      const key = input.dispatch(msg);
+      if (key === 'quit') return [model, [quit()]];
+      if (key === undefined) return [model, []];
+
+      const edited = editDraft(splitDraft(model.text, model.cursor), key);
       const before = edited.before.join('');
       const text = before + edited.after.join('');
-      if (text === model.text) return [{ ...model, cursor: before.length }, []];
+      const next = { ...model, cursor: before.length };
+      if (text === model.text) return [next, []];
 
-      core.replaceDraft(text);
-      const stored = core.readDraft();
-      return [{ ...model, text: stored, cursor: Math.min(before.length, stored.length) }, []];
+      return [next, [() => {        engine.dispatch({ type: 'draft.replace', text });        return undefined;      }]];
     },
     view: ({ columns, rows, text, cursor }) => renderWorkspace(ctx, columns, rows, { draft: text }, cursor),
   };
