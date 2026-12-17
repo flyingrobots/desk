@@ -89,13 +89,15 @@ test('submit clears the prompt and the centered confirmation fades', async (t) =
   assert.deepEqual(sent, ['A\nB']);
   assert.equal(runtime.model.text, '');
   assert.equal(runtime.frame.get(39, 11).char, 'A');
-  assert.equal(runtime.frame.get(38, 10).char, '┌');
-  assert.equal(runtime.frame.get(40, 13).char, '┘');
+  const fill = runtime.frame.get(39, 11).bg;
+  for (const [x, y] of [[39, 10], [38, 11], [40, 11], [39, 13]]) {
+    const padding = runtime.frame.get(x, y);
+    assert.equal(padding.char, ' ');
+    assert.equal(padding.bg, fill);
+  }
   const ink = runtime.frame.get(39, 11).fg;
-  const borderInk = runtime.frame.get(38, 10).fg;
   await runtime.pulse(1.7);
   assert.notEqual(runtime.frame.get(39, 11).fg, ink);
-  assert.notEqual(runtime.frame.get(38, 10).fg, borderInk);
   await runtime.pulse(0.8);
   assert.equal(runtime.model.flash, undefined);
 });
