@@ -91,7 +91,7 @@ export function drawTorusKnot(ctx: BijouContext, screen: Surface, seconds: numbe
   if (columns < 12 || rows < 7) return;
   const width = columns * 2;
   const height = rows * 4;
-  const scale = Math.min(width, height) / 4.9;
+  const scale = Math.min(width, height) / 7.4;
   const yaw = 0.34 + seconds * 0.24;
   const pitch = 0.54 + 0.20 * Math.sin(seconds * 0.19);
   const cy = Math.cos(yaw), sy = Math.sin(yaw);
