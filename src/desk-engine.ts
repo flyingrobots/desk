@@ -9,14 +9,17 @@ export interface DraftChanged {
   readonly recovered?: true;
 }
 
-export interface DeskCommand {
-  readonly type: 'draft.replace';
+export interface PromptSubmitted {
+  readonly type: 'prompt.submitted';
   readonly text: string;
-  readonly basis?: string | undefined;
 }
 
+export type DeskCommand =
+  | { readonly type: 'draft.replace'; readonly text: string; readonly basis?: string | undefined }
+  | { readonly type: 'prompt.submit'; readonly text: string };
+
 export interface DeskEngine {
-  dispatch(command: DeskCommand): void;
+  dispatch(command: DeskCommand): PromptSubmitted | undefined;
   subscribeToDraft(handler: (event: DraftChanged) => void): { dispose(): void };
 }
 
@@ -28,6 +31,7 @@ interface WasmDraftEvent {
 
 export interface WasmDeskCore {
   dispatchReplaceDraft(text: string): void;
+  submitPrompt(text: string): string | undefined;
   nextEvent(): WasmDraftEvent | undefined;
   free(): void;
 }
@@ -61,7 +65,11 @@ export function createDeskEngine(core: WasmDeskCore): DeskEngine & { dispose(): 
         case 'draft.replace':
           core.dispatchReplaceDraft(command.text);
           drainEvents();
-          break;
+          return undefined;
+        case 'prompt.submit': {
+          const text = core.submitPrompt(command.text);
+          return text === undefined ? undefined : { type: 'prompt.submitted', text };
+        }
       }
     },
     subscribeToDraft(handler) {

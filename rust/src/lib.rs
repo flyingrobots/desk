@@ -11,6 +11,8 @@ mod wasm;
 pub enum Command {
     /// Replaces the workspace draft.
     ReplaceDraft(String),
+    /// Submits prompt text for the current session.
+    SubmitPrompt(String),
 }
 
 /// An authoritative draft state published by Desk.
@@ -33,17 +35,24 @@ pub struct DraftChanged {
 /// assert_eq!(desk.next_event(), Some(DraftChanged { text: String::from("Café 🌱"), revision: 1 }));
 /// assert_eq!(desk.next_event(), Some(DraftChanged { text: String::new(), revision: 2 }));
 /// assert!(desk.next_event().is_none());
+/// assert!(desk.dispatch(Command::SubmitPrompt(String::from("line one\nline two"))));
+/// assert_eq!(desk.next_prompt().as_deref(), Some("line one\nline two"));
+/// assert!(desk.next_prompt().is_none());
+/// assert!(desk.dispatch(Command::SubmitPrompt(String::from(" "))));
+/// assert!(desk.next_prompt().is_none());
 /// ```
 pub struct Desk {
     draft: String,
     revision: u64,
     events: VecDeque<DraftChanged>,
+    prompts: VecDeque<String>,
 }
 
 impl Default for Desk {
     fn default() -> Self {
         Self {
             draft: String::new(),
+            prompts: VecDeque::new(),
             revision: 0,
             events: VecDeque::from([DraftChanged {
                 text: String::new(),
@@ -58,12 +67,23 @@ impl Desk {
     pub fn dispatch(&mut self, command: Command) -> bool {
         match command {
             Command::ReplaceDraft(text) => self.replace_draft(text),
+            Command::SubmitPrompt(text) => {
+                if !text.trim().is_empty() {
+                    self.prompts.push_back(text);
+                }
+                true
+            }
         }
     }
 
     /// Takes the oldest queued draft event.
     pub fn next_event(&mut self) -> Option<DraftChanged> {
         self.events.pop_front()
+    }
+
+    /// Takes the oldest accepted prompt for publication.
+    pub fn next_prompt(&mut self) -> Option<String> {
+        self.prompts.pop_front()
     }
 
     fn replace_draft(&mut self, text: String) -> bool {

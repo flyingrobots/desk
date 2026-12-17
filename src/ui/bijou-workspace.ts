@@ -7,6 +7,7 @@ import {
   type Surface,
 } from '@flyingrobots/bijou';
 import { textEntryBlock, type TextEntryDraft } from '../blocks/text-entry.js';
+import { defaultCursor, type CursorAppearance } from './cursor-appearance.js';
 import { workspaceScene } from './workspace.scene.js';
 
 export function createWorkspaceSurface(ctx: BijouContext, columns: number, rows: number) {
@@ -38,12 +39,12 @@ export function lowerWorkspace(scene: UiSceneIr = workspaceScene) {
   if (draftBinding === undefined) throw new Error('The TextEntry root requires a draft binding.');
 
   const draftPath = draftBinding.source.path;
-  return (ctx: BijouContext, columns: number, rows: number, state: Readonly<Record<string, string>>, cursor: number, backdrop?: Surface) => {
+  return (ctx: BijouContext, columns: number, rows: number, state: Readonly<Record<string, string>>, cursor: number, backdrop?: Surface, appearance: CursorAppearance = defaultCursor, cursorTime = 0) => {
     const draft = state[draftPath];
     if (draft === undefined) throw new Error('The workspace state is missing its bound draft.');
     const screen = backdrop ?? createWorkspaceSurface(ctx, columns, rows);
     const { output: entry } = textEntryBlock.render({
-      config: { ctx, columns, rows },
+      config: { ctx, columns, rows, cursor: appearance, cursorTime },
       slots: { draft: splitDraft(draft, cursor) },
     });
     screen.blit(entry, 0, rows - entry.height);

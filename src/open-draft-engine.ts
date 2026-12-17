@@ -9,6 +9,7 @@ function hasDeskCore(module: unknown): module is { DeskCore: new () => WasmDeskC
   return typeof prototype === 'object' && prototype !== null
     && 'nextEvent' in prototype && typeof prototype.nextEvent === 'function'
     && 'dispatchReplaceDraft' in prototype && typeof prototype.dispatchReplaceDraft === 'function'
+    && 'submitPrompt' in prototype && typeof prototype.submitPrompt === 'function'
     && 'free' in prototype && typeof prototype.free === 'function';
 }
 

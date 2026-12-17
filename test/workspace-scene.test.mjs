@@ -8,10 +8,10 @@ import { workspaceScene } from '../dist/ui/workspace.scene.js';
 
 test('lowers the draft binding to the bottom text-entry block', () => {
   const ctx = initDefaultContext({ mode: 'interactive' });
-  const screen = lowerWorkspace()(ctx, 20, 8, { draft: 'Hello' }, 0);
-  const row = screen.getRow(6).map((cell) => cell.char).join('');
-  assert.match(row, /^│Hello +│$/u);
-  assert.ok(screen.get(1, 6).modifiers?.includes('inverse'));
+  const screen = lowerWorkspace()(ctx, 20, 8, { draft: 'Hello' }, 5);
+  const row = screen.getRow(7).map((cell) => cell.char).join('');
+  assert.match(row, /^> Hello▏ +$/u);
+  assert.equal(screen.get(7, 7).char, '▏');
   assert.equal(screen.getRow(0).map((cell) => cell.char).join('').trim(), '');
 });
 
@@ -24,14 +24,14 @@ test('uses the active theme for the canvas, editor, and focused text', () => {
   const render = lowerWorkspace();
   for (const theme of [DESK_CHARCOAL, DESK_PORCELAIN]) {
     const ctx = cloneContextWithTheme(base, theme);
-    const screen = render(ctx, 20, 8, { draft: 'Hello' }, 0);
+    const screen = render(ctx, 20, 8, { draft: 'Hello' }, 5);
     assert.equal(createWorkspaceSurface(ctx, 20, 8).get(0, 0).bg, theme.surface.primary.bg);
     assert.equal(screen.get(0, 0).bg, theme.surface.primary.bg);
-    assert.equal(screen.get(0, 6).fg, theme.border.primary.hex);
-    assert.equal(screen.get(0, 6).bg, theme.surface.secondary.bg);
-    assert.equal(screen.get(1, 6).fg, theme.surface.secondary.hex);
-    assert.equal(screen.get(1, 6).bg, theme.surface.secondary.bg);
-    assert.ok(screen.get(1, 6).modifiers?.includes('inverse'));
+    assert.equal(screen.get(0, 7).fg, theme.semantic.accent.hex);
+    assert.equal(screen.get(0, 7).bg, theme.surface.secondary.bg);
+    assert.equal(screen.get(1, 7).fg, theme.surface.secondary.hex);
+    assert.equal(screen.get(1, 7).bg, theme.surface.secondary.bg);
+    assert.equal(screen.get(7, 7).char, '▏');
   }
 });
 

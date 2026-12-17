@@ -1,13 +1,14 @@
 import {
-  boxSurface,
-  clipToWidth,
+  createSurface,
+  mix,
   defineBlock,
   graphemeWidth,
-  parseAnsiToSurface,
+  stringToSurface,
   segmentGraphemes,
   type BijouContext,
   type Surface,
 } from '@flyingrobots/bijou';
+import { cursorAlpha, type CursorAppearance } from '../ui/cursor-appearance.js';
 import type { KeyMsg } from '@flyingrobots/bijou-tui';
 
 export interface TextEntryDraft {
@@ -18,8 +19,14 @@ export interface TextEntryDraft {
 export function editDraft(draft: TextEntryDraft, { key, ctrl, alt, shift }: KeyMsg): TextEntryDraft {
   if (ctrl || alt) return draft;
 
+  if (key === 'enter' && shift) {
+    return { before: [...draft.before, '\n'], after: draft.after };
+  }
+
   const { before, after } = draft;
   const previous = before.at(-1);
+  const index = before.lastIndexOf('\n') + 1;
+  const end = after.indexOf('\n');
   const next = after[0];
   switch (key) {
     case 'left':
@@ -27,9 +34,10 @@ export function editDraft(draft: TextEntryDraft, { key, ctrl, alt, shift }: KeyM
     case 'right':
       return next === undefined ? draft : { before: [...before, next], after: after.slice(1) };
     case 'home':
-      return { before: [], after: [...before, ...after] };
+      return { before: before.slice(0, index), after: [...before.slice(index), ...after] };
     case 'end':
-      return { before: [...before, ...after], after: [] };
+      return end === -1 ? { before: [...before, ...after], after: [] }
+        : { before: [...before, ...after.slice(0, end)], after: after.slice(end) };
     case 'backspace':
       return { before: before.slice(0, -1), after };
     case 'delete':
@@ -43,21 +51,39 @@ export function editDraft(draft: TextEntryDraft, { key, ctrl, alt, shift }: KeyM
   }
 }
 
-function renderDraft({ before, after }: TextEntryDraft, width: number): string {
-  const next = after[0] ?? ' ';
-  const cursor = graphemeWidth(next) > width ? ' ' : next;
-  let remaining = width - graphemeWidth(cursor);
-  let start = before.length;
-  for (const grapheme of before.slice().reverse()) {
+const MAX_COMPOSER_ROWS = 6;
+
+function layoutDraft(draft: TextEntryDraft, width: number, maxRows: number, reserveBar: boolean) {
+  const lines: string[][] = [[]];
+  let column = 0;
+  function nextLine(): void {
+    lines.push([]);
+    if (lines.length > maxRows) lines.shift();
+    column = 0;
+  }
+  function add(grapheme: string): void {
+    if (/^[\r\n]+$/u.test(grapheme)) {
+      nextLine();
+      return;
+    }
     const size = graphemeWidth(grapheme);
-    if (size > remaining) break;
-    remaining -= size;
-    start -= 1;
+    if (column + size > width) nextLine();
+    lines.at(-1)?.push(size > width ? '�' : grapheme);
+    column += Math.min(size, width);
   }
 
-  const prefix = before.slice(start).join('');
-  const suffix = clipToWidth(after.slice(1).join(''), remaining);
-  return `${prefix}\x1b[7m${cursor}\x1b[27m${suffix}`;
+  for (const grapheme of draft.before) add(grapheme);
+  const next = draft.after[0];
+  if (column === width && (reserveBar || !next?.includes('\n'))) nextLine();
+  if (!reserveBar && next !== undefined && next !== '\n' && column + graphemeWidth(next) > width) nextLine();
+  const cursor = { row: lines.length - 1, column: Math.min(column, width - 1) };
+  if (reserveBar) add(' ');
+  // Preserve the cursor row while filling the remaining visible rows below it.
+  for (const grapheme of draft.after) {
+    if (lines.length === maxRows && (/^[\r\n]+$/u.test(grapheme) || column + graphemeWidth(grapheme) > width)) break;
+    add(grapheme);
+  }
+  return { lines, cursor };
 }
 
 function isDraft(value: unknown): value is TextEntryDraft {
@@ -72,6 +98,8 @@ interface TextEntryConfig {
   readonly ctx: BijouContext;
   readonly columns: number;
   readonly rows: number;
+  readonly cursor: CursorAppearance;
+  readonly cursorTime: number;
 }
 
 export const textEntryBlock = defineBlock<TextEntryConfig, Surface>({
@@ -81,28 +109,45 @@ export const textEntryBlock = defineBlock<TextEntryConfig, Surface>({
     family: 'text-entry',
     scale: 'control',
     modes: ['interactive'],
-    docs: { summary: 'Renders a focused single-line draft editor.' },
+    docs: { summary: 'Renders a focused prompt with a bounded multiline viewport.' },
     slots: [{ id: 'draft', required: true, description: 'Text on either side of the cursor.' }],
-    composedComponents: ['boxSurface()'],
   },
   render: ({ config, slots }) => {
     if (config === undefined) throw new Error('TextEntry requires editor state and terminal bounds.');
     const draft = slots?.['draft'];
     if (!isDraft(draft)) throw new Error('TextEntry requires a valid draft slot.');
     const { ctx, columns, rows } = config;
-    const hasBorder = columns >= 3 && rows >= 3;
-    const width = hasBorder ? columns - 2 : columns;
-    const line = parseAnsiToSurface(renderDraft(draft, width), width, 1);
+    const prefix = columns >= 3 ? '> ' : columns === 2 ? '>' : '';
+    const width = Math.max(1, columns - prefix.length);
+    const { lines, cursor } = layoutDraft(
+      draft, width, Math.max(1, Math.min(MAX_COMPOSER_ROWS, rows)), config.cursor.shape === 'bar',
+    );
     const field = ctx.surface('secondary');
-    line.fill({ char: ' ', fg: field.hex, bg: field.bg }, 0, 0, width, 1, { fg: true, bg: true });
-    const border = ctx.border('primary');
-    return {
-      output: hasBorder ? boxSurface(line, {
-        ctx,
-        width: columns,
-        bgToken: field,
-        borderToken: { ...border, bg: field.bg },
-      }) : line,
-    };
+    const accent = ctx.semantic('accent');
+    const output = stringToSurface(lines.map((line, index) =>
+      (index === 0 ? prefix : ' '.repeat(prefix.length)) + line.join('')).join('\n'), columns, lines.length);
+    output.fill({ char: ' ', fg: field.hex, bg: field.bg, empty: false, opacity: 1 },
+      0, 0, output.width, output.height, { fg: true, bg: true, alpha: true });
+    if (columns === 0) return { output: createSurface(0, 0) };
+    if (prefix !== '') output.set(0, 0, { char: '>', fg: accent.hex, bg: field.bg });
+
+    const x = cursor.column + prefix.length;
+    const cell = { ...output.get(x, cursor.row), fgRGB: undefined, bgRGB: undefined };
+    const opacity = cursorAlpha(config.cursor, config.cursorTime);
+    if (opacity > 0) {
+      const ink = mix({ hex: field.bg ?? field.hex }, accent, opacity).hex;
+      if (config.cursor.shape === 'box') {
+        const textInk = mix(field, { hex: field.bg ?? field.hex }, opacity).hex;
+        output.set(x, cursor.row, { ...cell, bg: ink, fg: textInk });
+      } else if (config.cursor.shape === 'underscore') {
+        const underlineInk = cell.char === ' ' ? ink : mix(field, accent, opacity).hex;
+        output.set(x, cursor.row, {
+          ...cell, char: cell.char === ' ' ? '▁' : cell.char, fg: underlineInk, modifiers: ['underline'],
+        });
+      } else {
+        output.set(x, cursor.row, { ...cell, char: cell.char === ' ' ? '▏' : cell.char, fg: ink });
+      }
+    }
+    return { output };
   },
 });

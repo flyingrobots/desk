@@ -49,6 +49,13 @@ impl DeskCore {
         }
     }
 
+    /// Sends a prompt through the Rust session and returns its accepted text.
+    #[wasm_bindgen(js_name = submitPrompt)]
+    pub fn submit_prompt(&mut self, text: String) -> Option<String> {
+        self.desk.dispatch(Command::SubmitPrompt(text));
+        self.desk.next_prompt()
+    }
+
     /// Takes the next event, or returns undefined when the queue is empty.
     #[wasm_bindgen(js_name = nextEvent)]
     pub fn next_event(&mut self) -> Option<DraftEvent> {

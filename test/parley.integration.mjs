@@ -103,7 +103,7 @@ test('live Desk writes one Parley-vous artifact per Echo commit even after a pub
     }
     send -- "i"
     expect {
-      -exact "┌" {}
+      -exact "▏" {}
       timeout { exit 92 }
       eof { exit 93 }
     }

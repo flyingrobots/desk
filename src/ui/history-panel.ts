@@ -126,7 +126,7 @@ export function createHistoryRenderer() {
     paintLine(screen, 'Records', 2, 1, primary);
     if (records.length === 0) {
       const message = snapshot?.status === 'ready' ? 'No records yet'
-        : snapshot?.status === 'missing' ? 'Shared history is off or absent'
+        : snapshot?.status === 'missing' ? 'No shared history found'
           : snapshot?.status === 'unavailable' ? 'Shared history could not be read' : 'Reading shared history…';
       paintLine(screen, message, 2, HEADER_ROWS, primary);
     }

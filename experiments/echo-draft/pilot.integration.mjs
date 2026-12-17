@@ -30,10 +30,10 @@ test('Desk renders the Echo reading and recovers a dropped publication without a
     await runtime.press('i');
     await runtime.press('D');
     assert.equal(runtime.model.text, 'D');
-    assert.match(runtime.frame.getRow(22).map(({ char }) => char).join(''), /^│D/u);
+    assert.match(runtime.frame.getRow(23).map(({ char }) => char).join(''), /^> D/u);
     await runtime.press('\x1b');
     await runtime.press('i');
-    assert.match(runtime.frame.getRow(22).map(({ char }) => char).join(''), /^│D/u);
+    assert.match(runtime.frame.getRow(23).map(({ char }) => char).join(''), /^> D/u);
     await runtime.press('\x7f');
     assert.equal(runtime.model.text, '');
     const changes = runtime.messages.filter(({ type }) => type === 'draft.changed');
@@ -65,7 +65,6 @@ test('stale and foreign bases refuse while unchanged text keeps the same commit'
     const committed = changes[1];
     replace(committed.basis, committed.text);
     assert.throws(() => replace(initial.basis, 'stale'), /stale or foreign/u);
-    assert.throws(() => replace(committed.basis, 'x'.repeat(256 * 1024 + 1)), /exceeds/u);
     assert.equal(changes.length, 2);
     replace(committed.basis, '');
     assert.throws(() => replace(initial.basis, 'ABA'), /stale or foreign/u);
@@ -96,4 +95,24 @@ test('replaying the same synthetic edits in fresh sessions reproduces commit IDs
     }
   }
   assert.deepEqual(replay(), replay());
+});
+
+test('a prompt beyond the Echo budget remains editable and submits through Rust without a tick artifact', () => {
+  const artifacts = [];
+  const engine = openEchoDraftEngine(bindings, 'normal', (artifact) => artifacts.push(artifact));
+  let reading;
+  const listener = engine.subscribeToDraft((latest) => { reading = latest; });
+  try {
+    const text = `first line\n${'x'.repeat(256 * 1024 + 1)}`;
+    engine.dispatch({ type: 'draft.replace', basis: reading.basis, text });
+    assert.equal(reading.text, text);
+    assert.equal(reading.commitId, undefined);
+    assert.deepEqual(engine.dispatch({ type: 'prompt.submit', text: reading.text }), { type: 'prompt.submitted', text });
+    engine.dispatch({ type: 'draft.replace', basis: reading.basis, text: '' });
+    assert.equal(reading.text, '');
+    assert.deepEqual(artifacts, []);
+  } finally {
+    listener.dispose();
+    engine.dispose();
+  }
 });

@@ -215,9 +215,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "desk-core"
+version = "0.1.0"
+dependencies = [
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "desk-echo-draft"
 version = "0.1.0"
 dependencies = [
+ "desk-core",
  "js-sys",
  "warp-wasm",
  "wasm-bindgen",

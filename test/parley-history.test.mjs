@@ -6,6 +6,7 @@ import test from 'node:test';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { mouseWheel, testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from '../dist/desk-app.js';
+import { DESK_CHARCOAL } from '../dist/ui/desk-theme.js';
 import { readParleyHistory } from '../dist/parley-history.js';
 
 const rowText = (frame, row) => frame.getRow(row).map(({ char }) => char).join('');
@@ -52,6 +53,7 @@ test('animates the history panel beside the editor and keeps older records ancho
   await runtime.resize(100, 24);
   await runtime.press('\x10');
   assert.equal(runtime.model.palette, undefined);
+  assert.equal(runtime.model.history.open, true);
   await runtime.press('\x1b[15~');
   assert.ok(runtime.model.palette);
   for (const key of 'parley') await runtime.press(key);
@@ -76,12 +78,12 @@ test('animates the history panel beside the editor and keeps older records ancho
   assert.match(rowText(runtime.frame, 4), /record-12/u);
 
   await runtime.press('i');
-  assert.equal(runtime.frame.get(49, 22).char, '│');
-  assert.equal(runtime.frame.get(50, 22).char, '│');
+  assert.equal(runtime.frame.get(49, 23).bg, DESK_CHARCOAL.surface.secondary.bg);
+  assert.equal(runtime.frame.get(50, 23).char, '│');
   await runtime.press('\x1b');
   await runtime.press('\x1b');
   await runtime.pulse(0.25);
   assert.doesNotMatch(rowText(runtime.frame, 1), /Records/u);
   await runtime.press('i');
-  assert.equal(runtime.frame.get(99, 22).char, '│');
+  assert.equal(runtime.frame.get(99, 23).bg, DESK_CHARCOAL.surface.secondary.bg);
 });

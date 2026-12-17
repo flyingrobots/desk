@@ -3,6 +3,8 @@
 
 use std::cell::Cell;
 
+use desk_core::{Command, Desk};
+
 use warp_wasm::trusted_edit_host::{Basis, EditSession, MAX_TEXT_BYTES, Refusal, View};
 use wasm_bindgen::prelude::*;
 
@@ -43,11 +45,18 @@ impl PilotReading {
     }
 }
 
+struct LocalDraft {
+    text: String,
+    revision: u64,
+}
+
 #[wasm_bindgen]
 pub struct PilotDraft {
     session: EditSession,
+    prompts: Desk,
     session_id: u64,
     attempts: u32,
+    local_draft: Option<LocalDraft>,
     stopped: bool,
 }
 
@@ -80,10 +89,18 @@ impl PilotDraft {
         read_complete(&session)?;
         Ok(Self {
             session,
+            prompts: Desk::default(),
             session_id,
             attempts: 0,
+            local_draft: None,
             stopped: false,
         })
+    }
+
+    #[wasm_bindgen(js_name = submitPrompt)]
+    pub fn submit_prompt(&mut self, text: String) -> Option<String> {
+        self.prompts.dispatch(Command::SubmitPrompt(text));
+        self.prompts.next_prompt()
     }
 
     pub fn read(&self) -> Result<PilotReading, JsError> {
@@ -91,6 +108,14 @@ impl PilotDraft {
             return Err(JsError::new(
                 "Echo pilot stopped with an unresolved outcome",
             ));
+        }
+        if let Some(local) = &self.local_draft {
+            return Ok(PilotReading {
+                basis: local_basis(self.session_id, local.revision),
+                text: local.text.clone(),
+                revision: local.revision,
+                commit_id: None,
+            });
         }
         let view = read_complete(&self.session)?;
         let history = self.session.history();
@@ -174,25 +199,38 @@ impl PilotDraft {
     }
 
     pub fn replace(&mut self, basis: &str, text: &str) -> Result<PilotReading, JsError> {
-        if self.stopped || self.attempts >= ATTEMPT_LIMIT {
+        if self.stopped {
             return Err(JsError::new("Echo pilot cannot accept another edit"));
         }
-        self.attempts += 1;
+        if let Some(local) = &mut self.local_draft {
+            if local_basis(self.session_id, local.revision) != basis {
+                return Err(stale_basis());
+            }
+            if local.text != text {
+                local.revision = next_local_revision(local.revision)?;
+                local.text = text.to_owned();
+            }
+            return self.read();
+        }
 
         let current = read_complete(&self.session)?;
         if self.basis_token(&current.basis) != basis {
-            return Err(JsError::new(
-                "Echo pilot refused a stale or foreign draft basis",
-            ));
-        }
-        if text.len() > MAX_TEXT_BYTES {
-            return Err(JsError::new(
-                "Echo pilot replacement exceeds the text limit",
-            ));
+            return Err(stale_basis());
         }
         if current.text == text {
             return self.read();
         }
+        if text.len() > MAX_TEXT_BYTES || self.attempts >= ATTEMPT_LIMIT {
+            // Echo's experiment is bounded. Keep accepting edits in Desk's Rust session
+            // after that boundary without creating or claiming additional Echo ticks.
+            let revision = u64::try_from(self.session.history().len()).map_err(js_error)?;
+            self.local_draft = Some(LocalDraft {
+                text: text.to_owned(),
+                revision: next_local_revision(revision)?,
+            });
+            return self.read();
+        }
+        self.attempts += 1;
 
         let commit = match self
             .session
@@ -228,4 +266,18 @@ impl PilotDraft {
             self.session_id, basis.worldline_tick, basis.digest
         )
     }
+}
+
+fn stale_basis() -> JsError {
+    JsError::new("Echo pilot refused a stale or foreign draft basis")
+}
+
+fn next_local_revision(revision: u64) -> Result<u64, JsError> {
+    revision
+        .checked_add(1)
+        .ok_or_else(|| JsError::new("Desk draft revision is exhausted"))
+}
+
+fn local_basis(session_id: u64, revision: u64) -> String {
+    format!("{session_id}:local:{revision}")
 }

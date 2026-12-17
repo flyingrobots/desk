@@ -5,7 +5,7 @@ import {
 } from '@flyingrobots/bijou-tui';
 import { editDraft } from './blocks/text-entry.js';
 import type { HistorySnapshot, ReadHistory } from './parley-history.js';
-import type { DeskEngine, DraftChanged } from './desk-engine.js';
+import type { DeskEngine, DraftChanged, PromptSubmitted } from './desk-engine.js';
 import { createWorkspaceSurface, lowerWorkspace, splitDraft } from './ui/bijou-workspace.js';
 import { drawDebugPalette, openDebugPalette, updateDebugPalette, type DeskView } from './ui/debug-palette.js';
 import { drawThemePlayground, scrollThemePlayground } from './ui/theme-playground.js';
@@ -13,10 +13,12 @@ import {
   createHistoryRenderer, historyScrollAmount, historyWidths, initialHistoryPanel, scrollHistory,
   slideHistory, updateHistory, type HistoryPanel,
 } from './ui/history-panel.js';
-import { createSettingsView } from './ui/settings.js';
+import { defaultCursor, type CursorAppearance } from './ui/cursor-appearance.js';
+import { drawPromptFlash, PROMPT_FLASH_SECONDS } from './ui/prompt-flash.js';
+import { createSettingsView, type CursorSetting } from './ui/settings.js';
 import { paintStarfield, STARFIELD_FRAME_SECONDS } from './ui/starfield.js';
 
-type Message = DraftChanged | FramedAppMsg<never> | { type: 'history.snapshot'; snapshot: HistorySnapshot };
+type Message = DraftChanged | PromptSubmitted | FramedAppMsg<CursorSetting> | { type: 'history.snapshot'; snapshot: HistorySnapshot };
 type InputAction = KeyMsg | 'open-editor' | 'close-editor' | 'settings';
 
 interface Model {
@@ -26,12 +28,14 @@ interface Model {
   basis?: string | undefined;
   cursor: number;
   editorLayer: number | undefined;
-  settings: FrameModel<true>;
+  settings: FrameModel<CursorAppearance>;
   view: DeskView;
   palette: CommandPaletteState | undefined;
   themeScroll: number;
   starTime: number;
   history: HistoryPanel;
+  cursorTime: number;
+  flash?: { text: string; age: number } | undefined;
 }
 
 export function createDeskApp(
@@ -72,7 +76,7 @@ export function createDeskApp(
       return [{
         columns: ctx.runtime.columns, rows: ctx.runtime.rows, text: '', cursor: 0,
         editorLayer: undefined, settings: settingsModel, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0,
-        history: initialHistoryPanel,
+        history: initialHistoryPanel, cursorTime: 0,
       }, [...commands, (emit) => engine.subscribeToDraft(emit)]];
     },
     update: (msg, model) => {
@@ -83,7 +87,15 @@ export function createDeskApp(
           historyPollTime += msg.dt;
           if (historyPollTime >= 0.75) refreshHistory(commands);
         }
-        const next = history === model.history ? model : { ...model, history };
+        let next = history === model.history ? model : { ...model, history };
+        if (model.flash !== undefined) {
+          const age = model.flash.age + msg.dt;
+          next = { ...next, flash: age >= PROMPT_FLASH_SECONDS ? undefined : { ...model.flash, age } };
+        }
+        const appearance = model.settings.pageModels['workspace'] ?? defaultCursor;
+        if (model.editorLayer !== undefined && appearance.blinkRate > 0) {
+          next = { ...next, cursorTime: model.cursorTime + msg.dt };
+        }
         if (next.view !== 'workspace' || next.settings.settingsOpen) return [next, commands];
         pendingStarTime += Math.min(msg.dt, 0.12);
         if (pendingStarTime < STARFIELD_FRAME_SECONDS) return [next, commands];
@@ -102,6 +114,9 @@ export function createDeskApp(
       }
       if (msg.type === 'draft.changed') {
         return [{ ...model, text: msg.text, basis: msg.basis, cursor: Math.min(model.cursor, msg.text.length) }, []];
+      }
+      if (msg.type === 'prompt.submitted') {
+        return [{ ...model, flash: { text: msg.text, age: 0 } }, []];
       }
       if (msg.type === 'history.snapshot') {
         historyReadPending = false;
@@ -122,6 +137,15 @@ export function createDeskApp(
       if (model.settings.settingsOpen) {
         const [settingsModel, commands] = settings.update(msg, model.settings);
         return [{ ...model, settings: settingsModel }, commands];
+      }
+
+      if (msg.ctrl && !msg.alt && msg.key === 'p') {
+        const open = !model.history.open;
+        const commands: Cmd<Message>[] = [];
+        if (open) refreshHistory(commands);
+        return [{
+          ...model, palette: undefined, view: 'workspace', history: { ...model.history, open },
+        }, commands];
       }
 
       if (model.palette !== undefined) {
@@ -174,7 +198,7 @@ export function createDeskApp(
         const editorLayer = input.push({
           handle: (key) => key.key === 'escape' && !key.ctrl && !key.alt ? 'close-editor' : key,
         }, { name: 'text-entry' });
-        return [{ ...model, editorLayer }, []];
+        return [{ ...model, editorLayer, cursorTime: 0 }, []];
       }
       if (action === 'close-editor' && model.editorLayer !== undefined) {
         input.remove(model.editorLayer);
@@ -182,10 +206,20 @@ export function createDeskApp(
       }
       if (typeof action !== 'object') return [model, []];
 
-      const edited = editDraft(splitDraft(model.text, model.cursor), action);
+      if (action.key === 'enter' && !action.ctrl && !action.alt && !action.shift) {
+        return [model, [() => {
+          const submitted = engine.dispatch({ type: 'prompt.submit', text: model.text });
+          if (submitted !== undefined) engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
+          return submitted;
+        }]];
+      }
+
+      const editingKey = action.ctrl && !action.alt && action.key === 'o'
+        ? { ...action, key: 'enter', ctrl: false, shift: true } : action;
+      const edited = editDraft(splitDraft(model.text, model.cursor), editingKey);
       const before = edited.before.join('');
       const text = before + edited.after.join('');
-      const next = { ...model, cursor: before.length };
+      const next = { ...model, cursor: before.length, cursorTime: 0 };
       if (text === model.text) return [next, []];
       return [next, [() => {
         engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
@@ -202,7 +236,11 @@ export function createDeskApp(
         : createWorkspaceSurface(activeContext, workspaceWidth, rows);
       if (model.view === 'workspace') {
         paintStarfield(activeContext, workspace, model.starTime);
-        if (editorLayer !== undefined) renderWorkspace(activeContext, workspaceWidth, rows, { draft: text }, cursor, workspace);
+        if (model.flash !== undefined) drawPromptFlash(activeContext, workspace, model.flash.text, model.flash.age);
+        if (editorLayer !== undefined) {
+          renderWorkspace(activeContext, workspaceWidth, rows, { draft: text }, cursor, workspace,
+            model.settings.pageModels['workspace'] ?? defaultCursor, model.cursorTime);
+        }
       }
       let screen = workspace;
       if (visible > 0 && model.view === 'workspace') {

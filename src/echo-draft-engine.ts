@@ -13,6 +13,7 @@ interface PilotDraft {
   read(): PilotReading;
   replace(basis: string, text: string): PilotReading;
   tickArtifact(index: number): unknown;
+  submitPrompt(text: string): string | undefined;
   free(): void;
 }
 
@@ -40,6 +41,10 @@ export function openEchoDraftEngine(
 
   return {
     dispatch(command) {
+      if (command.type === 'prompt.submit') {
+        const text = pilot.submitPrompt(command.text);
+        return text === undefined ? undefined : { type: 'prompt.submitted', text };
+      }
       if (command.basis === undefined) throw new Error('An Echo edit requires an observed basis.');
       try {
         let next = takeReading(pilot.replace(command.basis, command.text));
@@ -61,6 +66,7 @@ export function openEchoDraftEngine(
           }
         }
       }
+      return undefined;
     },
     subscribeToDraft(handler) {
       const subscription = bus.on((event) => {
@@ -103,5 +109,6 @@ function hasPilotDraft(module: unknown): module is { PilotDraft: new () => Pilot
     && 'read' in prototype && typeof prototype.read === 'function'
     && 'replace' in prototype && typeof prototype.replace === 'function'
     && 'tickArtifact' in prototype && typeof prototype.tickArtifact === 'function'
+    && 'submitPrompt' in prototype && typeof prototype.submitPrompt === 'function'
     && 'free' in prototype && typeof prototype.free === 'function';
 }
