@@ -1,6 +1,6 @@
 ---
 title: "RFC 0002: Event Bus"
-summary: "Define channels, message exchanges, and transport boundaries for Desk models, network traffic, and other consumers."
+summary: "Compose exchanges from one-way typed channels and keep model observation outside the bus."
 type: rfc
 status: proposed
 visibility: private
@@ -11,150 +11,182 @@ created: 2026-12-16T17:30:00-08:00
 
 **Status: Proposed for review**
 
-Give Desk a generic Event Bus for routing typed messages. A channel declares who sends and receives, what exchange it supports, and what delivery guarantees apply. Model changes, command handlers, and network traffic can use the same channel abstractions across separate bus instances.
+Desk’s Event Bus routes opaque typed messages through one-way channels. Model observation is a separate protocol that uses those channels to report committed changes. The application wires both together and passes each component only the Rust handles it needs. An observer receives changes through a subscriber handle. Publishing authority stays with the component that owns the model.
 
-Desk’s current Wasm bridge publishes draft updates to TypeScript. That is the first migration example. The [settings RFC](0001-settings.md) describes the next example, where a subscriber can follow one field, an instance, or a model type.
+## Four layers
 
-## Bus and adapter boundaries
+Start with modules in the existing Desk project. Messaging and observation can live under the same Rust crate, with the existing Wasm and TypeScript code serving as adapters and presentation. The composition root is where the application creates channels and connects the ports.
 
-The bus routes admitted messages. A Wasm adapter moves them between Rust and TypeScript, and a network adapter validates peer traffic and maps it to authorized local channels. The application explicitly connects routes across bus instances.
+| Layer | Owns |
+| --- | --- |
+| Messaging | Typed channels, admission, delivery, bounded buffering, and endpoint lifecycle. |
+| Observation | Model identity, revisions, committed field changes, mutation batches, atomic snapshots with stream positions, and projection recovery. |
+| Adapters | Boundary translation, validation, and explicit routing between bus instances. Wasm is the first adapter. Network adapters can later handle framing and multiplexing. |
+| Presentation | Views and interaction. Bijou’s runtime bus continues to handle terminal input and rendering messages. |
+
+_Table 1. Responsibilities by layer. The application connects the ports at startup._
 
 ```mermaid
 flowchart TD
-    Peer["Network peer"] <--> NetworkAdapter["Network adapter"]
-    NetworkAdapter <--> NetworkBus["Network bus"]
-    NetworkBus -->|Explicit route| AppBus["Application bus"]
-    AppBus --> Handler["Rust command handlers"]
-    Handler --> Model["Rust models"]
-    Model -->|Committed field changes| AppBus
-    AppBus --> WasmAdapter["Wasm adapter"]
-    WasmAdapter --> Consumers["TypeScript projections and other subscribers"]
+    subgraph Presentation["Presentation"]
+        View["Bijou views and runtime bus"]
+    end
+    subgraph Adapters["Adapters"]
+        Wasm["Wasm adapter"]
+        Network["Future network adapter"]
+    end
+    subgraph Observation["Observation"]
+        Service["Settings service and model"]
+        Stream["Snapshots and committed changes"]
+    end
+    subgraph Messaging["Messaging"]
+        Commands["Point-to-point command channel"]
+        Events["Fan-out event channel"]
+        Other["Other typed channels"]
+    end
+    Root["Application composition root"]
+    Root -.->|Injects endpoints| Wasm
+    Root -.->|Injects endpoints| Service
+    View -->|User intent| Wasm
+    Wasm -->|Send| Commands
+    Commands -->|Receive| Service
+    Service -->|After commit| Stream
+    Stream -->|Publish| Events
+    Events -->|Subscribe| Wasm
+    Wasm -->|Project state| View
+    Network -.->|Explicit route| Other
 ```
 
-_Figure 1. Network and application buses can share the same abstractions. Adapters own the boundaries they cross._
+_Figure 1. Desk composes its layers through scoped endpoints. The messaging layer treats model changes, chat messages, and completed jobs as typed payloads._
 
-Each bus instance can have its own lifecycle, capacity, and routing policy. Bijou’s runtime bus still handles terminal input and rendering messages inside the UI.
+Multiple independent bus instances can share these primitives. Routing between instances is explicit. A future network adapter can attach to its own bus and forward selected traffic to the application bus.
 
-## Channel contracts
+## Compose exchanges from one-way channels
 
-Direction, delivery, exchange, and transport sharing are independent properties. Request/reply is a bidirectional exchange that can use two one-way routes. A one-way channel can deliver a message to a single handler or fan it out to many subscribers.
+Messaging provides two primitive delivery shapes. A **point-to-point** channel delivers each admitted message to one consumer. A **fan-out** channel delivers a copy to each matching subscriber. Both move messages in one direction. Higher-level exchanges specify how several channels work together.
 
-| Dimension | Choices | Meaning |
+| Exchange | Composition | Additional contract |
 | --- | --- | --- |
-| Direction | One-way or bidirectional | Routes allow traffic in one direction or both. |
-| Delivery | Point-to-point or fan-out | One designated consumer receives a message, or every matching subscriber receives a copy. |
-| Exchange | Command, publish/subscribe, or request/reply | Send an instruction, distribute an event, or await a correlated reply. |
-| Transport | Dedicated or multiplexed | A connection carries one logical channel or several identified channels. |
+| Command | One point-to-point channel | Admission reports accepted or rejected. The handler owns the command’s effect. |
+| Publish/subscribe | One fan-out channel | The producer publishes once. Each matching subscription receives a copy. |
+| Request/reply | One request channel and one reply channel | Exactly one responder for each request. A correlation ID pairs a reply with its request. The caller’s deadline bounds the exchange. |
+| Duplex | Two opposing one-way channels | Each side has its own send and receive endpoints. |
+| Streaming response | One request channel and a correlated response stream | The exchange defines item order, completion, errors, and cancellation. |
+| Scatter/gather | A fan-out request and an explicit reply aggregator | The exchange specifies responder membership, reduction, deadline, and partial-failure rules. |
 
-_Table 1. Independent properties of channels, exchanges, and transport._
+_Table 2. Valid exchanges are built from one-way channels. Each exchange adds only the rules it needs._
 
-A one-way command reports whether it was accepted for delivery. A completed command may produce a domain event for interested subscribers. When the caller needs a result for that specific invocation, use request/reply. The handler contract declares the reply and error types.
-
-## Model events and subscriptions
-
-When a connected model changes, Rust emits a field-change event after committing the mutation. Each event carries the model type, instance ID, field path, effective value, and revision. Channel identity selects the delivery contract, while the path selects events within a channel.
-
-```mermaid
-flowchart LR
-    Model["Rust settings model"] --> Event["/settings/desk/appearance/theme"]
-    Event --> Channel["Model changes channel"]
-    Channel --> Type["/settings<br/>All settings instances"]
-    Channel --> Instance["/settings/desk<br/>All fields on one instance"]
-    Channel --> Field["/settings/desk/appearance/theme<br/>One field"]
-```
-
-_Figure 2. A single theme change reaches type, instance, and field subscribers._
-
-Match paths by segment. For example, a subscription to `/settings/desk` includes the theme event and excludes the sibling instance `/settings/desktop`. Each matching subscription receives one copy. Adapters share one segment encoding so instance IDs remain unambiguous.
-
-Model channels can offer an initial snapshot plus changes. Capture the snapshot and its position in the stream together, then deliver later events in order. A new instance subscriber receives the current values of all fields in scope. If one mutation changes several fields, the events share a revision and the stream marks the batch boundary so subscribers can apply the complete change together.
-
-## Request/reply and multiplexing
-
-A request carries a correlation ID. The reply carries that same ID and returns a value or an error. The caller has a deadline, and the adapter releases pending state on completion, cancellation, or disconnect. A late reply cannot complete a closed request.
+A request/reply contract has one designated responder. An exchange that contacts several responders must say which responses count and when gathering ends. Membership may be fixed at dispatch or governed by another explicit rule. Transport multiplexing can carry any of these logical channels over one connection without changing the exchange contract.
 
 ```mermaid
 sequenceDiagram
     participant Caller
-    participant Bus
+    participant Requests as Request channel
     participant Handler
-    Caller->>Bus: Request with correlation ID 42
-    Bus->>Handler: Deliver request 42
-    alt Reply arrives before deadline
-        Handler-->>Bus: Reply with ID 42
-        Bus-->>Caller: Complete request 42
-    else Deadline expires
-        Bus-->>Caller: Complete request 42 with timeout
-        Handler-->>Bus: Late reply 42
-        Note over Bus: Request 42 is already closed
-    end
+    participant Replies as Reply channel
+    Caller->>Requests: Request with correlation ID 42
+    Requests->>Handler: Deliver request 42
+    Handler->>Replies: Reply with correlation ID 42
+    Replies->>Caller: Complete request 42
+    Note over Caller,Replies: After timeout or cancellation a late reply cannot complete the request
 ```
 
-_Figure 3. A correlation ID links one caller to one result even when many requests are outstanding._
+_Figure 2. Request/reply composes two one-way channels with an explicit correlation rule._
 
-Multiplexing belongs to the transport adapter. Each frame carries the logical channel identity. On receipt, the adapter separates frames and routes each message according to its own channel contract.
+## Express authority with Rust handles
+
+The composition root creates and connects the channels. Components depend on their ports rather than receiving a bus-wide registry. These proposed signatures illustrate which operations each component is allowed to perform.
+
+```rust
+struct SettingsController {
+    commands: Sender<SettingsCommand>,
+}
+
+struct SettingsView {
+    changes: Subscriber<SettingsChange>,
+}
+
+struct SettingsService {
+    commands: Receiver<SettingsCommand>,
+    changes: Publisher<SettingsChange>,
+}
+
+// In the composition root
+let (commands, handler) = bus.command::<SettingsCommand>(command_capacity);
+let (changes, observers) = bus.fanout::<SettingsChange>(change_capacity);
+let controller = SettingsController { commands };
+let view = SettingsView { changes: observers.subscribe() };
+let service = SettingsService { commands: handler, changes };
+```
+
+_Listing 1. Illustrative Rust API. The service can receive commands and publish changes. The view can only subscribe to changes._
+
+Keep endpoint construction and privileged wiring outside component APIs. A controller can request changes through its sender. The settings service owns the model and the publisher. A view cannot obtain a publisher from its subscriber. A TypeScript adapter can expose an equally narrow subscription port across Wasm.
+
+## Observe models over messaging
+
+Observation owns the contract between a model and its projections. After a mutation commits, the protocol publishes a change with model type, instance ID, field path, effective value, and revision. Changes from one mutation share a revision and have an explicit batch boundary. Observation applies each batch together when a projection requires a consistent view.
+
+The bus can use a reusable **segment-prefix routing strategy** on message addresses. Observation chooses the model address format. For example, `/settings/desk` is an instance address and `/settings/desk/appearance/theme` is a field address. Matching compares whole segments, so `/settings/desktop` is a different instance.
 
 ```mermaid
 flowchart LR
-    Events["Event channel"] --> Send["Sending adapter"]
-    Requests["Request channel"] --> Send
-    Replies["Reply channel"] --> Send
-    Send --> Wire["One connection<br/>Frames identify their channel"]
-    Wire --> Receive["Receiving adapter"]
-    Receive --> Subscribers["Local subscribers"]
-    Receive --> Responder["Request handler"]
-    Receive --> Pending["Pending request by correlation ID"]
+    Model["Committed settings mutation"] --> Protocol["Observation builds a field-change event"]
+    Protocol --> Address["/settings/desk/appearance/theme"]
+    Address --> Route["Segment-prefix routing strategy"]
+    Route --> Type["/settings"]
+    Route --> Instance["/settings/desk"]
+    Route --> Field["/settings/desk/appearance/theme"]
 ```
 
-_Figure 4. Event, request, and reply channels share one connection while retaining their delivery and exchange rules._
+_Figure 3. Observation gives the address its model meaning. The routing strategy only compares address segments._
 
-## Delivery guarantees
+Observation captures a snapshot and its stream position atomically, then applies later changes in order. On a model subscription overrun, observation stops applying deltas and requires a fresh snapshot. Messaging reports the delivery gap through its generic overflow contract. Revision checks and snapshot retrieval stay in observation.
 
-Start with in-process delivery and bounded buffering. Each channel declares its capacity, overflow behavior, and lifecycle before accepting traffic.
+```mermaid
+stateDiagram-v2
+    [*] --> AwaitingSnapshot
+    AwaitingSnapshot --> FollowingChanges: Accept snapshot and position
+    FollowingChanges --> FollowingChanges: Apply next committed batch
+    FollowingChanges --> AwaitingSnapshot: Delivery gap
+    FollowingChanges --> [*]: Unsubscribe
+    AwaitingSnapshot --> [*]: Unsubscribe
+```
 
-| Concern | Proposed first behavior |
-| --- | --- |
-| Ordering | Preserve admission order per channel. Model revisions identify committed changes. Ordering across channels is independent. |
-| Backpressure | Reject new commands or requests when admission capacity is exhausted. A model subscriber that overruns its buffer needs a fresh snapshot before it applies more changes. |
-| Subscription lifecycle | Disposal stops future deliveries and releases the subscriber’s resources. Isolate a subscriber failure from other subscribers. |
-| Request lifecycle | Complete a request at most once. On disconnect, fail outstanding requests that depended on that connection. |
-| Network admission | Validate message types and authorize the peer’s routes before forwarding to a local bus. |
-| Recovery | Start with an in-memory bus and model snapshot recovery. Durable delivery and retransmission first need their own channel contracts. |
+_Figure 4. Projection recovery belongs to observation. The bus reports a delivery gap without knowing what the consumer does next._
 
-_Table 2. The first delivery guarantees and where they apply._
+## Delivery and first implementation
 
-These guarantees let a slow view recover its projection without weakening the command or network paths.
+Start with in-memory delivery. The messaging contract preserves admission order on a logical channel and defines queue capacity, admission rejection, and overrun notification. Different channels and bus instances have independent ordering. Adapters own transport behavior, including multiplexing and any future network admission or reconnect rules.
 
-## First implementation and review
+Implement point-to-point and fan-out channels with role-specific Rust endpoints, then put the draft model on the observation protocol across the existing Wasm bridge. The [settings RFC](0001-settings.md) provides the next consumer. Network implementation, streaming response, and scatter/gather can wait for a concrete caller.
 
-Build point-to-point commands and path-based model pub/sub over the existing Wasm bridge first. Migrate draft events, then wire settings. Define the request/reply and multiplexing contracts now and exercise them when Desk adds its first request/reply or network consumer.
+1. Deliver a non-model message through the same messaging primitives as a model change.
+2. Verify that observer code cannot obtain a publishing operation from its Rust endpoint.
+3. Verify type, instance, and field path matches, including exclusion of similarly named siblings.
+4. Join during a committed update and receive a consistent snapshot followed by later batches.
+5. Force a delivery gap and verify that observation recovers with a snapshot.
+6. Verify that Bijou’s runtime bus still routes terminal input and rendering independently.
 
-1. A committed Rust mutation reaches all three subscription scopes. A similarly named sibling receives no event.
-2. A subscriber joining during an update receives a consistent snapshot followed by later changes.
-3. A slow subscriber recovers from overflow, and disposal releases its resources.
-4. A test consumer with no terminal dependency uses the same bus contract.
-5. In the network slice, interleaved channels remain separate and replies arriving out of order complete the right requests.
-
-The decision for review is the first implementation boundary. The proposed slice proves the model stream and channel abstraction before bringing in a network transport.
+The first slice proves the boundary between the generic bus and the model-specific protocol over Wasm.
 
 ## Appendices
 
 ### Shared glossary
 
-Use these terms consistently across the model, UI, and network code.
-
 | Term | Meaning |
 | --- | --- |
-| Event Bus | An instance that routes typed messages according to declared channel contracts. |
-| Channel | A named logical route with a declared message type and delivery contract. |
-| Exchange | The interaction over one or more channels, such as publish/subscribe or request/reply. |
-| Subscription path | The scope of a model event subscription, from a model type to one field. |
-| Correlation ID | The identifier that ties a reply to its request. |
-| Multiplexing | Carrying several logical channels over a shared connection. |
-| Adapter | The component that translates and validates messages at a boundary. |
+| Model | The domain representation owned and changed by Rust. |
+| Observation | The protocol that exposes committed model changes and supplies consistent snapshots. |
+| Event Bus | An instance that routes typed messages under declared delivery contracts. |
+| Channel | A one-way typed route with point-to-point or fan-out delivery. |
+| Exchange | A communication pattern made from one or more channels. |
+| Endpoint | A typed handle that grants a specific operation, such as sending or subscribing. |
+| Composition root | Application startup code that creates channels and passes endpoints to components. |
+| Multiplexing | An adapter carrying multiple logical channels over one connection. |
 
-_Table 3. Vocabulary for the bus and its consumers._
+_Table 3. The terminology distinguishes the bus, the observation protocol, and the application’s wiring._
 
 ### Colophon
 
-Drafted on December 16, 2026 by Codex for human review. The current Wasm draft bridge is the existing reference point.
+Drafted on December 16, 2026 by Codex for human review. This RFC describes a proposed design. The existing Wasm draft bridge is the reference point for migration.
