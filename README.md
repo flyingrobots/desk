@@ -52,6 +52,12 @@ _Listing 1. Example profiles for locally installed Codex and Claude CLIs, plus a
 
 Choose a default under **F2 → Agents**. To override it for one prompt, start with the profile ID, such as `@codex Explain this test`. **Local preview** keeps ordinary prompts inside Desk. Agent Output streams the current run’s output. Press `Ctrl+X` to stop a running subprocess, or reopen its output from **F5 → Agent Output**. Desk runs one prompt at a time and keeps the most recent output in memory.
 
+## Shared chat and speech
+
+Desk starts a fresh subprocess for every agent prompt and saves the original prompt and completed reply in `$XDG_STATE_HOME/desk/chat.jsonl` (default `~/.local/state/desk/chat.jsonl`). Use `DESK_CHAT_LOG` to select a different file. Desk includes the previous 15 messages from this log in the next agent request, even when you switch agents or restart Desk.
+
+Desk reads completed replies aloud when it detects a ready local engine through AI-TTS. Use **F2 → Display → Read agent replies** to select an engine or turn speech off for the session. The reply stays centered while queued or playing, then fades. If AI-TTS is running without a ready engine, choose **Download Kokoro** to request local model setup. Install and start [AI-TTS](https://github.com/flyingrobots/AI-TTS) first on systems without the daemon.
+
 ## Parley-vous command-line output
 
 Build the writer from the local Parley-vous checkout with Bun after building Desk. The build uses `~/git/parley-vous` by default. Set `PARLEY_VOUS_ROOT` to select a different checkout. The integration was verified with Parley-vous at `7007ee0f`.

@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { appendChatMessage, chatLogPath, promptWithContext, readChatContext } from './node-chat.js';
 import { AGENT_OUTPUT_LIMIT, type AgentEvent, type AgentProfile, type Agents } from './agents.js';
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -40,7 +42,7 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
   const args = profile.input === 'argument' ? [...profile.args, prompt] : profile.args;
   const child = spawn(profile.command, args, { shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
   let output = '';
-  let response = '';
+  const response: string[] = [];
   let failure: string | undefined;
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
@@ -61,7 +63,7 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
   }
 
   child.stdout.setEncoding('utf8').on('data', (text: string) => {
-    response = (response + text).slice(0, AGENT_OUTPUT_LIMIT);
+    response.push(text);
     append(text);
   });
   child.stderr.setEncoding('utf8').on('data', append);
@@ -74,7 +76,7 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
     if (flushTimer !== undefined) clearTimeout(flushTimer);
     flush();
     emit({
-      type: 'agent.ended', response,
+      type: 'agent.ended', response: response.join(''),
       error: cancelled ? 'Stopped' : failure ?? (code === 0 ? undefined : `Agent exited with ${signal ?? code}.`),
     });
   });
@@ -91,7 +93,47 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
   };
 }
 
+function startChatAgent(path: string): Agents['start'] {
+  return (profile, prompt, emit) => {
+    const turn = randomUUID();
+    const agent = profile.id;
+    let child: ReturnType<typeof startAgent> | undefined;
+    let cancelled = false;
+
+    async function launch(): Promise<void> {
+      const recent = await readChatContext(path);
+      if (cancelled) return;
+      await appendChatMessage(path, { turn, role: 'user', agent, text: prompt });
+      if (cancelled) return;
+      child = startAgent(profile, promptWithContext(prompt, recent), (event) => {
+        if (event.type !== 'agent.ended' || event.error !== undefined || !event.response?.trim()) {
+          emit(event);
+          return;
+        }
+        void appendChatMessage(path, { turn, role: 'assistant', agent, text: event.response })
+          .then(() => emit(event), reportError);
+      });
+    }
+
+    function reportError(error: unknown): void {
+      if (cancelled && child === undefined) return;
+      emit({ type: 'agent.ended', error: error instanceof Error ? error.message : 'Desk chat failed.' });
+    }
+
+    void launch().catch(reportError);
+    return {
+      dispose() {
+        if (cancelled) return;
+        cancelled = true;
+        if (child === undefined) emit({ type: 'agent.ended', error: 'Stopped' });
+        else child.dispose();
+      },
+    };
+  };
+}
+
 export async function openAgents(): Promise<Agents> {
+  const start = startChatAgent(chatLogPath());
   const xdg = process.env['XDG_CONFIG_HOME'];
   const root = xdg && isAbsolute(xdg) ? xdg : join(homedir(), '.config');
   const configured = process.env['DESK_AGENTS_CONFIG'];
@@ -100,13 +142,13 @@ export async function openAgents(): Promise<Agents> {
     const config: unknown = JSON.parse(await readFile(path, 'utf8'));
     const profiles = parseAgentProfiles(config);
     const defaultAgent = isObject(config) ? config['defaultAgent'] : undefined;
-    if (defaultAgent === undefined) return { profiles, start: startAgent };
+    if (defaultAgent === undefined) return { profiles, start };
     if (typeof defaultAgent !== 'string' || !profiles.some(({ id }) => id === defaultAgent)) {
       throw new Error('defaultAgent must name a configured profile.');
     }
-    return { profiles, defaultAgent, start: startAgent };
+    return { profiles, defaultAgent, start };
   } catch (error) {
-    if (configured === undefined && isObject(error) && error['code'] === 'ENOENT') return { profiles: [], start: startAgent };
-    return { profiles: [], start: startAgent, configError: `Agent configuration: ${error instanceof Error ? error.message : 'unavailable'}` };
+    if (configured === undefined && isObject(error) && error['code'] === 'ENOENT') return { profiles: [], start };
+    return { profiles: [], start, configError: `Agent configuration: ${error instanceof Error ? error.message : 'unavailable'}` };
   }
 }

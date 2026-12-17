@@ -15,6 +15,10 @@ export interface SettingsPanel {
   readonly selected: number;
   readonly light: boolean;
   readonly fpsVisible: boolean;
+  readonly speechEngines?: readonly string[];
+  readonly speechEngine?: string | undefined;
+  readonly speechSetup?: boolean;
+  readonly speechStatus?: string | undefined;
   readonly agentNames: readonly string[];
   readonly agentModels?: ReadonlyMap<string, readonly string[]>;
   readonly modelChoices?: ReadonlyMap<string, string>;
@@ -90,7 +94,17 @@ function settingsSections(panel: SettingsPanel): PreferenceSection[] {
   }, {
     id: 'display',
     title: 'Display',
-    rows: [{ id: 'fps', label: 'FPS meter', kind: 'toggle', checked: panel.fpsVisible }],
+    rows: [{ id: 'fps', label: 'FPS meter', kind: 'toggle', checked: panel.fpsVisible },
+      ...(panel.speechEngines === undefined ? [] : [{
+        id: 'speech', label: 'Read agent replies', kind: 'choice' as const,
+        valueLabel: panel.speechEngine ?? 'Off',
+        ...(panel.speechStatus !== undefined ? { description: panel.speechStatus }
+          : panel.speechEngines.length > 0 ? {} : { description: 'Install or start AI-TTS to enable speech.' }),
+      }]),
+      ...(panel.speechSetup ? [{
+        id: 'speech-setup', label: 'Download Kokoro', valueLabel: 'Enter', kind: 'choice' as const,
+      }] : []),
+    ],
   }];
 }
 
@@ -106,6 +120,10 @@ function cycleChoice<T>(choices: readonly T[], current: T, direction: number): T
 
 function turnAngle(angle: number, direction: number): number {
   return ((angle + 15 * direction + 180 + 360) % 360) - 180;
+}
+
+export function selectedSetting(panel: SettingsPanel): string | undefined {
+  return settingsSections(panel).flatMap((section) => section.rows)[panel.selected]?.id;
 }
 
 export function settingsKey(panel: SettingsPanel, key: KeyMsg): SettingsPanel {
@@ -126,7 +144,7 @@ export function settingsKey(panel: SettingsPanel, key: KeyMsg): SettingsPanel {
   }
   const direction = key.key === 'left' ? -1 : 1;
   const { cursor, knot } = panel;
-  const id = settingsSections(panel).flatMap((section) => section.rows)[panel.selected]?.id;
+  const id = selectedSetting(panel);
   switch (id) {
     case 'agent': return {
       ...panel, agent: cycleChoice([undefined, ...panel.agentNames], panel.agent, direction),
@@ -139,6 +157,9 @@ export function settingsKey(panel: SettingsPanel, key: KeyMsg): SettingsPanel {
       const choice = cycleChoice(models, panel.modelChoices?.get(agent) ?? first, direction);
       return { ...panel, modelChoices: new Map(panel.modelChoices).set(agent, choice) };
     }
+    case 'speech': return {
+      ...panel, speechEngine: cycleChoice([undefined, ...(panel.speechEngines ?? [])], panel.speechEngine, direction),
+    };
     case 'fps': return { ...panel, fpsVisible: !panel.fpsVisible };
     case 'theme': return { ...panel, light: !panel.light };
     case 'cursor-rate': return {

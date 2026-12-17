@@ -1,3 +1,4 @@
+import type { Speech } from './speech.js';
 import { sanitizePlainTerminalText, stringToSurface, type BijouContext } from '@flyingrobots/bijou';
 import {
   createInputStack, isKeyMsg, isMouseMsg, isPulseMsg, isResizeMsg, quit,
@@ -19,14 +20,15 @@ import { drawBunnyFlyby } from './ui/bunny-flyby.js';
 import { drawPromptFlash, PROMPT_FLASH_SECONDS } from './ui/prompt-flash.js';
 import {
   drawSettings, initialSettings, moveSettings, selectSettingsRow, settingsContext,
-  settingsKey, settingsWidths, slideSettings, type SettingsPanel,
+  selectedSetting, settingsKey, settingsWidths, slideSettings, type SettingsPanel,
 } from './ui/settings.js';
 import { drawerProgress } from './ui/drawer-motion.js';
 import { arrivingKnotDistance, drawTorusKnot, KNOT_ARRIVAL_SECONDS, type BrailleMesh } from './ui/torus-knot.js';
 import { paintStarfield, STARFIELD_FRAME_SECONDS } from './ui/starfield.js';
 import { cycleView, dismissView, focusView, initialViewFocus, type ViewFocus } from './ui/view-focus.js';
 
-type Message = DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot };
+type SpeechEvent = { type: 'speech.done'; id: number; error?: string } | { type: 'speech.setup'; service?: Speech };
+type Message = SpeechEvent | DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot };
 type InputAction = KeyMsg | 'open-editor' | 'close-editor';
 
 interface Model {
@@ -50,7 +52,7 @@ interface Model {
   focus: ViewFocus;
   cursorTime: number;
   composerProgress: number;
-  flash?: { text: string; age: number } | undefined;
+  flash?: { text: string; age: number; speechId?: number } | undefined;
 }
 
 function drawerLayout(columns: number, settings: SettingsPanel, history: HistoryPanel) {
@@ -67,13 +69,16 @@ function drawerLayout(columns: number, settings: SettingsPanel, history: History
 
 export function createDeskApp(
   ctx: BijouContext, engine: DeskEngine, readHistory: ReadHistory = async () => ({ status: 'missing' }),
-  agents?: Agents, bunny?: BrailleMesh,
+  agents?: Agents, bunny?: BrailleMesh, speech?: Speech,
 ): App<Model, Message> {
   const renderWorkspace = lowerWorkspace();
   let activeContext = settingsContext(ctx, initialSettings.light);
   let fpsElapsed = 0;
   let renderedFrames = 0;
   let pendingStarTime = 0;
+  let speechService = speech;
+  const speechLifetime = new AbortController();
+  let nextSpeechId = 0;
   let activeAgent: { dispose(): void } | undefined;
   const renderHistory = createHistoryRenderer();
   let historyPollTime = 0;
@@ -113,12 +118,17 @@ export function createDeskApp(
       return [{
         columns: ctx.runtime.columns, rows: ctx.runtime.rows, text: '', cursor: 0,
         editorLayer: undefined, settings: {
-          ...initialSettings, agentNames: agents?.profiles.map(({ id }) => id) ?? [], agentConfigError: agents?.configError,
+          ...initialSettings,
+          ...(speech === undefined ? {} : {
+            speechEngines: speech.engines, speechEngine: speech.engines[0],
+            speechSetup: speech.available && speech.engines.length === 0,
+          }),
+          agentNames: agents?.profiles.map(({ id }) => id) ?? [], agentConfigError: agents?.configError,
           agent: agents?.defaultAgent,
           agentModels: new Map(agents?.profiles.flatMap(({ id, models }) => models === undefined ? [] : [[id, models]])),
         }, agentOffset: 0, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, knotArrivalTime: 0,
         history: initialHistoryPanel, focus: initialViewFocus, cursorTime: 0, composerProgress: 0,
-      }, [(emit) => engine.subscribeToDraft(emit), () => ({ dispose: () => activeAgent?.dispose() })]];
+      }, [(emit) => engine.subscribeToDraft(emit), () => ({ dispose: () => { activeAgent?.dispose(); speechLifetime.abort(); } })]];
     },
     update: (msg, model) => {
       if (isPulseMsg(msg)) {
@@ -138,7 +148,7 @@ export function createDeskApp(
             renderedFrames = 0;
           }
         }
-        if (model.flash !== undefined) {
+        if (model.flash !== undefined && model.flash.speechId === undefined) {
           const age = model.flash.age + msg.dt;
           next = { ...next, flash: age >= PROMPT_FLASH_SECONDS ? undefined : { ...model.flash, age } };
         }
@@ -166,6 +176,21 @@ export function createDeskApp(
           history: resizeHistory(model.history, msg.rows),
         }, []];
       }
+      if (msg.type === 'speech.done') {
+        if (model.flash?.speechId !== msg.id) return [model, []];
+        return [{
+          ...model, flash: { text: model.flash.text, age: 0 },
+          settings: { ...model.settings, speechStatus: msg.error },
+        }, []];
+      }
+      if (msg.type === 'speech.setup') {
+        if (msg.service !== undefined) speechService = msg.service;
+        const engines = msg.service?.engines ?? [];
+        return [applySettings(model, {
+          ...model.settings, speechEngines: engines, speechEngine: engines[0],
+          speechSetup: engines.length === 0, speechStatus: engines.length === 0 ? 'Kokoro setup incomplete.' : undefined,
+        }), []];
+      }
       if (msg.type === 'agent.output' || msg.type === 'agent.ended') {
         const run = model.agentRun;
         if (!run?.running) return [model, []];
@@ -176,16 +201,31 @@ export function createDeskApp(
         const response = msg.error === undefined
           ? sanitizePlainTerminalText(msg.response ?? '', { preserveNewlines: true }).trim()
           : '';
-        const flash = model.view === 'workspace' && response !== ''
-          ? { text: `[AI] ${run.id}\n${response}`, age: 0 }
-          : model.flash;
+        const flash = response !== '' ? { text: `[AI] ${run.id}\n${response}`, age: 0 } : undefined;
+        const engine = model.settings.speechEngine;
+        const service = speechService;
+        const speechId = ++nextSpeechId;
+        const commands: Cmd<Message>[] = [];
+        if (flash !== undefined && engine !== undefined && service !== undefined) {
+          commands.push((emit) => {
+            void service.speak(`desk-${run.id}`, response, engine, speechLifetime.signal).then(
+              () => emit({ type: 'speech.done', id: speechId }),
+              () => emit({ type: 'speech.done', id: speechId, error: 'AI-TTS playback unavailable.' }),
+            );
+            return undefined;
+          });
+        }
         const view = msg.error !== undefined && model.view === 'workspace' ? 'agent-output' : model.view;
-        return [{ ...model, view, flash, agentRun: { ...run, running: false, error: msg.error } }, []];
+        return [{
+          ...model, view, flash: flash === undefined ? model.flash : { ...flash, ...(commands.length ? { speechId } : {}) },
+          agentRun: { ...run, running: false, error: msg.error },
+        }, commands];
       }
       if (msg.type === 'draft.changed') {
         return [{ ...model, text: msg.text, basis: msg.basis, cursor: Math.min(model.cursor, msg.text.length) }, []];
       }
       if (msg.type === 'prompt.submitted') {
+        if (model.flash?.speechId !== undefined) return [model, []];
         return [{ ...model, flash: { text: msg.text, age: 0 } }, []];
       }
       if (msg.type === 'history.snapshot') {
@@ -252,6 +292,19 @@ export function createDeskApp(
       }
 
       if (active === 'settings') {
+        const service = speechService;
+        if (msg.key === 'enter' && !msg.ctrl && !msg.alt && selectedSetting(model.settings) === 'speech-setup'
+          && service !== undefined) {
+          return [applySettings(model, { ...model.settings, speechSetup: false, speechStatus: 'Downloading Kokoro…', selected: model.settings.selected - 1 }), [
+            (emit) => {
+              void service.setup().then(
+                (ready) => emit({ type: 'speech.setup', service: ready }),
+                () => emit({ type: 'speech.setup' }),
+              );
+              return undefined;
+            },
+          ]];
+        }
         return [applySettings(model, settingsKey(model.settings, msg)), []];
       }
 
@@ -339,6 +392,7 @@ export function createDeskApp(
         if (notice !== undefined || profile === undefined || agents === undefined) {
           return [{ ...model, view: 'agent-output', agentNotice: notice }, []];
         }
+        if (model.flash?.speechId !== undefined) return [model, []];
         if (model.editorLayer !== undefined) input.remove(model.editorLayer);
         const launch: Cmd<Message> = (emit) => {
           try {
@@ -389,7 +443,9 @@ export function createDeskApp(
         drawTorusKnot(activeContext, workspace, model.starTime, {
           ...knot, distance: arrivingKnotDistance(knot.distance, model.knotArrivalTime),
         });
-        if (model.flash !== undefined) drawPromptFlash(activeContext, workspace, model.flash.text, model.flash.age);
+      }
+      if (model.flash !== undefined && (model.view === 'workspace' || model.flash.speechId !== undefined)) {
+        drawPromptFlash(activeContext, workspace, model.flash.text, model.flash.age);
       }
       if (model.view !== 'theme-playground' && model.composerProgress > 0) {
         renderWorkspace(activeContext, layout.workspace, rows, { draft: text }, cursor, workspace,

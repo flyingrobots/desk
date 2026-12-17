@@ -3,6 +3,7 @@ import { run } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from './desk-app.js';
 import { readParleyHistory } from './parley-history.js';
 import { openBunnyMesh } from './node-bunny.js';
+import { openSpeech } from './node-speech.js';
 import { openAgents } from './node-agents.js';
 import { openDraftEngine } from './open-draft-engine.js';
 import { createDeskInputNormalizer } from './ui/terminal-keys.js';
@@ -31,11 +32,11 @@ export async function runDesk(emitTick?: TickArtifactSink): Promise<void> {
         },
       },
     };
-    const [agents, bunny] = await Promise.all([openAgents(), openBunnyMesh()]);
+    const [agents, bunny, speech] = await Promise.all([openAgents(), openBunnyMesh(), openSpeech()]);
     const interactive = base.mode === 'interactive';
     if (interactive) base.io.write('\x1b[>1u\x1b[>4;1m');
     try {
-      await run(createDeskApp(ctx, engine, readParleyHistory, agents, bunny), { ctx, mouse: true, mouseMode: 'drag' });
+      await run(createDeskApp(ctx, engine, readParleyHistory, agents, bunny, speech), { ctx, mouse: true, mouseMode: 'drag' });
     } finally {
       if (interactive) base.io.write('\x1b[<1u\x1b[>4;0m');
     }

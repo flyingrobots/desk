@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -32,13 +32,18 @@ test('agent profiles reject ambiguous IDs and validate executable arguments', ()
 test('Desk routes a per-message override to a real local subprocess and streams its output', { timeout: 5000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'desk-agent-test-'));
   const config = join(root, 'agents.json');
+  const log = join(root, 'chat.jsonl');
+  const previousLog = process.env.DESK_CHAT_LOG;
   const previous = process.env.DESK_AGENTS_CONFIG;
   t.after(async () => {
     if (previous === undefined) delete process.env.DESK_AGENTS_CONFIG;
     else process.env.DESK_AGENTS_CONFIG = previous;
+    if (previousLog === undefined) delete process.env.DESK_CHAT_LOG;
+    else process.env.DESK_CHAT_LOG = previousLog;
     await rm(root, { recursive: true, force: true });
   });
   process.env.DESK_AGENTS_CONFIG = config;
+  process.env.DESK_CHAT_LOG = log;
   await writeFile(config, JSON.stringify({ agents: [
     { id: 'echo', command: process.execPath, args: ['-e', 'process.stdin.pipe(process.stdout)'] },
     { id: 'arg', command: process.execPath, args: ['-e', 'process.stderr.write("diagnostic\\n"); process.stdout.write("Reply: " + process.argv[1])', '--'], input: 'argument' },
@@ -47,6 +52,17 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   assert.equal(loaded.configError, undefined);
   let ended;
   const finished = new Promise((resolve) => { ended = resolve; });
+  let finishSpeaking;
+  const spoken = new Promise((resolve) => { finishSpeaking = resolve; });
+  const spokenReplies = [];
+  const speech = {
+    available: true,
+    engines: ['test-engine'],
+    async speak(source, text, engine) {
+      spokenReplies.push({ source, text, engine });
+      await spoken;
+    },
+  };
   const ctx = initDefaultContext();
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     ...loaded,
@@ -56,11 +72,12 @@ test('Desk routes a per-message override to a real local subprocess and streams 
         if (event.type === 'agent.ended') ended(event);
       });
     },
-  }), { ctx, pulseFps: false });
+  }, undefined, speech), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
   await runtime.press('\x1bOQ');
   await runtime.press('\x1b[F');
+  await runtime.press('\x1b[A');
   await runtime.press('\x1b[A');
   await runtime.press('\r');
   assert.equal(runtime.model.settings.agent, 'echo');
@@ -80,15 +97,39 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   assert.equal(runtime.model.flash.text, '[AI] arg\nReply: hello $(date)');
   const frame = Array.from({ length: 24 }, (_, row) => runtime.frame.getRow(row).map(({ char }) => char).join(''));
   assert.match(frame.join('\n'), /Reply: hello \$\(date\)/u);
+  assert.deepEqual(spokenReplies, [{ source: 'desk-arg', text: 'Reply: hello $(date)', engine: 'test-engine' }]);
+  await runtime.pulse(3);
+  assert.equal(runtime.model.flash.age, 0);
+  finishSpeaking();
+  await runtime.settle();
+  await runtime.pulse(3);
+  assert.equal(runtime.model.flash, undefined);
 
-  const echo = loaded.profiles.find(({ id }) => id === 'echo');
+  const readLog = async () => (await readFile(log, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+  const [user, assistant] = await readLog();
+  assert.equal(user.text, 'hello $(date)');
+  assert.equal(assistant.text, 'Reply: hello $(date)');
+  assert.equal(user.turn, assistant.turn);
+  const earlier = Array.from({ length: 15 }, (_, index) => ({
+    turn: String(index), role: 'user', agent: 'older', text: `Earlier ${index}`,
+  }));
+  await writeFile(log, [...earlier, user, assistant].map((entry) => JSON.stringify(entry)).join('\n') + '\n');
+  const reopened = await openAgents();
+  const echo = reopened.profiles.find(({ id }) => id === 'echo');
   let echoed = '';
   const result = await new Promise((resolve) => {
-    loaded.start(echo, 'line one\nline two', (event) => {
+    reopened.start(echo, 'line one\nline two', (event) => {
       if (event.type === 'agent.output') echoed += event.text;
       else resolve(event);
     });
   });
   assert.equal(result.error, undefined);
-  assert.equal(echoed, 'line one\nline two');
+  const payload = JSON.parse(echoed.split('\n\n')[1]);
+  assert.equal(payload.current.text, 'line one\nline two');
+  assert.equal(payload.history.length, 15);
+  assert.equal(payload.history[0].text, 'Earlier 2');
+  assert.equal(payload.history.at(-1).text, 'Reply: hello $(date)');
+  const entries = await readLog();
+  assert.equal(entries.at(-2).text, 'line one\nline two');
+  assert.equal(entries.at(-1).text, echoed);
 });
