@@ -277,6 +277,8 @@ const SPEAKER_SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧',
 interface KnotSpeakerStatus {
   readonly preparing?: string | undefined;
   readonly speaking?: string | undefined;
+  readonly working?: string | undefined;
+  readonly messageCount: number;
   readonly queued?: string | undefined;
   readonly level: number;
 }
@@ -298,6 +300,7 @@ export function drawKnotPair(
   const preparing = speakerKnot(status.preparing);
   const speakingKnot = speakerKnot(status.speaking);
   const queued = speakerKnot(status.queued);
+  const working = speakerKnot(status.working);
   const accent = ctx.semantic('accent').hex;
   const primary = ctx.surface('primary');
 
@@ -315,6 +318,13 @@ export function drawKnotPair(
     drawBrailleMesh(ctx, screen, time, pose, index === 0 ? knotMesh : cinquefoil,
       { left: left + index * (width + gap), top, width, height }, 0, speaking ? 0.25 + 0.75 * status.level : 0);
     if (top === 0 || width < 8) return;
+    if (index === working) {
+      const dots = '.'.repeat(1 + Math.floor(seconds * 4) % 3);
+      const text = `Working${dots}`;
+      const line = stringToSurface(text, text.length, 1);
+      line.fill({ char: ' ', fg: accent, bg: primary.bg }, 0, 0, text.length, 1, { fg: true, bg: true });
+      screen.blit(line, left + index * (width + gap) + Math.max(0, Math.floor((width - text.length) / 2)), top + height);
+    }
     const spinner = SPEAKER_SPINNER[Math.floor(seconds * 10) % SPEAKER_SPINNER.length] ?? '⠋';
     const marker = index === preparing ? spinner : index === queued ? '☝' : undefined;
     if (marker !== undefined) {
@@ -325,8 +335,16 @@ export function drawKnotPair(
   }
   draw(0);
   draw(1);
+  if (status.messageCount > 0 && top > 1) {
+    const text = `${status.messageCount} ${status.messageCount === 1 ? 'message' : 'messages'} queued`;
+    if (text.length <= screen.width) {
+      const line = stringToSurface(text, text.length, 1);
+      line.fill({ char: ' ', fg: primary.hex, bg: primary.bg }, 0, 0, text.length, 1, { fg: true, bg: true });
+      screen.blit(line, Math.floor((screen.width - text.length) / 2), 1);
+    }
+  }
   if (status.queued !== undefined && top > 1 && screen.width >= 14) {
-    const current = status.preparing ?? status.speaking;
+    const current = status.working ?? status.preparing ?? status.speaking;
     const order = current === undefined ? `1. ${status.queued}` : `1. ${current}  2. ${status.queued}`;
     const label = `Speaking order  ${order}`;
     const text = label.length <= screen.width ? label : order;

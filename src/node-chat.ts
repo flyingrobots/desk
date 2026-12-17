@@ -71,7 +71,7 @@ export function promptWithContext(prompt: string, recent: readonly ChatMessage[]
     + 'Your reply will be read aloud, so use natural spoken prose unless the user asks for another format.\n\n';
   const messages = recent.map(({ role, agent, text }) => ({ role, agent, text }));
   const instruction = followUp
-    ? 'Give a second perspective on the current user message. The other Desk agent has already replied. You may address them directly or answer the user. Add something distinct.'
+    ? 'Give a second perspective on the current user message. The other Desk agent has already replied. You may address them directly or answer the user. Add something distinct. If you have nothing to add, return exactly [PASS].'
     : 'Answer the current user message. Earlier Desk chat messages are context.';
   return setting + instruction + '\n\n'
     + JSON.stringify({ history: messages, current: { role: 'user', text: prompt } });

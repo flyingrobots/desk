@@ -54,7 +54,7 @@ Choose a default under **F2 → Agents**. To override it for one prompt, start w
 
 ## Shared chat and speech
 
-When Codex and `agy` are both configured and one is selected in Settings, unaddressed prompts alternate between them. Address one with `@codex`, `@agy`, or its name followed by a comma. Use `@both` for two replies in sequence. The second agent sees the first reply and can respond to it.
+When Codex and `agy` are both configured and one is selected in Settings, both get a turn on unaddressed prompts and alternate who goes first. The second agent can pass when it has nothing to add. Address one with `@codex`, `@agy`, or its name followed by a comma. Use `@both` for two replies in sequence. The second agent sees the first reply and can respond to it. Press Enter during work or speech to send your message to the queue. Desk submits queued messages in order after the current exchange.
 
 Desk starts a fresh subprocess for every agent prompt and saves the original prompt and completed reply in `$XDG_STATE_HOME/desk/chat.jsonl` (default `~/.local/state/desk/chat.jsonl`). Use `DESK_CHAT_LOG` to select a different file. Desk includes the previous 15 messages from this log in the next agent request, even when you switch agents or restart Desk.
 

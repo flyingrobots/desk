@@ -150,10 +150,20 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   assert.equal(entries.at(-1).text, echoed);
 });
 
-test('Desk alternates open prompts and sequences both agents within one turn', async (t) => {
+test('Desk queues messages during speech and gives both room agents a turn', async (t) => {
   const ctx = initDefaultContext();
   const calls = [];
   const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  let finishSpeech;
+  const speech = {
+    engines: ['test'],
+    canInstallKokoro: false,
+    speak(_source, text, _engine, _signal, level, caption) {
+      caption(text);
+      level(0.5);
+      return new Promise((resolve) => { finishSpeech = resolve; });
+    },
+  };
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles, defaultAgent: 'codex',
     start(profile, prompt, emit, priorTurn) {
@@ -161,42 +171,46 @@ test('Desk alternates open prompts and sequences both agents within one turn', a
       calls.push({ id: profile.id, prompt, priorTurn, turnId, emit });
       return { turnId, dispose() {} };
     },
-  }), { ctx, pulseFps: false });
+  }, undefined, speech), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+
   async function submit(prompt) {
     await runtime.press('i');
     for (const key of prompt) await runtime.press(key);
     await runtime.press('\r');
   }
-  async function finish() {
-    calls.at(-1).emit({ type: 'agent.ended', response: 'The stars are out.' });
-    await runtime.settle();
-  }
 
-  await submit('first');
-  await finish();
-  await submit('Codex, direct');
-  await finish();
-  await submit('second');
-  await finish();
-  await runtime.resize(100, 24);
-  await submit('@both together');
-  await runtime.pulse(0.1);
   const rowText = (row) => runtime.frame.getRow(row).map(({ char }) => char).join('');
+  await submit('first');
+  await runtime.pulse(0.1);
   assert.match(rowText(0), /Speaking order  1\. codex  2\. agy/u);
   assert.match(rowText(Math.floor(24 * 0.27) - 1), /☝/u);
-  await finish();
-  assert.deepEqual(calls.map(({ id }) => id), ['codex', 'codex', 'agy', 'codex']);
-  await runtime.pulse(1);
-  assert.equal(calls.length, 4);
+  assert.match(rowText(24 - Math.floor(24 * 0.27)), /Working\./u);
+
+  calls[0].emit({ type: 'agent.ended', response: 'The stars are out.' });
+  await runtime.settle();
+  const impulse = Math.abs(runtime.model.spinImpulse[0]);
+  assert.ok(impulse > 0);
+  await submit('Codex, direct');
+  await submit('second');
+  await runtime.pulse(0.1);
+  assert.match(rowText(1), /2 messages queued/u);
+  assert.equal(calls.length, 1);
+  assert.ok(Math.abs(runtime.model.spinImpulse[0]) < impulse);
+  finishSpeech();
+  await runtime.settle();
   await runtime.pulse(3);
-  assert.equal(calls.length, 5);
-  assert.doesNotMatch(rowText(0), /Speaking order/u);
-  const [first, second] = calls.slice(-2);
-  assert.equal(second.id, 'agy');
-  assert.equal(second.prompt, 'together');
-  assert.equal(second.priorTurn, first.turnId);
-  await finish();
+  assert.deepEqual(calls.map(({ id, prompt }) => [id, prompt]), [['codex', 'first'], ['agy', 'first']]);
+  assert.equal(calls[1].priorTurn, calls[0].turnId);
+  calls[1].emit({ type: 'agent.ended' });
+  await runtime.settle();
   await runtime.pulse(3);
-  assert.equal(calls.length, 5);
+  assert.equal(calls[2].prompt, 'direct');
+  assert.equal(calls[2].id, 'codex');
+  calls[2].emit({ type: 'agent.ended' });
+  await runtime.settle();
+  await runtime.pulse(0.1);
+  assert.equal(calls[3].prompt, 'second');
+  assert.equal(calls[3].id, 'agy');
 });

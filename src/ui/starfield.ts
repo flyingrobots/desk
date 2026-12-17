@@ -28,10 +28,10 @@ function seedStars(): Star[] {
 const stars = seedStars();
 
 /** Paints a slow perspective flight, inspired by Bijou's Star Field demo. */
-export function paintStarfield(ctx: BijouContext, surface: Surface, elapsed: number): void {
+export function paintStarfield(ctx: BijouContext, surface: Surface, elapsed: number, seed = 0): void {
   const { width, height } = surface;
   const count = Math.max(12, Math.ceil((width * height) / 20));
-  const dots = new Map<number, { mask: number; depth: number }>();
+  const dots = new Map<number, { mask: number; depth: number; twinkle: boolean }>();
   const flight = elapsed / FLIGHT_SECONDS;
   for (const star of stars.slice(0, count)) {
     const phase = (star.phase + flight) % 1;
@@ -46,15 +46,36 @@ export function paintStarfield(ctx: BijouContext, surface: Surface, elapsed: num
     dots.set(index, {
       mask: (previous?.mask ?? 0) | bit,
       depth: Math.min(previous?.depth ?? 1, depth),
+      twinkle: (previous?.twinkle ?? false) || (star.phase < 0.07 && Math.sin(elapsed * 2.8 + star.phase * 100) > 0.84),
     });
   }
 
   const faint = ctx.border('muted').hex;
   const near = ctx.semantic('muted').hex;
-  for (const [index, { mask, depth }] of dots) {
+  const bright = ctx.surface('primary').hex;
+  for (const [index, { mask, depth, twinkle }] of dots) {
     surface.set(index % width, Math.floor(index / width), {
       char: String.fromCharCode(0x2800 + mask),
-      fg: depth > 0.65 ? faint : near,
+      fg: twinkle ? bright : depth > 0.65 ? faint : near,
+    }, { char: true, fg: true });
+  }
+
+  const interval = 23;
+  const streak = Math.floor(elapsed / interval);
+  const phase = (elapsed % interval - 6) / 0.75;
+  if (phase < 0 || phase > 1 || width < 12 || height < 6) return;
+  const offset = (Math.imul(seed ^ streak, 0x85ebca6b) >>> 0) / 0x100000000;
+  const direction = (streak + seed) % 2 === 0 ? 1 : -1;
+  const headX = Math.round(width * (0.1 + 0.4 * offset + phase * 0.28));
+  const headY = height * (0.05 + offset * 0.08 + phase * 0.11);
+  for (let tail = 5; tail >= 0; tail -= 1) {
+    const position = headX - tail;
+    const x = direction > 0 ? position : width - position - 1;
+    const y = Math.round(headY - tail * 0.38);
+    if (x < 0 || x >= width || y < 0 || y >= height) continue;
+    surface.set(x, y, {
+      char: tail === 0 ? '✦' : tail < 3 ? '⠒' : '⠂',
+      fg: tail === 0 ? bright : tail < 3 ? near : faint,
     }, { char: true, fg: true });
   }
 }

@@ -110,6 +110,10 @@ function startChatAgent(path: string): Agents['start'] {
           emit(event);
           return;
         }
+        if (priorTurn !== undefined && event.response.trim() === '[PASS]') {
+          emit({ type: 'agent.ended' });
+          return;
+        }
         void appendChatMessage(path, { turn, role: 'assistant', agent, text: event.response })
           .then(() => emit(event), reportError);
       });

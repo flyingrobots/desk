@@ -16,7 +16,7 @@ import {
   createHistoryRenderer, historyKey, historyMouse, historyWidths, initialHistoryPanel, resizeHistory,
   slideHistory, updateHistory, type HistoryPanel,
 } from './ui/history-panel.js';
-import { drawBunnyFlyby } from './ui/bunny-flyby.js';
+import { drawMeshFlyby } from './ui/bunny-flyby.js';
 import { drawPromptFlash, PROMPT_FLASH_SECONDS, readingSeconds } from './ui/prompt-flash.js';
 import {
   drawSettings, initialSettings, moveSettings, selectSettingsRow, settingsContext,
@@ -49,6 +49,8 @@ interface Model {
   themeScroll: number;
   starTime: number;
   speechRotation: readonly [number, number];
+  spinImpulse: readonly [number, number];
+  queuedMessages: readonly { text: string; selected?: string | undefined }[];
   speechLevel?: number | null | undefined;
   knotArrivalTime: number;
   history: HistoryPanel;
@@ -72,7 +74,7 @@ function drawerLayout(columns: number, settings: SettingsPanel, history: History
 
 export function createDeskApp(
   ctx: BijouContext, engine: DeskEngine, readHistory: ReadHistory = async () => ({ status: 'missing' }),
-  agents?: Agents, bunny?: BrailleMesh, speech?: Speech, bunnySeed = 0,
+  agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0,
 ): App<Model, Message> {
   const renderWorkspace = lowerWorkspace();
   let activeContext = settingsContext(ctx, initialSettings.light);
@@ -83,6 +85,7 @@ export function createDeskApp(
   const speechLifetime = new AbortController();
   let nextSpeechId = 0;
   let activeAgent: ReturnType<Agents['start']> | undefined;
+  let captionCount = 0;
   let nextSpeaker: string | undefined;
   let followUp: { profile: AgentProfile; prompt: string; priorTurn?: string } | undefined;
   const codex = agents?.profiles.find(({ id }) => id === 'codex');
@@ -142,6 +145,52 @@ export function createDeskApp(
     },
   }, { name: 'workspace' });
 
+  function submitPrompt(model: Model, text: string, selected: string | undefined, clearDraft: boolean): [Model, Cmd<Message>[]] {
+    const { id: addressed, prompt } = routePrompt(text, undefined);
+    const alternate = addressed === undefined && codex !== undefined && agy !== undefined
+      && (selected === codex.id || selected === agy.id);
+    const both = (addressed === 'both' || alternate) && codex !== undefined && agy !== undefined;
+    const id = alternate ? nextSpeaker ?? selected : both ? (selected === agy.id ? agy.id : codex.id) : addressed ?? selected;
+    if (id === undefined) {
+      return [{ ...model, view: 'workspace' }, [() => {
+        const submitted = engine.dispatch({ type: 'prompt.submit', text: prompt });
+        if (submitted !== undefined && clearDraft) engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
+        return submitted;
+      }]];
+    }
+    const profile = agents?.profiles.find((candidate) => candidate.id === id);
+    const notice = model.agentRun?.running ? 'An agent is already running.'
+      : profile === undefined ? `Unknown agent: @${id}` : prompt.trim() === '' ? 'Enter a prompt for the agent.' : undefined;
+    if (notice !== undefined || profile === undefined || agents === undefined) {
+      return [{ ...model, view: 'agent-output', agentNotice: notice }, []];
+    }
+    if (clearDraft && model.editorLayer !== undefined) input.remove(model.editorLayer);
+    const launch: Cmd<Message> = (emit) => {
+      try {
+        const submitted = engine.dispatch({ type: 'prompt.submit', text: prompt });
+        if (submitted === undefined) return { type: 'agent.ended', error: 'Rust declined the prompt.' };
+        if (clearDraft) engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
+        const result = launchAgent(configuredAgent(profile, model.settings), submitted.text, emit);
+        const other = id === 'agy' ? codex : agy;
+        if (alternate) nextSpeaker = other?.id;
+        if (both && other !== undefined && activeAgent !== undefined) {
+          const priorTurn = activeAgent.turnId;
+          followUp = {
+            profile: configuredAgent(other, model.settings), prompt: submitted.text,
+            ...(priorTurn === undefined ? {} : { priorTurn }),
+          };
+        }
+        return result;
+      } catch (error) {
+        return { type: 'agent.ended', error: error instanceof Error ? error.message : 'Agent could not start.' };
+      }
+    };
+    return [{
+      ...model, view: 'workspace', flash: undefined, editorLayer: clearDraft ? undefined : model.editorLayer, agentOffset: 0, agentNotice: undefined,
+      agentRun: { id, output: '', running: true },
+    }, [launch]];
+  }
+
   return {
     init: () => {
       warmSpeech(speech?.engines[0]);
@@ -156,7 +205,7 @@ export function createDeskApp(
           agentNames: agents?.profiles.map(({ id }) => id) ?? [], agentConfigError: agents?.configError,
           agent: agents?.defaultAgent,
           agentModels: new Map(agents?.profiles.flatMap(({ id, models }) => models === undefined ? [] : [[id, models]])),
-        }, agentOffset: 0, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, speechRotation: [0, 0], knotArrivalTime: 0,
+        }, agentOffset: 0, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, speechRotation: [0, 0], spinImpulse: [0, 0], queuedMessages: [], knotArrivalTime: 0,
         history: initialHistoryPanel, focus: initialViewFocus, cursorTime: 0, composerProgress: 0,
       }, [(emit) => engine.subscribeToDraft(emit), () => ({ dispose: () => { activeAgent?.dispose(); speechLifetime.abort(); } })]];
     },
@@ -189,6 +238,13 @@ export function createDeskApp(
           commands.push((emit) => launchAgent(profile, prompt, emit, priorTurn));
           next = { ...next, view: 'workspace', agentRun: { id: profile.id, output: '', running: true } };
         }
+        const queued = next.queuedMessages[0];
+        if (queued !== undefined && followUp === undefined && next.flash?.speechId === undefined && !next.agentRun?.running) {
+          const [updated, launches] = submitPrompt({ ...next, queuedMessages: next.queuedMessages.slice(1) },
+            queued.text, queued.selected, false);
+          next = updated;
+          commands.push(...launches);
+        }
         const composerProgress = drawerProgress(model.editorLayer !== undefined, model.composerProgress, msg.dt);
         if (composerProgress !== model.composerProgress) next = { ...next, composerProgress };
         const appearance = model.settings.cursor;
@@ -206,10 +262,15 @@ export function createDeskApp(
         pendingStarTime = 0;
         const [left, right] = next.speechRotation;
         const boost = next.speechLevel === undefined ? 0 : (next.speechLevel ?? 0.45) * pendingFrame * 3;
+        const decay = Math.exp(-2.8 * pendingFrame);
+        const [leftImpulse, rightImpulse] = next.spinImpulse;
+        const impulseStep = (1 - decay) / 2.8;
         const agySpeaking = next.agentRun?.id === 'agy';
         return [{
           ...next, starTime,
-          speechRotation: agySpeaking ? [left, right + boost] : [left + boost, right],
+          spinImpulse: [leftImpulse * decay, rightImpulse * decay],
+          speechRotation: [left + leftImpulse * impulseStep + (agySpeaking ? 0 : boost),
+            right + rightImpulse * impulseStep + (agySpeaking ? boost : 0)],
         }, commands];
       }
       if (isResizeMsg(msg)) {
@@ -224,7 +285,13 @@ export function createDeskApp(
         const flash = model.flash;
         if (flash === undefined || flash.speechId !== msg.id) return [model, []];
         if (msg.type === 'speech.caption') {
-          return [{ ...model, flash: { ...flash, caption: msg.text, progress: undefined, age: 0 } }, []];
+          const sample = (Math.imul(bunnySeed ^ ++captionCount, 0x9e3779b1) >>> 0) / 0x100000000;
+          const impulse = (sample < 0.5 ? -1 : 1) * (2 + 5 * Math.abs(sample - 0.5));
+          const [left, right] = model.spinImpulse;
+          return [{
+            ...model, spinImpulse: model.agentRun?.id === 'agy' ? [left, right + impulse] : [left + impulse, right],
+            flash: { ...flash, caption: msg.text, progress: undefined, age: 0 },
+          }, []];
         }
         if (msg.type === 'speech.level') {
           return [{ ...model, speechLevel: msg.level, flash: { ...flash, progress: msg.progress } }, []];
@@ -440,52 +507,17 @@ export function createDeskApp(
       if (typeof action !== 'object') return [model, []];
 
       if (action.key === 'enter' && !action.ctrl && !action.alt && !action.shift) {
-        const { id: addressed, prompt } = routePrompt(model.text, undefined);
-        const selected = model.settings.agent;
-        const alternate = addressed === undefined && codex !== undefined && agy !== undefined
-          && (selected === codex.id || selected === agy.id);
-        const both = addressed === 'both' && codex !== undefined && agy !== undefined;
-        const id = both ? (selected === agy.id ? agy.id : codex.id)
-          : addressed ?? (alternate ? nextSpeaker ?? selected : selected);
-        if (id === undefined) {
-          return [{ ...model, view: 'workspace' }, [() => {
-            const submitted = engine.dispatch({ type: 'prompt.submit', text: prompt });
-            if (submitted !== undefined) engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
-            return submitted;
+        if (model.text.trim() === '') return [model, []];
+        if (model.agentRun?.running || model.flash?.speechId !== undefined || followUp !== undefined || model.queuedMessages.length > 0) {
+          if (model.editorLayer !== undefined) input.remove(model.editorLayer);
+          return [{
+            ...model, editorLayer: undefined, queuedMessages: [...model.queuedMessages, { text: model.text, selected: model.settings.agent }],
+          }, [() => {
+            engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
+            return undefined;
           }]];
         }
-        const profile = agents?.profiles.find((candidate) => candidate.id === id);
-        const notice = model.agentRun?.running ? 'An agent is already running.'
-          : profile === undefined ? `Unknown agent: @${id}` : prompt.trim() === '' ? 'Enter a prompt for the agent.' : undefined;
-        if (notice !== undefined || profile === undefined || agents === undefined) {
-          return [{ ...model, view: 'agent-output', agentNotice: notice }, []];
-        }
-        if (model.flash?.speechId !== undefined || followUp !== undefined) return [model, []];
-        if (model.editorLayer !== undefined) input.remove(model.editorLayer);
-        const launch: Cmd<Message> = (emit) => {
-          try {
-            const submitted = engine.dispatch({ type: 'prompt.submit', text: prompt });
-            if (submitted === undefined) return { type: 'agent.ended', error: 'Rust declined the prompt.' };
-            engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
-            const result = launchAgent(configuredAgent(profile, model.settings), submitted.text, emit);
-            const other = id === 'agy' ? codex : agy;
-            if (alternate) nextSpeaker = other?.id;
-            if (both && other !== undefined && activeAgent !== undefined) {
-              const priorTurn = activeAgent.turnId;
-              followUp = {
-                profile: configuredAgent(other, model.settings), prompt: submitted.text,
-                ...(priorTurn === undefined ? {} : { priorTurn }),
-              };
-            }
-            return result;
-          } catch (error) {
-            return { type: 'agent.ended', error: error instanceof Error ? error.message : 'Agent could not start.' };
-          }
-        };
-        return [{
-          ...model, view: 'workspace', flash: undefined, editorLayer: undefined, agentOffset: 0, agentNotice: undefined,
-          agentRun: { id, output: '', running: true },
-        }, [launch]];
+        return submitPrompt(model, model.text, model.settings.agent, true);
       }
 
       const editingKey = action.ctrl && !action.alt && action.key === 'o'
@@ -510,16 +542,18 @@ export function createDeskApp(
           ? drawAgentOutput(activeContext, layout.workspace, rows, model.agentRun, model.agentOffset, model.agentNotice)
           : createWorkspaceSurface(activeContext, layout.workspace, rows);
       if (model.view === 'workspace') {
-        paintStarfield(activeContext, workspace, model.starTime);
-        if (bunny !== undefined) drawBunnyFlyby(activeContext, workspace, model.starTime, bunny, bunnySeed);
+        paintStarfield(activeContext, workspace, model.starTime, bunnySeed);
+        drawMeshFlyby(activeContext, workspace, model.starTime, flybys, bunnySeed);
         const knot = model.settings.knot;
         const agent = model.agentRun;
         const flash = model.flash;
-        const preparing = agent?.running || (flash?.speechId !== undefined && flash.caption === undefined);
+        const preparing = flash?.speechId !== undefined && flash.caption === undefined;
         drawKnotPair(activeContext, workspace, model.starTime, {
           ...knot, distance: arrivingKnotDistance(knot.distance, model.knotArrivalTime),
         }, model.speechRotation, {
           preparing: preparing ? agent?.id : undefined,
+          working: agent?.running ? agent.id : undefined,
+          messageCount: model.queuedMessages.length,
           speaking: model.speechLevel === undefined ? undefined : agent?.id,
           queued: followUp?.profile.id,
           level: model.speechLevel === null ? 0.58 + 0.34 * Math.sin(model.starTime * 13) : model.speechLevel ?? 0,
