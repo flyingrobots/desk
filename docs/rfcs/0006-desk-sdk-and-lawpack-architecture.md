@@ -1,8 +1,8 @@
 ---
 title: "RFC 0006: Desk SDK and Lawpack Architecture"
 summary: "Let agents publish reusable Ambyte modules and compose independently verified tools through typed, bounded pipelines."
-type: decision
-status: draft
+type: rfc
+status: accepted
 visibility: private
 authors: [James Ross]
 created: 2026-12-16
@@ -11,13 +11,13 @@ related: [0002-event-bus.md, 0003-echo-application-execution.md, 0004-model-obse
 
 # RFC 0006 · Desk SDK and Lawpack Architecture
 
-**Proposed for review**
+**Accepted.** The [ratification record](desk-sdk-ratification-decision.md) records the approved scope and remaining gates.
 
 Ada builds a tool that selects unresolved tasks. Ben builds one that groups tasks by owner. A third agent, Cleo, needs a list of each owner’s outstanding work. Can Cleo write the connection between the two tools and leave both implementations alone?
 
 Unix gives us a useful convention. Write a program that does one job well and make its output useful to the next program. Desk can carry that convention into Ambyte by making the value, its bounds and its meaning explicit at each connection.
 
-**Decision requested.** Adopt a Desk SDK built from application-owned lawpacks, importable pure Ambyte modules and a scoped catalog of executable tools. Prove source composition first. Charter an Ambyte design experiment for typed composition of separately compiled operations. Limit that experiment to pure stages over finite values. Require a separate decision before introducing live reads, effects or streams into pipelines.
+**Decision.** Adopt a Desk SDK built from application-owned lawpacks, importable pure Ambyte modules and a scoped catalog of executable tools. Prove source composition first. Charter an Ambyte design experiment for typed composition of separately compiled operations. Limit that experiment to pure stages over finite values. Require a separate decision before introducing live reads, effects or streams into pipelines.
 
 ## Contents
 
@@ -182,6 +182,8 @@ For a linear plan, add the conservative work bounds of every occurrence plus val
 
 Start with a straight line of leaf operations. A composed plan can be saved and executed as a tool. Using one plan inside another is a later extension requiring transitive expansion, cycle detection and aggregate accounting. No parallel branches, automatic retries or unbounded streams in the first version.
 
+**Composition must be closed under the same contractual obligations as its constituents.** A successfully verified composition SHOULD expose the same operation contract as a primitive executable, making it eligible for further composition. Nested composition MUST preserve dependency identity, aggregate resource accounting, authority requirements and failure attribution. The companion Ambyte proposal must carry this long-term requirement so a shared library can accumulate reusable compositions.
+
 ## 6. Who implements the extension
 
 The extension spans the compiler, target tooling, host, and Desk.
@@ -233,7 +235,7 @@ _Table 9.1. Evidence required before adopting each kind of composition._
 
 Retain source or protected references, pins, compiler and provider versions, diagnostic spans, stage invocation counts and output comparisons. Measure composition cost separately from execution cost. Run the same inputs through direct calls and the plan. Explain every difference.
 
-**Recommended scope.** Authorize Gates 0–2 and a companion Ambyte language proposal for Gates 3–4. Decide the plan representation and runtime implementation after reviewing the first evidence. The pilot succeeds only if a third agent can solve a new problem without copying either contributor’s implementation.
+**Authorized scope.** Run Gates 0–2, beginning with the pinned Ambyte/Echo compatibility witness in Gate 0. Draft the companion Ambyte language proposal for Gates 3–4. Implementation of Gates 3–4 remains pending that proposal. The pilot succeeds only if a third agent can solve a new problem without copying either contributor’s implementation.
 
 ## Appendices
 
@@ -249,7 +251,7 @@ This draft reviews pinned contracts. No compilation, provider compatibility or a
 
 ### Colophon
 
-Written by James Ross on December 16, 2026. Codex (GPT-6) prepared the editorial formatting for review. The proposal and its experiment gates remain drafts.
+Written by James Ross on December 16, 2026. Codex (GPT-6) prepared the editorial formatting for review. The ratification record documents the approval and implementation gates.
 
 [^source-1]: [1] “Ambyte README,” pinned source revision. [Online]. Available via the [source permalink](https://github.com/ambyte-lang/ambyte/blob/f3f7bf12c818f30f5e3195595ce9eca9ccc89f12/README.md).
 
