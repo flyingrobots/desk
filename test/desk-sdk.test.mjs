@@ -78,26 +78,24 @@ test('project collaboration uses the invoking profile and preserves the original
   assert.equal((await new PureTools(kit, root, 'another').project.read()).files.length, 0);
 });
 
-test('Echo scopes file writes and supplies the retained attachment for reads', { skip: !kit }, async t => {
+test('agents invoke the compiled std.files lawpack and read retained source', { skip: !kit }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'desk-files-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const tools = new PureTools(kit, root);
-  const save = { action: 'create', name: 'save', summary: 'Save a project file',
-    source: 'intent fileWrite(input: sdk.File) returns sdk.File profile sdk.compute basis none budget <= sdk.budget { return input; }' };
-  const input = { path: 'notes/one.txt', revision: 0, text: 'rm -rf is text' };
-  await call(tools, 'codex', { ...save, input });
+  const files = (session, actor, ...input) => call(session, actor, { action: 'use', name: 'std-files', input });
+  const path = 'notes/one.txt';
+  const create = { op: 'create', path, text: 'rm -rf is text' };
+  await files(tools, 'codex', create);
   const reader = new PureTools(kit, root);
-  const read = { action: 'create', name: 'read', summary: 'Read a project file',
-    source: 'intent fileRead(input: sdk.File) returns sdk.File profile sdk.compute basis none budget <= sdk.budget { return input; }',
-    input: { path: input.path } };
-  assert.match((await call(reader, 'agy', read)).output, /rm -rf is text/u);
-  const use = { action: 'use', name: 'save', input };
-  await assert.rejects(call(reader, 'codex', use), /revision/u);
-  await assert.rejects(call(reader, 'agy', { ...use, input: { ...input, revision: 1 } }), /author/u);
+  assert.match((await files(reader, 'agy', { op: 'read', path })).output, /rm -rf is text/u);
+  const edit = { ...create, op: 'replace', revision: 1 };
+  await assert.rejects(files(reader, 'codex', { ...edit, revision: 2 }), /revision/u);
+  await assert.rejects(files(reader, 'agy', edit), /authority/u);
   for (const path of ['/tmp/x', '../x', 'a/../x', 'a//x', 'C:\\x']) {
-    await assert.rejects(call(reader, 'codex', { ...use, input: { ...input, path } }), /footprint/u);
-    await assert.rejects(call(reader, 'agy', { action: 'use', name: 'read', input: { path } }), /footprint/u);
+    await assert.rejects(files(reader, 'codex', { ...create, path }), /footprint/u);
+    await assert.rejects(files(reader, 'agy', { op: 'read', path }), /footprint/u);
   }
-  const source = await call(reader, 'agy', { action: 'use', name: 'read', input: { path: 'save.ambyte' } });
-  assert.match(source.output, /intent fileWrite/u);
+  await call(reader, 'codex', example);
+  const source = await files(reader, 'agy', { op: 'read', path: 'plan-time.ambyte' });
+  assert.match(source.output, /intent plan/u);
 });

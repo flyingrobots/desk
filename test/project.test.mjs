@@ -51,3 +51,43 @@ test('project history publishes only newly committed ticks and excludes private 
   assert.deepEqual(published, next.ticks);
   assert.doesNotMatch(JSON.stringify(published), /private text/u);
 });
+
+test('Ada and Ben recover independent programs after a historical fork', { skip: !kit }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-fork-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = new Project(root, kit);
+  const program = n => `intent value(input: U64) returns U64 profile sdk.compute basis none budget <= sdk.budget { let n = ${n}u64; return n; }`;
+  await project.change('ada', { action: 'create', name: 'plan', source: program(1) });
+  await project.change('ada', { action: 'edit', name: 'plan', revision: 1, source: program(2) });
+  await project.change('ben', { action: 'fork', name: 'plan', revision: 1, target: 'forecast' });
+  await project.change('ben', { action: 'edit', name: 'forecast', revision: 1, source: program(3) });
+  const before = await project.change('ada', { action: 'edit', name: 'plan', revision: 2, source: program(4) });
+  const recovered = await new Project(root, kit).read();
+  assert.deepEqual(recovered, before);
+  assert.deepEqual(recovered.history.map(f => [f.source, f.creator, f.author, f.owner]), [
+    [program(1), 'ada', 'ada', 'ada'], [program(2), 'ada', 'ada', 'ada'],
+    [program(1), 'ben', 'ben', 'ben'], [program(3), 'ben', 'ben', 'ben'], [program(4), 'ada', 'ada', 'ada'],
+  ]);
+  const [a, b, c, d, e] = recovered.history.map(f => f.attachment);
+  assert.deepEqual([b.parent, c.parent, d.parent, e.parent], [a.commit, a.commit, c.commit, b.commit]);
+});
+
+test('file overlay publishes once, rolls back on refusal and keeps delegated authorship', { skip: !kit }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-overlay-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = new Project(root, kit, 'desk', undefined, (actor, path) => actor === 'ben' && path === 'notes.txt');
+  const path = 'notes.txt';
+  const create = { op: 'create', path, text: 'hello' };
+  const read = { op: 'read', path };
+  const result = await project.transact('ada', [create, read]);
+  assert.equal(result[1].text, 'hello');
+  assert.equal((await project.read()).ticks.length, 1);
+  const edit = { op: 'replace', path, revision: 1, text: 'edited' };
+  await assert.rejects(project.transact('ben', [edit, create]), /already exists/u);
+  assert.equal((await project.read()).ticks.length, 1);
+  await project.transact('ben', [edit, read]);
+  const recovered = await new Project(root, kit).read();
+  assert.equal(recovered.ticks.length, 2);
+  const file = recovered.files[0];
+  assert.deepEqual([file.creator, file.author, file.owner, file.source], ['ada', 'ben', 'ada', 'edited']);
+});
