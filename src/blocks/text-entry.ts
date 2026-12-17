@@ -93,6 +93,16 @@ export const textEntryBlock = defineBlock<TextEntryConfig, Surface>({
     const hasBorder = columns >= 3 && rows >= 3;
     const width = hasBorder ? columns - 2 : columns;
     const line = parseAnsiToSurface(renderDraft(draft, width), width, 1);
-    return { output: hasBorder ? boxSurface(line, { ctx, width: columns }) : line };
+    const field = ctx.surface('secondary');
+    line.fill({ char: ' ', fg: field.hex, bg: field.bg }, 0, 0, width, 1, { fg: true, bg: true });
+    const border = ctx.border('primary');
+    return {
+      output: hasBorder ? boxSurface(line, {
+        ctx,
+        width: columns,
+        bgToken: field,
+        borderToken: { ...border, bg: field.bg },
+      }) : line,
+    };
   },
 });

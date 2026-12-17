@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { BIJOU_DARK, BIJOU_LIGHT, cloneContextWithTheme } from '@flyingrobots/bijou';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
-import { lowerWorkspace } from '../dist/ui/bijou-workspace.js';
+import { createWorkspaceSurface, lowerWorkspace } from '../dist/ui/bijou-workspace.js';
 import { workspaceScene } from '../dist/ui/workspace.scene.js';
 
 test('lowers the draft binding to the bottom text-entry block', () => {
@@ -15,4 +16,20 @@ test('lowers the draft binding to the bottom text-entry block', () => {
 
 test('rejects a workspace scene without a draft binding', () => {
   assert.throws(() => lowerWorkspace({ ...workspaceScene, bindings: [] }), /requires a draft binding/);
+});
+
+test('uses the active theme for the canvas, editor, and focused text', () => {
+  const base = initDefaultContext();
+  const render = lowerWorkspace();
+  for (const theme of [BIJOU_DARK, BIJOU_LIGHT]) {
+    const ctx = cloneContextWithTheme(base, theme);
+    const screen = render(ctx, 20, 8, { draft: 'Hello' }, 0);
+    assert.equal(createWorkspaceSurface(ctx, 20, 8).get(0, 0).bg, theme.surface.primary.bg);
+    assert.equal(screen.get(0, 0).bg, theme.surface.primary.bg);
+    assert.equal(screen.get(0, 6).fg, theme.border.primary.hex);
+    assert.equal(screen.get(0, 6).bg, theme.surface.secondary.bg);
+    assert.equal(screen.get(1, 6).fg, theme.surface.secondary.hex);
+    assert.equal(screen.get(1, 6).bg, theme.surface.secondary.bg);
+    assert.ok(screen.get(1, 6).modifiers?.includes('inverse'));
+  }
 });

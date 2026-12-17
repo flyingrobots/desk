@@ -1,11 +1,11 @@
-import { createSurface, type BijouContext } from '@flyingrobots/bijou';
+import type { BijouContext } from '@flyingrobots/bijou';
 import {
   createInputStack, isFrameScopedMsg, isKeyMsg, isPageScopedMsg, isResizeMsg, quit,
   type App, type FrameModel, type FramedAppMsg, type KeyMsg,
 } from '@flyingrobots/bijou-tui';
 import { editDraft } from './blocks/text-entry.js';
 import type { DeskEngine, DraftChanged } from './desk-engine.js';
-import { lowerWorkspace, splitDraft } from './ui/bijou-workspace.js';
+import { createWorkspaceSurface, lowerWorkspace, splitDraft } from './ui/bijou-workspace.js';
 import { createSettingsView } from './ui/settings.js';
 
 type Message = DraftChanged | FramedAppMsg<never>;
@@ -22,8 +22,8 @@ interface Model {
 
 export function createDeskApp(ctx: BijouContext, engine: DeskEngine): App<Model, Message> {
   const renderWorkspace = lowerWorkspace();
-  let editorContext = ctx;
-  const settings = createSettingsView(ctx, (theme) => { editorContext = theme; });
+  let activeContext = ctx;
+  const settings = createSettingsView(ctx, (theme) => { activeContext = theme; });
   const input = createInputStack<KeyMsg, InputAction>();
   input.push({
     handle(msg) {
@@ -92,8 +92,8 @@ export function createDeskApp(ctx: BijouContext, engine: DeskEngine): App<Model,
     view: (model) => {
       if (model.settings.settingsOpen) return settings.view(model.settings);
       const { columns, rows, text, cursor, editorLayer } = model;
-      if (editorLayer === undefined) return createSurface(columns, rows);
-      return renderWorkspace(editorContext, columns, rows, { draft: text }, cursor);
+      if (editorLayer === undefined) return createWorkspaceSurface(activeContext, columns, rows);
+      return renderWorkspace(activeContext, columns, rows, { draft: text }, cursor);
     },
   };
 }

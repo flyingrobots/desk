@@ -8,6 +8,13 @@ import {
 import { textEntryBlock, type TextEntryDraft } from '../blocks/text-entry.js';
 import { workspaceScene } from './workspace.scene.js';
 
+export function createWorkspaceSurface(ctx: BijouContext, columns: number, rows: number) {
+  const screen = createSurface(columns, rows);
+  const token = ctx.surface('primary');
+  screen.fill({ char: ' ', fg: token.hex, bg: token.bg });
+  return screen;
+}
+
 export function splitDraft(text: string, cursor: number): TextEntryDraft {
   return {
     before: segmentGraphemes(text.slice(0, cursor)),
@@ -33,7 +40,7 @@ export function lowerWorkspace(scene: UiSceneIr = workspaceScene) {
   return (ctx: BijouContext, columns: number, rows: number, state: Readonly<Record<string, string>>, cursor: number) => {
     const draft = state[draftPath];
     if (draft === undefined) throw new Error('The workspace state is missing its bound draft.');
-    const screen = createSurface(columns, rows);
+    const screen = createWorkspaceSurface(ctx, columns, rows);
     const { output: entry } = textEntryBlock.render({
       config: { ctx, columns, rows },
       slots: { draft: splitDraft(draft, cursor) },
