@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { testRuntime } from '@flyingrobots/bijou-tui';
+import { drawSettings, initialSettings, settingsContext } from '../dist/ui/settings.js';
 import { createDeskApp } from '../dist/desk-app.js';
 
 const row = (frame, y) => frame.getRow(y).map(({ char }) => char).join('');
@@ -71,4 +72,27 @@ test('the settings drawer changes theme and cursor appearance', async (t) => {
   await runtime.press('\x1b[B');
   await runtime.press('\r');
   assert.equal(runtime.model.settings.cursor.effect, 'alpha ease-in');
+});
+
+test('settings glyphs use themed ink and continuous row backgrounds in both themes', () => {
+  for (const light of [false, true]) {
+    const ctx = settingsContext(initDefaultContext(), light);
+    const screen = drawSettings(ctx, { ...initialSettings, light }, 42, 25, true);
+    const checkText = (text, fg, bg) => {
+      const y = Array.from({ length: screen.height }, (_, index) => index)
+        .find((index) => row(screen, index).includes(text));
+      assert.notEqual(y, undefined, text);
+      const x = row(screen, y).indexOf(text);
+      for (const cell of screen.getRow(y).slice(x, x + text.length)) {
+        if (cell.char !== ' ') assert.equal(cell.fg, fg, text);
+        assert.equal(cell.bg, bg, text);
+      }
+    };
+    const overlay = ctx.surface('overlay');
+    checkText('Cursor Appearance', ctx.ui('sectionHeader').hex, overlay.bg);
+    checkText('Shell theme', overlay.hex, ctx.surface('muted').bg);
+    checkText('Blink rate', overlay.hex, overlay.bg);
+    checkText('0 is solid.', ctx.semantic('muted').hex, overlay.bg);
+    checkText('0.0', ctx.semantic('accent').hex, overlay.bg);
+  }
 });

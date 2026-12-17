@@ -128,8 +128,25 @@ export function drawSettings(ctx: BijouContext, panel: SettingsPanel, width: num
   const body = preferenceListSurface(sections, {
     width: contentWidth,
     ctx,
+    theme: {
+      sectionTitleToken: ctx.ui('sectionHeader'),
+      descriptionToken: ctx.semantic('muted'),
+      choiceToken: ctx.semantic('accent'),
+      selectedRowBgToken: ctx.surface('muted'),
+    },
     ...(focused && selected !== undefined ? { selectedRowId: selected.id } : {}),
   });
+  // Bijou leaves some glyph colors unset. Resolve those cells against the
+  // drawer surface so the terminal's default colors don't show through.
+  for (let y = offset; y < Math.min(offset + height, body.height); y += 1) {
+    for (let x = 0; x < body.width; x += 1) {
+      const cell = body.get(x, y);
+      if (cell.empty) continue;
+      const fg = cell.fg === undefined && cell.fgRGB === undefined;
+      const bg = cell.bg === undefined && cell.bgRGB === undefined;
+      if (fg || bg) body.set(x, y, { char: cell.char, fg: overlay.hex, bg: overlay.bg }, { fg, bg });
+    }
+  }
   surface.blit(body, 1, 2, 0, offset, contentWidth, height);
   surface.fill({ char: '│', fg: accent.hex, bg: overlay.bg }, width - 1, 0, 1, rows);
   return surface;
