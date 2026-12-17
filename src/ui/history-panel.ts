@@ -13,11 +13,12 @@ export interface HistoryPanel {
   readonly progress: number;
   readonly offset: number;
   readonly selected: number;
+  readonly followHead: boolean;
   readonly pan: number;
   readonly snapshot: HistorySnapshot | undefined;
 }
 
-export const initialHistoryPanel: HistoryPanel = { open: false, progress: 0, offset: 0, selected: 0, pan: 0, snapshot: undefined };
+export const initialHistoryPanel: HistoryPanel = { open: false, progress: 0, offset: 0, selected: 0, followHead: true, pan: 0, snapshot: undefined };
 
 export function slideHistory(panel: HistoryPanel, dt: number): HistoryPanel {
   const progress = panel.open
@@ -45,12 +46,18 @@ function selectHistory(panel: HistoryPanel, rows: number, index: number): Histor
   const selected = Math.max(0, Math.min(count - 1, index));
   const page = pageCards(rows);
   const offset = Math.max(0, Math.min(count - page, selected, Math.max(panel.offset, selected - page + 1)));
-  if (selected === panel.selected && offset === panel.offset) return panel;
-  return { ...panel, selected, offset, pan: selected === panel.selected ? panel.pan : 0 };
+  if (!panel.followHead && selected === panel.selected && offset === panel.offset) return panel;
+  return { ...panel, selected, offset, followHead: false, pan: selected === panel.selected ? panel.pan : 0 };
+}
+
+function scrollHistoryViewport(panel: HistoryPanel, rows: number, offset: number): HistoryPanel {
+  const count = panel.snapshot?.status === 'ready' ? panel.snapshot.records.length : 0;
+  const clamped = Math.max(0, Math.min(count - pageCards(rows), offset));
+  return clamped === panel.offset ? panel : { ...panel, offset: clamped };
 }
 
 export function resizeHistory(panel: HistoryPanel, rows: number): HistoryPanel {
-  return selectHistory(panel, rows, panel.selected);
+  return scrollHistoryViewport(panel, rows, panel.offset);
 }
 
 export function historyKey(panel: HistoryPanel, key: KeyMsg, rows: number): HistoryPanel | undefined {
@@ -79,12 +86,15 @@ function panHistory(panel: HistoryPanel, amount: number): HistoryPanel {
   // Keep the start of the preview on a Unicode code point boundary.
   const character = record.details.charCodeAt(pan);
   if (character >= 0xdc00 && character <= 0xdfff) pan -= 1;
-  return pan === panel.pan ? panel : { ...panel, pan };
+  return pan === panel.pan ? panel : { ...panel, pan, followHead: false };
 }
 
 export function historyMouse(panel: HistoryPanel, mouse: MouseMsg, rows: number): HistoryPanel | undefined {
-  if (mouse.action === 'scroll-up') return selectHistory(panel, rows, panel.selected - 1);
-  if (mouse.action === 'scroll-down') return selectHistory(panel, rows, panel.selected + 1);
+  if (mouse.action === 'scroll-up' || mouse.action === 'scroll-down') {
+    const offset = panel.offset + (mouse.action === 'scroll-up' ? -1 : 1);
+    const scrolled = scrollHistoryViewport(panel, rows, offset);
+    return scrolled === panel ? panel : { ...scrolled, followHead: false };
+  }
   if (mouse.action !== 'press' || mouse.button !== 'left') return undefined;
   const row = mouse.row - HEADER_ROWS;
   if (row < 0 || row % CARD_STRIDE >= CARD_ROWS) return undefined;
@@ -102,17 +112,25 @@ export function updateHistory(panel: HistoryPanel, snapshot: HistorySnapshot, ro
         previous.records[index]?.key === key && previous.records[index]?.details === details)) return panel;
   }
 
-  // The first record follows the stream head. Browsing older records pins the selection by identity.
-  const anchor = panel.selected > 0 && previous?.status === 'ready'
-    ? previous.records[panel.selected]?.key : undefined;
-  const anchored = anchor !== undefined && snapshot.status === 'ready'
-    ? snapshot.records.findIndex(({ key }) => key === anchor) : -1;
-  if (anchored >= 0) {
-    return resizeHistory({
-      ...panel, snapshot, selected: anchored, offset: panel.offset + anchored - panel.selected,
-    }, rows);
+  if (snapshot.status !== 'ready' || snapshot.records.length === 0) {
+    return { ...panel, snapshot, selected: 0, offset: 0, followHead: true, pan: 0 };
   }
-  return selectHistory({ ...panel, snapshot, pan: 0 }, rows, panel.selected);
+  if (previous?.status !== 'ready' || panel.followHead) {
+    return { ...panel, snapshot };
+  }
+
+  // Keep the selected record and top visible card anchored independently.
+  const selectedKey = previous.records[panel.selected]?.key;
+  const topKey = previous.records[panel.offset]?.key;
+  const selectedIndex = snapshot.records.findIndex(({ key }) => key === selectedKey);
+  const topIndex = snapshot.records.findIndex(({ key }) => key === topKey);
+  return resizeHistory({
+    ...panel,
+    snapshot,
+    selected: selectedIndex >= 0 ? selectedIndex : Math.min(panel.selected, snapshot.records.length - 1),
+    offset: topIndex >= 0 ? topIndex : panel.offset,
+    pan: selectedIndex >= 0 ? panel.pan : 0,
+  }, rows);
 }
 
 function safeText(text: string): string {

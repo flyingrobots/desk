@@ -73,6 +73,19 @@ test('animates the history panel beside the editor and keeps older records ancho
   assert.equal(runtime.frame.get(52, 10).char, '┌');
   assert.match(rowText(runtime.frame, 11), /record-1/u);
   await runtime.step(mouseWheel('down', 20, 10));
+  assert.match(rowText(runtime.frame, 4), /record-1/u);
+  assert.equal(runtime.frame.get(52, 3).char, '┌');
+  await runtime.step(mouseWheel('down', 20, 10));
+  assert.match(rowText(runtime.frame, 4), /record-2/u);
+  assert.equal(runtime.model.history.selected, 1);
+  assert.equal(runtime.frame.get(52, 3).char, ' ');
+  await runtime.resize(100, 25);
+  assert.match(rowText(runtime.frame, 4), /record-2/u);
+  await runtime.resize(100, 24);
+  await runtime.step(mouseWheel('up', 20, 10));
+  await runtime.step(mouseWheel('up', 20, 10));
+  assert.equal(runtime.frame.get(52, 10).char, '┌');
+  await runtime.press('j');
   assert.equal(runtime.frame.get(52, 17).char, '┌');
   assert.match(rowText(runtime.frame, 18), /record-2/u);
   const payload = rowText(runtime.frame, 19);
@@ -96,6 +109,13 @@ test('animates the history panel beside the editor and keeps older records ancho
   assert.equal(runtime.frame.get(52, 22).char, '└');
   await runtime.press('\x1b[H');
   assert.match(rowText(runtime.frame, 4), /record-12/u);
+  await runtime.step(mouseWheel('down', 20, 10));
+  const firstVisible = rowText(runtime.frame, 4).match(/record-\d+/u)[0];
+  records = [record(13), ...records];
+  await runtime.pulse(0.75);
+  await runtime.settle();
+  assert.match(rowText(runtime.frame, 4), new RegExp(firstVisible, 'u'));
+  assert.equal(records[runtime.model.history.selected].key, '12');
 
   await runtime.press('i');
   assert.equal(runtime.frame.get(49, 23).bg, DESK_CHARCOAL.surface.secondary.bg);
