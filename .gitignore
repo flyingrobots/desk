@@ -1,0 +1,13 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# TypeScript and Node.js
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Rust
+target/
