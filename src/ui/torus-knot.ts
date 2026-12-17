@@ -4,6 +4,16 @@ const RINGS = 96;
 const SIDES = 12;
 const DOTS = [1, 8, 2, 16, 4, 32, 64, 128];
 const DITHER = [0, 4, 2, 6, 1, 5, 3, 7];
+const HALO_NEIGHBORS = [
+  [-1, 0, 0.95], [1, 0, 0.95], [0, -1, 0.7], [0, 1, 0.7],
+  [-1, -1, 0.52], [1, -1, 0.52], [-1, 1, 0.52], [1, 1, 0.52],
+  [-2, 0, 0.42], [2, 0, 0.42], [-3, 0, 0.20], [3, 0, 0.20],
+] as const;
+const BREATH_SECONDS = 4.8;
+
+export function knotGlowIntensity(seconds: number): number {
+  return 0.7 + 0.3 * Math.sin(2 * Math.PI * seconds / BREATH_SECONDS);
+}
 
 export const knotMeshColors = ['success', 'accent', 'warning', 'error', 'primary'] as const;
 export const knotLightColors = ['neutral', ...knotMeshColors] as const;
@@ -15,10 +25,11 @@ export interface KnotAppearance {
   readonly tilt: number;
   readonly meshColor: typeof knotMeshColors[number];
   readonly lightColor: typeof knotLightColors[number];
+  readonly glowColor: typeof knotMeshColors[number];
 }
 
 export const defaultKnotAppearance: KnotAppearance = {
-  distance: 4.5, yaw: 20, pitch: 31, tilt: 0, meshColor: 'primary', lightColor: 'neutral',
+  distance: 4.5, yaw: 20, pitch: 31, tilt: 0, meshColor: 'primary', lightColor: 'neutral', glowColor: 'accent',
 };
 
 const RADIANS = Math.PI / 180;
@@ -83,9 +94,10 @@ interface Projected {
   readonly y: number;
   readonly z: number;
   readonly light: number;
+  readonly rim: number;
 }
 
-function rasterize(a: Projected, b: Projected, c: Projected, width: number, height: number, depth: Float32Array, light: Float32Array): void {
+function rasterize(a: Projected, b: Projected, c: Projected, width: number, height: number, depth: Float32Array, light: Float32Array, rim: Float32Array): void {
   const abx = b.x - a.x;
   const aby = b.y - a.y;
   const acx = c.x - a.x;
@@ -109,6 +121,7 @@ function rasterize(a: Projected, b: Projected, c: Projected, width: number, heig
       if (z <= (depth[index] ?? -Infinity)) continue;
       depth[index] = z;
       light[index] = w * a.light + u * b.light + v * c.light;
+      rim[index] = w * a.rim + u * b.rim + v * c.rim;
     }
   }
 }
@@ -135,24 +148,33 @@ export function drawTorusKnot(ctx: BijouContext, screen: Surface, seconds: numbe
     const [x, y, z] = rotate(position);
     const [nx, ny, nz] = rotate(normal);
     const light = Math.max(0, nx * -0.42 + ny * 0.53 + nz * 0.74);
+    const rim = (1 - Math.abs(nz)) ** 2 * (0.28 + 0.72 * Math.max(0, nx * 0.48 + ny * 0.78 - nz * 0.4));
     const scale = Math.min(width, height) / (appearance.distance - z * 0.45);
-    return { x: width / 2 + x * scale, y: height / 2 - y * scale, z, light };
+    return { x: width / 2 + x * scale, y: height / 2 - y * scale, z, light, rim };
   });
   const depth = new Float32Array(width * height).fill(-Infinity);
   const light = new Float32Array(width * height);
+  const rim = new Float32Array(width * height);
   for (const [i, j, k] of mesh.triangles) {
     const a = projected[i], b = projected[j], c = projected[k];
-    if (a && b && c) rasterize(a, b, c, width, height, depth, light);
+    if (a && b && c) rasterize(a, b, c, width, height, depth, light, rim);
   }
 
   const field = ctx.surface('primary');
   const meshColor = ctx.semantic(appearance.meshColor);
   const lightColor = appearance.lightColor === 'neutral' ? meshColor : ctx.semantic(appearance.lightColor);
+  const glowColor = ctx.semantic(appearance.glowColor);
+  const breath = knotGlowIntensity(seconds);
+  const background = { hex: field.bg ?? field.hex };
   const shades = Array.from({ length: 8 }, (_, level) => {
     const intensity = level / 7;
     const litColor = mix(meshColor, lightColor, 0.75 * intensity);
-    return mix({ hex: field.bg ?? field.hex }, litColor, 0.38 + 0.62 * intensity).hex;
+    const surfaceColor = mix(background, litColor, 0.38 + 0.62 * intensity);
+    return Array.from({ length: 8 }, (_, rimLevel) => mix(surfaceColor, glowColor, rimLevel / 7 * 0.82 * breath).hex);
   });
+  const haloShades = Array.from({ length: 8 }, (_, level) => mix(background, glowColor, level / 7 * 0.53).hex);
+  const occupied = new Uint8Array(columns * rows);
+  const halo = new Float32Array(columns * rows);
   const left = Math.floor((screen.width - columns) / 2);
   const top = Math.floor((screen.height - rows) / 2);
   for (let row = 0; row < rows; row += 1) {
@@ -160,6 +182,7 @@ export function drawTorusKnot(ctx: BijouContext, screen: Surface, seconds: numbe
       let mask = 0;
       let hits = 0;
       let sum = 0;
+      let rimPeak = 0;
       let brightestDot = 0;
       let brightest = -1;
       for (let dot = 0; dot < 8; dot += 1) {
@@ -169,6 +192,7 @@ export function drawTorusKnot(ctx: BijouContext, screen: Surface, seconds: numbe
         const bit = DOTS[dot] ?? 0;
         hits += 1;
         sum += value;
+        rimPeak = Math.max(rimPeak, rim[index] ?? 0);
         if (value > brightest) {
           brightest = value;
           brightestDot = bit;
@@ -176,12 +200,37 @@ export function drawTorusKnot(ctx: BijouContext, screen: Surface, seconds: numbe
         if ((DITHER[(dot + (col % 2) * 3) % 8] ?? 0) < 2 + value * 6) mask |= bit;
       }
       if (hits === 0) continue;
-      const fg = shades[Math.min(7, Math.round((sum / hits) * 7))];
+      occupied[row * columns + col] = 1;
+      if (rimPeak > 0.22) {
+        for (const [dx, dy, weight] of HALO_NEIGHBORS) {
+          const x = col + dx;
+          const y = row + dy;
+          if (x < 0 || x >= columns || y < 0 || y >= rows) continue;
+          const index = y * columns + x;
+          halo[index] = Math.max(halo[index] ?? 0, rimPeak * weight * breath);
+        }
+      }
+      const fg = shades[Math.min(7, Math.round((sum / hits) * 7))]?.[Math.round(rimPeak * 7)];
       screen.set(left + col, top + row, {
         char: String.fromCharCode(0x2800 + (mask || brightestDot)),
         fg,
         bg: field.bg,
       });
     }
+  }
+  for (const [index, strength] of halo.entries()) {
+    if (strength < 0.075 || occupied[index] !== 0) continue;
+    const x = left + index % columns;
+    const y = top + Math.floor(index / columns);
+    let mask = 0;
+    const dotCount = Math.min(5, Math.ceil(strength * 6));
+    for (let dot = 0; dot < dotCount; dot += 1) mask |= DOTS[DITHER[(dot + (x + y) % 8) % 8] ?? 0] ?? 0;
+    const star = screen.get(x, y).char.codePointAt(0) ?? 0;
+    if (star >= 0x2800 && star <= 0x28ff) mask |= star - 0x2800;
+    screen.set(x, y, {
+      char: String.fromCharCode(0x2800 + mask),
+      fg: haloShades[Math.max(1, Math.round(strength * 7))],
+      bg: field.bg,
+    });
   }
 }

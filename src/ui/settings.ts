@@ -65,6 +65,7 @@ function settingsSections(panel: SettingsPanel): PreferenceSection[] {
       { id: 'knot-tilt', label: 'Tilt', valueLabel: `${panel.knot.tilt}°`, kind: 'choice' },
       { id: 'knot-mesh', label: 'Mesh color', valueLabel: panel.knot.meshColor, kind: 'choice' },
       { id: 'knot-light', label: 'Light color', valueLabel: panel.knot.lightColor, kind: 'choice' },
+      { id: 'knot-glow', label: 'Glow color', valueLabel: panel.knot.glowColor, kind: 'choice' },
     ],
   }];
 }
@@ -118,6 +119,7 @@ export function settingsKey(panel: SettingsPanel, key: KeyMsg): SettingsPanel {
     case 'knot-tilt': return { ...panel, knot: { ...knot, tilt: turnAngle(knot.tilt, direction) } };
     case 'knot-mesh': return { ...panel, knot: { ...knot, meshColor: cycleChoice(knotMeshColors, knot.meshColor, direction) } };
     case 'knot-light': return { ...panel, knot: { ...knot, lightColor: cycleChoice(knotLightColors, knot.lightColor, direction) } };
+    case 'knot-glow': return { ...panel, knot: { ...knot, glowColor: cycleChoice(knotMeshColors, knot.glowColor, direction) } };
     default: return panel;
   }
 }

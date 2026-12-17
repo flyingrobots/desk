@@ -26,7 +26,7 @@ Press `F2` to slide open Settings from the left. Cycle **Cursor Appearance** opt
 
 Press `F5` to open the debug command palette. Choose **Theme Playground** to browse the active theme’s colors and token names. Scroll with the arrow keys or Page Up and Page Down. Press `Esc` to return to the workspace.
 
-Under **Torus Knot** in Settings, use `↑`/`↓` to pick a control and `←`/`→` to adjust it. Distance moves the knot closer or farther away. Yaw, pitch and tilt set the orientation relative to the idle motion. Mesh color sets the base tint, and light color affects the highlights.
+Under **Torus Knot** in Settings, use `↑`/`↓` to pick a control and `←`/`→` to adjust it. Distance moves the knot closer or farther away. Yaw, pitch and tilt set the orientation relative to the idle motion. Mesh color sets the base tint, light color affects the highlights, and glow color tints the breathing rim and halo.
 
 Press `Tab` to move focus to the previous open view and `Shift+Tab` to cycle the other way. This preserves open panels and drafts. Opening a panel gives it keyboard focus.
 

@@ -116,9 +116,12 @@ test('torus controls change distance, all three angles, mesh color and light col
     await runtime.press('\x1b[C');
   }
   assert.deepEqual(runtime.model.settings.knot, {
-    distance: 5.0, yaw: 35, pitch: 46, tilt: 15, meshColor: 'success', lightColor: 'success',
+    distance: 5.0, yaw: 35, pitch: 46, tilt: 15, meshColor: 'success', lightColor: 'success', glowColor: 'accent',
   });
   assert.match(row(runtime.frame, 29), /Light color.*success/u);
   await runtime.press('\x1b[D');
   assert.equal(runtime.model.settings.knot.lightColor, 'neutral');
+  await runtime.press('\x1b[B');
+  await runtime.press('\x1b[C');
+  assert.equal(runtime.model.settings.knot.glowColor, 'warning');
 });

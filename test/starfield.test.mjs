@@ -4,7 +4,7 @@ import { cloneContextWithTheme } from '@flyingrobots/bijou';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { createWorkspaceSurface, lowerWorkspace } from '../dist/ui/bijou-workspace.js';
 import { DESK_CHARCOAL, DESK_PORCELAIN } from '../dist/ui/desk-theme.js';
-import { arrivingKnotDistance, defaultKnotAppearance, KNOT_ARRIVAL_SECONDS } from '../dist/ui/torus-knot.js';
+import { arrivingKnotDistance, defaultKnotAppearance, drawTorusKnot, knotGlowIntensity, KNOT_ARRIVAL_SECONDS } from '../dist/ui/torus-knot.js';
 import { paintStarfield } from '../dist/ui/starfield.js';
 
 function readCells(surface) {
@@ -49,4 +49,19 @@ test('the torus arrives from distance 50 and settles monotonically at its target
     previous = current;
   }
   assert.equal(distance(KNOT_ARRIVAL_SECONDS), 4.5);
+});
+
+test('the torus glow breathes and can change tint independently of its mesh', () => {
+  assert.ok(knotGlowIntensity(1.2) > knotGlowIntensity(0));
+  assert.ok(knotGlowIntensity(3.6) < knotGlowIntensity(0));
+  assert.ok(Math.abs(knotGlowIntensity(4.8) - knotGlowIntensity(0)) < 1e-12);
+  const ctx = cloneContextWithTheme(initDefaultContext(), DESK_CHARCOAL);
+  const first = createWorkspaceSurface(ctx, 80, 24);
+  const second = createWorkspaceSurface(ctx, 80, 24);
+  drawTorusKnot(ctx, first, 1.2);
+  drawTorusKnot(ctx, second, 1.2, { ...defaultKnotAppearance, glowColor: 'success' });
+  const warm = readCells(first);
+  const green = readCells(second);
+  assert.deepEqual(warm.map(({ char }) => char), green.map(({ char }) => char));
+  assert.notDeepEqual(warm.map(({ fg }) => fg), green.map(({ fg }) => fg));
 });
