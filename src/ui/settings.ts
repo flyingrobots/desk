@@ -15,12 +15,15 @@ export interface SettingsPanel {
   readonly selected: number;
   readonly light: boolean;
   readonly fpsVisible: boolean;
+  readonly agentNames: readonly string[];
+  readonly agent?: string | undefined;
+  readonly agentConfigError?: string | undefined;
   readonly cursor: CursorAppearance;
   readonly knot: KnotAppearance;
 }
 
 export const initialSettings: SettingsPanel = {
-  open: false, progress: 0, selected: 0, light: false, fpsVisible: false, cursor: defaultCursor, knot: defaultKnotAppearance,
+  open: false, progress: 0, selected: 0, light: false, fpsVisible: false, agentNames: [], cursor: defaultCursor, knot: defaultKnotAppearance,
 };
 
 export function settingsContext(ctx: BijouContext, light: boolean): BijouContext {
@@ -69,6 +72,16 @@ function settingsSections(panel: SettingsPanel): PreferenceSection[] {
       { id: 'knot-glow', label: 'Glow color', valueLabel: panel.knot.glowColor, kind: 'choice' },
     ],
   }, {
+    id: 'agents',
+    title: 'Agents',
+    rows: [{
+      id: 'agent', label: 'Agent for new prompts', valueLabel: panel.agent ?? 'Local preview',
+      kind: panel.agentNames.length > 0 ? 'choice' : 'info',
+      ...(panel.agentConfigError === undefined && panel.agentNames.length > 0 ? {} : {
+        description: panel.agentConfigError ?? 'Add profiles to desk/agents.json in your config directory.',
+      }),
+    }],
+  }, {
     id: 'display',
     title: 'Display',
     rows: [{ id: 'fps', label: 'FPS meter', kind: 'toggle', checked: panel.fpsVisible }],
@@ -109,6 +122,9 @@ export function settingsKey(panel: SettingsPanel, key: KeyMsg): SettingsPanel {
   const { cursor, knot } = panel;
   const id = settingsSections(panel).flatMap((section) => section.rows)[panel.selected]?.id;
   switch (id) {
+    case 'agent': return {
+      ...panel, agent: cycleChoice([undefined, ...panel.agentNames], panel.agent, direction),
+    };
     case 'fps': return { ...panel, fpsVisible: !panel.fpsVisible };
     case 'theme': return { ...panel, light: !panel.light };
     case 'cursor-rate': return {

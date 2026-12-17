@@ -22,7 +22,7 @@ For TypeScript development, run `npm run dev` after the initial build. Run
 
 Press `i` to slide open the `::` prompt. Press `Enter` to submit it through Rust and briefly display it with one cell of padding in the starfield. Use `Shift+Enter` for a new line, or `Ctrl+O` in terminals that send the same key for both Enter combinations. The composer opens three rows tall, with a blank row above and below the text. It grows to show up to six editable rows, plus the padding. Press `Esc` to close it and retain the draft.
 
-Press `F2` to slide open Settings from the left. Cycle **Cursor Appearance** options. Set the blink rate from 0 (solid) to 1 (fastest), choose bar, box or underscore, and pick alpha ease-in or ease-out. Press `F2` or `Esc` to close settings. Press `~` to toggle the workspace FPS meter. Use `Ctrl+C` to quit.
+Press `F2` to slide open Settings from the left. Cycle **Cursor Appearance** options. Set the blink rate from 0 (solid) to 1 (fastest), choose bar, box or underscore, and pick alpha ease-in or ease-out. Press `F2` or `Esc` to close settings. Toggle the workspace FPS meter with `~` or **Display → FPS meter** in Settings. Use `Ctrl+C` to quit.
 
 Press `F5` to open the debug command palette. Choose **Theme Playground** to browse the active theme’s colors and token names. Scroll with the arrow keys or Page Up and Page Down. Press `Esc` to return to the workspace.
 
@@ -33,6 +33,24 @@ Press `Tab` to move focus to the previous open view and `Shift+Tab` to cycle the
 Press `Ctrl+P` to toggle the Parley-vous Records panel next to the workspace. You can also open it from the debug palette. Click a card to select it, or move the selection with `J`/`K`, Up/Down, or Page Up/Page Down. The mouse wheel scrolls the viewport while preserving the selected card. Use `H`/`L` or Left/Right to pan across the selected payload. Press `Enter` to expand the selected record into a scrollable JSON view. Press `Esc` to return to the list at the same position, or press it again to close the panel. It follows the newest complete entries in the shared history directory selected by `PARLEY_VOUS_HISTORY` or by the Parley-vous state directory. Desk reads up to 512 KiB of recent history and keeps up to 256 records in the panel.
 
 The [Echo draft pilot](experiments/echo-draft/README.md) runs the editor against a pinned Echo host through Node/Wasm.
+
+## Agent profiles
+
+Add profiles to `$XDG_CONFIG_HOME/desk/agents.json` (default `~/.config/desk/agents.json`) and restart Desk. Set `DESK_AGENTS_CONFIG` to read a different file. Each profile specifies an executable and a list of arguments. Desk runs it from its current working directory. The profile passes the prompt on stdin by default, or as a single final argument when `input` is `"argument"`.
+
+```json
+{
+  "agents": [
+    { "id": "codex", "command": "codex", "args": ["exec", "-"] },
+    { "id": "claude", "command": "claude", "args": ["--print"] },
+    { "id": "echo", "command": "cat" }
+  ]
+}
+```
+
+_Listing 1. Example profiles for locally installed Codex and Claude CLIs, plus a local echo profile._
+
+Choose a default under **F2 → Agents**. To override it for one prompt, start with the profile ID, such as `@codex Explain this test`. **Local preview** keeps ordinary prompts inside Desk. Agent Output streams the current run’s output. Press `Ctrl+X` to stop a running subprocess, or reopen its output from **F5 → Agent Output**. Desk runs one prompt at a time and keeps the most recent output in memory.
 
 ## Parley-vous command-line output
 

@@ -3,6 +3,8 @@ import {
   createInputStack, isKeyMsg, isMouseMsg, isPulseMsg, isResizeMsg, quit,
   type App, type Cmd, type CommandPaletteState, type KeyMsg,
 } from '@flyingrobots/bijou-tui';
+import { AGENT_OUTPUT_LIMIT, routePrompt, type AgentEvent, type AgentRun, type Agents } from './agents.js';
+import { drawAgentOutput, scrollAgentOutput } from './ui/agent-output.js';
 import { editDraft } from './blocks/text-entry.js';
 import type { HistorySnapshot, ReadHistory } from './parley-history.js';
 import type { DeskEngine, DraftChanged, PromptSubmitted } from './desk-engine.js';
@@ -23,7 +25,7 @@ import { arrivingKnotDistance, drawTorusKnot, KNOT_ARRIVAL_SECONDS } from './ui/
 import { paintStarfield, STARFIELD_FRAME_SECONDS } from './ui/starfield.js';
 import { cycleView, dismissView, focusView, initialViewFocus, type ViewFocus } from './ui/view-focus.js';
 
-type Message = DraftChanged | PromptSubmitted | { type: 'history.snapshot'; snapshot: HistorySnapshot };
+type Message = DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot };
 type InputAction = KeyMsg | 'open-editor' | 'close-editor';
 
 interface Model {
@@ -35,6 +37,9 @@ interface Model {
   editorLayer: number | undefined;
   settings: SettingsPanel;
   fps?: number | undefined;
+  agentRun?: AgentRun | undefined;
+  agentOffset: number;
+  agentNotice?: string | undefined;
   view: DeskView;
   palette: CommandPaletteState | undefined;
   themeScroll: number;
@@ -61,12 +66,14 @@ function drawerLayout(columns: number, settings: SettingsPanel, history: History
 
 export function createDeskApp(
   ctx: BijouContext, engine: DeskEngine, readHistory: ReadHistory = async () => ({ status: 'missing' }),
+  agents?: Agents,
 ): App<Model, Message> {
   const renderWorkspace = lowerWorkspace();
   let activeContext = settingsContext(ctx, initialSettings.light);
   let fpsElapsed = 0;
   let renderedFrames = 0;
   let pendingStarTime = 0;
+  let activeAgent: { dispose(): void } | undefined;
   const renderHistory = createHistoryRenderer();
   let historyPollTime = 0;
   let historyReadPending = false;
@@ -104,9 +111,11 @@ export function createDeskApp(
     init: () => {
       return [{
         columns: ctx.runtime.columns, rows: ctx.runtime.rows, text: '', cursor: 0,
-        editorLayer: undefined, settings: initialSettings, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, knotArrivalTime: 0,
+        editorLayer: undefined, settings: {
+          ...initialSettings, agentNames: agents?.profiles.map(({ id }) => id) ?? [], agentConfigError: agents?.configError,
+        }, agentOffset: 0, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, knotArrivalTime: 0,
         history: initialHistoryPanel, focus: initialViewFocus, cursorTime: 0, composerProgress: 0,
-      }, [(emit) => engine.subscribeToDraft(emit)]];
+      }, [(emit) => engine.subscribeToDraft(emit), () => ({ dispose: () => activeAgent?.dispose() })]];
     },
     update: (msg, model) => {
       if (isPulseMsg(msg)) {
@@ -154,6 +163,15 @@ export function createDeskApp(
           history: resizeHistory(model.history, msg.rows),
         }, []];
       }
+      if (msg.type === 'agent.output' || msg.type === 'agent.ended') {
+        const run = model.agentRun;
+        if (!run?.running) return [model, []];
+        if (msg.type === 'agent.output') {
+          return [{ ...model, agentRun: { ...run, output: (run.output + msg.text).slice(-AGENT_OUTPUT_LIMIT) } }, []];
+        }
+        activeAgent = undefined;
+        return [{ ...model, agentRun: { ...run, running: false, error: msg.error } }, []];
+      }
       if (msg.type === 'draft.changed') {
         return [{ ...model, text: msg.text, basis: msg.basis, cursor: Math.min(model.cursor, msg.text.length) }, []];
       }
@@ -191,6 +209,10 @@ export function createDeskApp(
       }
       if (!isKeyMsg(msg)) return [model, []];
       if (msg.ctrl && msg.key === 'c') return [model, [quit()]];
+      if (msg.ctrl && msg.key === 'x' && model.agentRun?.running) {
+        activeAgent?.dispose();
+        return [model, []];
+      }
       if (!msg.ctrl && !msg.alt && msg.key === '~') {
         return [applySettings(model, { ...model.settings, fpsVisible: !model.settings.fpsVisible }), []];
       }
@@ -270,6 +292,15 @@ export function createDeskApp(
         }, []];
       }
 
+      if (model.view === 'agent-output') {
+        if (msg.key === 'escape' && model.editorLayer === undefined) return [{ ...model, view: 'workspace' }, []];
+        if (msg.key === 'pageup' || msg.key === 'pagedown') {
+          const delta = (msg.key === 'pageup' ? 1 : -1) * Math.max(1, model.rows - 2);
+          const width = drawerLayout(model.columns, model.settings, model.history).workspace;
+          return [{ ...model, agentOffset: scrollAgentOutput(model.agentRun, width, model.rows, model.agentOffset + delta) }, []];
+        }
+      }
+
       const action = input.dispatch(msg);
       if (action === 'open-editor') {
         const editorLayer = input.push({
@@ -284,11 +315,36 @@ export function createDeskApp(
       if (typeof action !== 'object') return [model, []];
 
       if (action.key === 'enter' && !action.ctrl && !action.alt && !action.shift) {
-        return [model, [() => {
-          const submitted = engine.dispatch({ type: 'prompt.submit', text: model.text });
-          if (submitted !== undefined) engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
-          return submitted;
-        }]];
+        const { id, prompt } = routePrompt(model.text, model.settings.agent);
+        if (id === undefined) {
+          return [{ ...model, view: 'workspace' }, [() => {
+            const submitted = engine.dispatch({ type: 'prompt.submit', text: prompt });
+            if (submitted !== undefined) engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
+            return submitted;
+          }]];
+        }
+        const profile = agents?.profiles.find((candidate) => candidate.id === id);
+        const notice = model.agentRun?.running ? 'An agent is already running.'
+          : profile === undefined ? `Unknown agent: @${id}` : prompt.trim() === '' ? 'Enter a prompt for the agent.' : undefined;
+        if (notice !== undefined || profile === undefined || agents === undefined) {
+          return [{ ...model, view: 'agent-output', agentNotice: notice }, []];
+        }
+        if (model.editorLayer !== undefined) input.remove(model.editorLayer);
+        const launch: Cmd<Message> = (emit) => {
+          try {
+            const submitted = engine.dispatch({ type: 'prompt.submit', text: prompt });
+            if (submitted === undefined) return { type: 'agent.ended', error: 'Rust declined the prompt.' };
+            engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
+            activeAgent = agents.start(profile, submitted.text, emit);
+            return undefined;
+          } catch (error) {
+            return { type: 'agent.ended', error: error instanceof Error ? error.message : 'Agent could not start.' };
+          }
+        };
+        return [{
+          ...model, view: 'agent-output', editorLayer: undefined, agentOffset: 0, agentNotice: undefined,
+          agentRun: { id, output: '', running: true },
+        }, [launch]];
       }
 
       const editingKey = action.ctrl && !action.alt && action.key === 'o'
@@ -309,7 +365,9 @@ export function createDeskApp(
       const layout = drawerLayout(columns, model.settings, model.history);
       const workspace = model.view === 'theme-playground'
         ? drawThemePlayground(activeContext, layout.workspace, rows, model.themeScroll)
-        : createWorkspaceSurface(activeContext, layout.workspace, rows);
+        : model.view === 'agent-output'
+          ? drawAgentOutput(activeContext, layout.workspace, rows, model.agentRun, model.agentOffset, model.agentNotice)
+          : createWorkspaceSurface(activeContext, layout.workspace, rows);
       if (model.view === 'workspace') {
         paintStarfield(activeContext, workspace, model.starTime);
         const knot = model.settings.knot;
@@ -317,11 +375,11 @@ export function createDeskApp(
           ...knot, distance: arrivingKnotDistance(knot.distance, model.knotArrivalTime),
         });
         if (model.flash !== undefined) drawPromptFlash(activeContext, workspace, model.flash.text, model.flash.age);
-        if (model.composerProgress > 0) {
-          renderWorkspace(activeContext, layout.workspace, rows, { draft: text }, cursor, workspace,
-            model.settings.cursor, model.cursorTime, editorLayer !== undefined && model.focus.active === 'main',
-            model.composerProgress);
-        }
+      }
+      if (model.view !== 'theme-playground' && model.composerProgress > 0) {
+        renderWorkspace(activeContext, layout.workspace, rows, { draft: text }, cursor, workspace,
+          model.settings.cursor, model.cursorTime, editorLayer !== undefined && model.focus.active === 'main',
+          model.composerProgress);
       }
       if (model.fps !== undefined && rows > 0 && layout.workspace > 0) {
         const label = `FPS ${model.fps}`;

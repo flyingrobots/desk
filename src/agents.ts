@@ -1,0 +1,32 @@
+export interface AgentProfile {
+  readonly id: string;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly input: 'stdin' | 'argument';
+}
+
+export type AgentEvent =
+  | { readonly type: 'agent.output'; readonly text: string }
+  | { readonly type: 'agent.ended'; readonly error?: string | undefined };
+
+export interface Agents {
+  readonly profiles: readonly AgentProfile[];
+  readonly configError?: string | undefined;
+  start(profile: AgentProfile, prompt: string, emit: (event: AgentEvent) => void): { dispose(): void };
+}
+
+export interface AgentRun {
+  readonly id: string;
+  readonly output: string;
+  readonly running: boolean;
+  readonly error?: string | undefined;
+}
+
+export const AGENT_OUTPUT_LIMIT = 24_000;
+
+export function routePrompt(text: string, selected: string | undefined): { id: string | undefined; prompt: string } {
+  const prefix = /^\s*@([a-z0-9][a-z0-9_-]*)(?=\s|$)/iu.exec(text);
+  return prefix === null
+    ? { id: selected, prompt: text }
+    : { id: prefix[1]?.toLowerCase(), prompt: text.slice(prefix[0].length).trimStart() };
+}
