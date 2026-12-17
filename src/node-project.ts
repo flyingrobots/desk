@@ -7,7 +7,8 @@ import { isDeepStrictEqual, promisify } from 'node:util';
 import { openEchoDraftEngine, type TickArtifactSink } from './echo-draft-engine.js';
 import type { DraftChanged } from './desk-engine.js';
 import type { Change, Collaboration, ProjectFile, ProjectState, Tick } from './project.js';
-import { TOOL_NAME } from './pure-tool-protocol.js';
+import { object, TOOL_NAME } from './pure-tool-protocol.js';
+import { evaluateFiles, filePublication, transaction, type FileArtifact, type ReplacementGrant, type Transaction } from './project-files.js';
 
 const gate = '77518ff6c4ed26619ac38147008511dcabe7dcec15b2e01680463df899e9e7e7';
 const require = createRequire(import.meta.url);
@@ -17,7 +18,7 @@ interface Event {
   project: string;
   previous: string;
   actor: string;
-  change: Change;
+  change: Change | Transaction;
   invocation: string;
 }
 interface Entry { event: Event; admission: string; tick: Tick }
@@ -35,7 +36,7 @@ async function admit(kit: string | undefined, event: Event, owner: string) {
   child.child.stdin?.end(['run-sdk', ...artifacts, gate, JSON.stringify(request), ''].join('\n'));
   const { stdout } = await child;
   const { result } = JSON.parse(stdout);
-  if (result?.allowed !== true || result.change !== change) throw new Error('Only the author can edit this file. Fork it first.');
+  if (result?.allowed !== true || result.change !== change) throw new Error('Echo refused project collaboration.');
   return gate;
 }
 
@@ -60,12 +61,13 @@ function session() {
   };
 }
 
+// New file changes always arrive as compiled transactions. Only legacy ticks have loose source copies.
 function projectEvent(state: ProjectState, event: Event): ProjectFile | undefined {
   const { actor, change } = event;
   const tick = state.ticks.length + 1;
-  if (change.action === 'activity') return undefined;
+  if (change.action === 'activity' || change.action === 'files') return undefined;
   const name = change.action === 'fork' ? change.target : change.name;
-  if (!TOOL_NAME.test(name)) throw new Error('Invalid project file name.');
+  if (!TOOL_NAME.test(name) && !(change.action === 'comment' && name.startsWith('/'))) throw new Error('Invalid project file name.');
   const current = state.files.find(file => file.name === name);
   const origin = 'revision' in change
     ? state.history.find(file => file.name === change.name && file.revision === change.revision) : undefined;
@@ -82,7 +84,7 @@ function projectEvent(state: ProjectState, event: Event): ProjectFile | undefine
   } else if (current) throw new Error('Project file already exists. Edit your own revision or choose a new name.');
   const source = 'source' in change ? change.source : origin?.source;
   if (!source || Buffer.byteLength(source) > 66_000 || !source.isWellFormed()) throw new Error('Invalid or oversized source.');
-  const file = { name, source, tick, author: actor, comments: [], revision: (current?.revision ?? 0) + 1,
+  const file = { name, path: name + '.ambyte', source, tick, creator: actor, owner: actor, author: actor, comments: [], revision: (current?.revision ?? 0) + 1,
     ...(change.action === 'fork' ? { parent: { name: change.name, revision: change.revision } } : {}) };
   if (current) state.files[state.files.indexOf(current)] = file;
   else state.files.push(file);
@@ -91,7 +93,7 @@ function projectEvent(state: ProjectState, event: Event): ProjectFile | undefine
 }
 
 export class Project {
-  constructor(private readonly root: string, private readonly kit: string | undefined, private readonly name = 'desk', private readonly emitTick?: TickArtifactSink) {}
+  constructor(private readonly root: string, private readonly kit: string | undefined, private readonly name = 'desk', private readonly emitTick?: TickArtifactSink, private readonly grant?: ReplacementGrant) {}
 
   private pending = Promise.resolve();
   private cached: ProjectState | undefined;
@@ -101,13 +103,25 @@ export class Project {
   contribute(change: Collaboration) { return this.change('human:local', change); }
   change(actor: string, change: Change, invocation = '') { return this.enqueue({ actor, change, invocation }); }
 
+  async transact(actor: string, operations: unknown, invocation = '', artifact?: FileArtifact) {
+    const input = structuredClone(operations);
+    if (!Array.isArray(input)) throw new Error('Expected an array of std.files operations.');
+    let output: unknown[] = [];
+    const result = this.pending.then(() => this.replay({ actor, invocation, change: {
+      action: 'files', name: 'std-files', operations: input, delegated: [],
+    } }, rows => { output = rows; }, artifact));
+    this.pending = result.then(() => {}, () => {});
+    await result;
+    return output;
+  }
+
   private enqueue(next?: Pick<Event, 'actor' | 'change' | 'invocation'>) {
     const result = this.pending.then(() => this.replay(next));
     this.pending = result.then(() => {}, () => {});
     return result;
   }
 
-  private async replay(next?: Pick<Event, 'actor' | 'change' | 'invocation'>) {
+  private async replay(next?: Pick<Event, 'actor' | 'change' | 'invocation'>, receive?: (rows: unknown[]) => void, artifact?: FileArtifact) {
     const state: ProjectState = this.cached ?? { name: this.name, files: [], history: [], ticks: [], activity: [] };
     try {
       await mkdir(this.root, { recursive: true, mode: 0o700 });
@@ -119,10 +133,38 @@ export class Project {
         const previous = state.ticks.at(-1)?.commitId ?? '';
         const event = stored?.event ?? (next && { project: this.name, previous, ...next });
         if (!event || event.project !== this.name || event.previous !== previous) throw new Error('Project causal chain mismatch.');
-        const { change, actor } = event;
-        const owner = state.files.find(file => file.name === change.name)?.author ?? actor;
-        const admission = stored ? stored.admission : await admit(this.kit, event, owner);
-        if (admission !== (change.action === 'activity' ? '' : gate)) throw new Error('Project lawpack mismatch.');
+        const { actor, invocation } = event;
+        if (!stored) {
+          const requested = event.change;
+          if (requested.action === 'files') {
+            event.change = transaction(actor, requested.operations, invocation, state, this.grant);
+          } else if (requested.action !== 'activity' && requested.action !== 'comment') {
+            const path = state.files.find(f => f.name === requested.name)?.path ?? requested.name + '.ambyte';
+            const operation = requested.action === 'fork'
+              ? { op: 'fork', path, revision: requested.revision, destination: requested.name.startsWith('/') ? requested.target : requested.target + '.ambyte' }
+              : requested.action === 'edit' ? { op: 'replace', path, revision: requested.revision, text: requested.source }
+                : { op: 'create', path, text: requested.source };
+            event.change = transaction(actor, [operation], invocation, state, this.grant);
+          }
+        }
+        const { change } = event;
+        const batch = change.action !== 'files' ? undefined : stored
+          ? filePublication(state, change.attachments ?? [], actor)
+          : await evaluateFiles(this.kit, state, change, actor, invocation, artifact);
+        if (batch && change.action === 'files' && !stored) {
+          // Persist the actual Echo readback once, never a second loose source or executable request.
+          change.attachments = batch.rows.filter(row => object(row)?.['op'] !== 'read');
+          change.operations = change.operations.map(value => {
+            const call = { ...object(value) };
+            delete call['text'];
+            return call;
+          });
+        }
+        const owner = state.files.find(file => file.name === change.name)?.owner ?? actor;
+        const admission = batch ? hash(JSON.stringify(event)) : stored ? stored.admission : await admit(this.kit, event, owner);
+        if (batch ? stored && stored.admission !== admission : admission !== (change.action === 'activity' ? '' : gate)) {
+          throw new Error('Project lawpack mismatch.');
+        }
         const file = projectEvent(state, event);
         if ((index - 1) % 128 === 0) {
           this.host?.close();
@@ -130,6 +172,7 @@ export class Project {
         }
         const tick = this.host?.commit(JSON.stringify({ event, admission }));
         if (!tick) throw new Error('Echo unavailable.');
+        batch?.publish(tick);
         if (stored) {
           if (!isDeepStrictEqual(tick, stored.tick) || (file && await readFile(join(folder, file.name + '.ambyte'), 'utf8') !== file.source)) {
             throw new Error('Echo project replay mismatch.');
@@ -138,13 +181,13 @@ export class Project {
           const stage = await mkdtemp(join(this.root, '.pending-'));
           try {
             await writeFile(join(stage, 'tick.json'), JSON.stringify({ event, admission, tick }), { mode: 0o600 });
-            if (file) await writeFile(join(stage, file.name + '.ambyte'), file.source, { mode: 0o600 });
             await rename(stage, folder);
+            if (batch) receive?.(batch.references());
             this.emitTick?.(tick);
           } finally { await rm(stage, { recursive: true, force: true }); }
         }
         state.ticks.push(tick);
-        const detail = change.action === 'activity' ? change.detail : change.action + ' ' + (file?.name ?? change.name) + '.ambyte';
+        const detail = change.action === 'activity' ? change.detail : batch && change.action === 'files' ? 'std.files · ' + change.operations.length + ' operations' : change.action + ' ' + (file?.name ?? change.name) + '.ambyte';
         state.activity.push({ actor, text: '#' + index + ' ' + detail + ' · ' + tick.commitId.slice(0, 10) });
       }
       this.cached = state;

@@ -7,6 +7,10 @@ export type Collaboration = Revision & (
 export type Change = Collaboration | { action: 'create'; name: string; source: string }
   | { action: 'activity'; name: string; detail: string };
 export interface ProjectFile extends Revision {
+  path: string;
+  creator: string;
+  owner: string;
+  attachment?: { patch: string; node: string; commit: string; parent: string | null; parentNode: string | null };
   author: string;
   source: string;
   tick: number;

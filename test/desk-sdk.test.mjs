@@ -122,3 +122,24 @@ intent generate(input: Input) returns files.Text
     target: 'generated-plan', summary: 'Generated planner', input: example.input });
   assert.match(run.output, /"remaining":165/u);
 });
+
+test('pure intent names confer no effects and file requests cannot supply authority', { skip: !kit }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-pure-name-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const tools = new PureTools(kit, root);
+  const source = `type Input = { path: sdk.Text, text: sdk.Text };
+intent fileWrite(input: Input) returns Input profile sdk.compute basis none budget <= sdk.budget {
+  let path = input.path;
+  let text = input.text;
+  return { path, text };
+}`;
+  const input = { path: 'data.txt', text: 'content' };
+  await call(tools, 'ada', { action: 'create', name: 'pure-name', summary: 'Return input', source, input });
+  assert.deepEqual((await tools.project.read()).files.map(f => f.path), ['pure-name.ambyte']);
+  for (const field of ['actor', 'owner', 'project', 'delegated', 'nodeId', 'grant']) {
+    await assert.rejects(call(tools, 'ben', { action: 'use', name: 'std-files',
+      input: [{ ...input, op: 'create', [field]: 'ada' }] }), /Invalid file operation/u);
+  }
+  const context = await tools.chatSession('inspect pure-name', { agent: 'ben', invocation: randomUUID() });
+  assert.match(context.capabilities, /intent fileWrite/u);
+});

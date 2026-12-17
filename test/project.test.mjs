@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -62,7 +63,10 @@ test('Ada and Ben recover independent programs after a historical fork', { skip:
   await project.change('ben', { action: 'fork', name: 'plan', revision: 1, target: 'forecast' });
   await project.change('ben', { action: 'edit', name: 'forecast', revision: 1, source: program(3) });
   const before = await project.change('ada', { action: 'edit', name: 'plan', revision: 2, source: program(4) });
-  const recovered = await new Project(root, kit).read();
+  const recover = `import { Project } from './dist/node-project.js';
+    const project = new Project(process.argv[1], process.env.DESK_SDK_TEST);
+    console.log(JSON.stringify(await project.read()));`;
+  const recovered = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', recover, root]));
   assert.deepEqual(recovered, before);
   assert.deepEqual(recovered.history.map(f => [f.source, f.creator, f.author, f.owner]), [
     [program(1), 'ada', 'ada', 'ada'], [program(2), 'ada', 'ada', 'ada'],
@@ -90,4 +94,54 @@ test('file overlay publishes once, rolls back on refusal and keeps delegated aut
   assert.equal(recovered.ticks.length, 2);
   const file = recovered.files[0];
   assert.deepEqual([file.creator, file.author, file.owner, file.source], ['ada', 'ben', 'ada', 'edited']);
+});
+
+test('a cold process reads the committed revision identity after a later replacement', { skip: !kit }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-cold-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = new Project(root, kit);
+  const path = 'notes/empty.txt';
+  const [first] = await project.transact('ada', [{ op: 'create', path, text: '' }]);
+  await project.transact('ada', [{ op: 'replace', path, revision: 1, text: 'λ'.repeat(32000) }]);
+  const run = `import { Project } from './dist/node-project.js';
+    const project = new Project(process.argv[1], process.env.DESK_SDK_TEST);
+    const rows = await project.transact('ben', [{op:'read',path:process.argv[2],revision:1},{op:'read',path:process.argv[2]}]);
+    console.log(JSON.stringify(rows));`;
+  const [old, current] = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', run, root, path]));
+  assert.equal(old.text, '');
+  assert.equal(current.text, 'λ'.repeat(32000));
+  assert.equal(old.commit, first.commit);
+  assert.notEqual(current.commit, old.commit);
+  await assert.rejects(project.transact('ada', [{ op: 'replace', path, revision: 2, text: current.text + '!' }]), /oversized/u);
+});
+
+test('stale concurrent replacements and an invalid second write cannot publish partial changes', { skip: !kit }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-conflict-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = new Project(root, kit);
+  const path = 'a.txt';
+  await project.transact('ada', [{ op: 'create', path, text: 'start' }]);
+  const edit = { op: 'replace', path, revision: 1, text: 'first' };
+  const [first, second] = await Promise.allSettled([
+    project.transact('ada', [edit]), project.transact('ada', [{ ...edit, text: 'second' }]),
+  ]);
+  assert.equal(first.status, 'fulfilled');
+  assert.equal(second.status, 'rejected');
+  await assert.rejects(project.transact('ada', [{ ...edit, revision: 2 }, { op: 'read', path: '../other' }]), /footprint/u);
+  const state = await new Project(root, kit).read();
+  assert.equal(state.files[0].source, 'first');
+  assert.equal(state.ticks.length, 2);
+});
+
+test('an invalid verifier binding cannot publish a file even with a genuine package', { skip: !kit }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-binding-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = new Project(root, kit);
+  const artifact = {
+    executable: (await readFile(join(kit, 'files/create/executable-operation-package.cbor'))).toString('hex'),
+    report: (await readFile(join(kit, 'files/read/verification-report.cbor'))).toString('hex'),
+    packageId: '0'.repeat(64),
+  };
+  await assert.rejects(project.transact('ada', [{ op: 'create', path: 'x', text: 'no' }], 'test', artifact), /digest mismatch/u);
+  assert.deepEqual((await project.read()).ticks, []);
 });

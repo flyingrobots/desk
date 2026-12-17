@@ -565,14 +565,14 @@ export function createDeskApp(
           if (msg.row === 2 && col < 15) return [{ ...model, project: {
             ...panel, tab: col < 8 ? 'live' : 'files', offset: 0,
           } }, [refreshProject()]];
-          if (row?.tick) return change({ tab: 'source', tick: row.tick, offset: 0 });
+          if (row?.selection !== undefined) return change({ tab: 'source', selection: row.selection, offset: 0 });
           if (msg.row === 2 || row?.line) {
             const action = row?.line ? 'comment' : col >= 16 && col < 22 ? 'fork'
-              : col >= 23 && col < 29 && file?.author === 'human:local' ? 'edit' : undefined;
+              : col >= 23 && col < 29 && file?.owner === 'human:local' ? 'edit' : undefined;
             if (!file || panel.tab !== 'source' || !action) return change({ open: false });
             if (model.text || panel.compose) return change({ notice: 'Finish the current draft first.' });
             const text = action === 'edit' ? file.source : '';
-            const compose = { tick: file.tick, action, ...(row?.line ? { line: row.line } : {}) } as const;
+            const compose = { selection: panel.state?.history.indexOf(file) ?? -1, action, ...(row?.line ? { line: row.line } : {}) } as const;
             const notice = action === 'fork' ? 'Enter a new file name' : action === 'edit' ? 'Edit source · Enter to save' : 'Comment on line ' + row?.line;
             return [{ ...openEditor(model), cursor: text.length, project: { ...panel, notice, compose } }, [() => {
               engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
@@ -758,7 +758,7 @@ export function createDeskApp(
         if (model.text.trim() === '') return [model, []];
         const compose = model.project.compose;
         if (compose) {
-          const file = model.project.state?.history.find(f => f.tick === compose.tick);
+          const file = model.project.state?.history[compose.selection];
           if (!file) return [model, []];
           const base = { name: file.name, revision: file.revision };
           const change: Collaboration = compose.action === 'fork' ? { ...base, action: 'fork', target: model.text.trim() }

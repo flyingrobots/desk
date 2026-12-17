@@ -1,0 +1,20 @@
+{
+  "schema": "edict.application/v1",
+  "coordinate": "std.files.program@1",
+  "sources": [
+    "Tool.edict"
+  ],
+  "lawpacks": [
+    {
+      "manifest": "vendor/files/manifest.cbor",
+      "exports": "vendor/files/exports.cbor",
+      "adapter": "vendor/files/adapter.cbor",
+      "targetConfiguration": "vendor/files/echo-operation-configuration.cbor"
+    }
+  ],
+  "target": {
+    "profile": "echo.dpo@2",
+    "providerPackage": "provider"
+  },
+  "outputDirectory": "application-output"
+}

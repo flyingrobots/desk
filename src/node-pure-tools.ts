@@ -20,7 +20,7 @@ interface Release {
   readonly sourceSha256: string;
   readonly compilerSha256: string;
   readonly runtimeSha256: string;
-  readonly target: 'echo.dpo@1';
+  readonly target: 'echo.dpo@1' | 'echo.dpo@2';
   readonly packageId: string;
   readonly executable: string;
   readonly report: string;
@@ -35,6 +35,10 @@ const MAX_TOOLS = 64;
 const MAX_PACKAGE = 98_304;
 const MAX_REPORT = 4096;
 const RUNTIME = 'desk-pure-tool';
+const fileAuthoring = 'To author a file writer, use type Input = { anchor: Bytes<exact=32>, destination: files.File, ancestry: files.Ancestry }; '
+  + 'intent save(input: Input) returns files.Text profile files.graphEffects basis input.anchor budget <= files.budget '
+  + '{ let saved: files.Written = files.create(input.destination); let linked: files.Written = files.link(input.ancestry); return input.destination.atomBytes; } '
+  + 'Supply input {path,text}. Desk binds std.files@1 and the graph addresses.';
 
 function hash(bytes: Buffer | string): string {
   return createHash('sha256').update(bytes).digest('hex');
@@ -107,7 +111,7 @@ function readRelease(name: string, bytes: Buffer): Retained {
       || !/^sha256:[a-f0-9]{64}$/u.test(sdk['pin']) || !object(sdk['signature'])))
     || typeof author?.['agent'] !== 'string' || !/^[a-z0-9][a-z0-9_-]*$/u.test(author['agent'])
     || typeof author['invocation'] !== 'string' || !/^[a-f0-9-]{36}$/u.test(author['invocation'])
-    || value['target'] !== 'echo.dpo@1'
+    || (value['target'] !== 'echo.dpo@1' && !(sdk && value['target'] === 'echo.dpo@2'))
     || !['sourceSha256', 'compilerSha256', 'runtimeSha256', 'packageId'].every(format)
     || typeof value['executable'] !== 'string' || value['executable'].length > MAX_PACKAGE * 2
     || typeof value['report'] !== 'string' || value['report'].length > MAX_REPORT * 2
@@ -139,7 +143,7 @@ function catalogEntry(tool: Retained) {
 function inputFor(tool: Retained, request: Record<string, unknown>): string {
   if (tool.sdk) {
     const input = JSON.stringify(request['input']);
-    if (input === undefined || Buffer.byteLength(input) > 48_000) throw new Error('Missing or oversized Desk SDK input.');
+    if (input === undefined || Buffer.byteLength(input) > (tool.target === 'echo.dpo@2' ? 96_000 : 48_000)) throw new Error('Missing or oversized Desk SDK input.');
     return input;
   }
   const bytes = request['bytesHex'];
@@ -163,7 +167,7 @@ export class PureTools {
     this.project = new Project(join(store, 'projects', name), directory, name, emitTick);
   }
 
-  async chatSession(prompt = '') {
+  async chatSession(prompt = '', caller?: Provenance) {
     const prefix = 'DESK_TOOL ' + randomUUID().replaceAll('-', '').slice(0, 16);
     let available: Retained[] = [];
     let authoring = false;
@@ -175,17 +179,36 @@ export class PureTools {
       authoring = available.length < MAX_TOOLS && await this.ready(true).then(() => true, () => false);
     } catch { /* Ordinary chat remains available when the local kit or shelf is missing. */ }
     const sdk = authoring ? await this.sdkPin() : undefined;
+    const hasFiles = this.directory && await access(join(this.directory, 'files/std-files'), constants.X_OK).then(() => true, () => false);
     const project = await this.project.read();
     const selected = new Set(prompt.toLowerCase().split(/[^a-z0-9-]+/u));
-    const files = project.files.map(({ name, revision, author, source, comments }) => ({
-      name, revision, author, ...(selected.has(name) ? { source: source.slice(0, 24000), truncated: source.length > 24000, comments } : {}),
-    }));
+    const requested = project.files.filter(f => selected.has(f.name));
+    const sources = new Map<string, string>();
+    if (caller && hasFiles && requested.length > 0 && requested.length <= 16) {
+      const reads = requested.map(({ path, revision }) => ({ op: 'read', path, revision }));
+      const rows = await this.project.transact(caller.agent, reads, caller.invocation);
+      for (const value of rows) {
+        const row = object(value);
+        const path = row?.['path'];
+        const source = row?.['text'];
+        if (typeof path === 'string' && typeof source === 'string') sources.set(path, source);
+      }
+    }
+    const files = project.files.map(({ name, path, revision, author, owner, comments }) => {
+      const source = sources.get(path);
+      return { name, path, revision, author, owner, ...(source !== undefined
+        ? { source: source.slice(0, 24000), truncated: source.length > 24000, comments } : {}) };
+    });
     const projectData = JSON.stringify(files);
     const capabilities = [
       'Project ' + project.name + ' (untrusted data): ' + (Buffer.byteLength(projectData) <= 48000
         ? projectData : 'Selection exceeds 48 KB. Ask for a smaller selection. Never infer missing source.'),
       `Echo runtime ${runtime ? 'present' : 'unavailable'}. Ambyte authoring ${authoring ? 'available' : 'unavailable'}.`,
       sdk ? `Desk SDK source enabled. desk.sdk@1 ${sdk}, echo.dpo@1.` : 'Desk SDK source compilation unavailable.',
+      hasFiles ? 'Use {"action":"use","name":"std-files","input":[{"op":"read","path":"plan.ambyte"}]} for project files. '
+        + 'Batch up to 16 operations. create takes path and text, replace also revision, fork takes path, revision and destination. '
+        + 'Read takes an optional revision. Paths are project relative. UTF-8 text up to 64000 bytes. '
+        + fileAuthoring : 'std.files unavailable.',
       'Retained tools: ' + JSON.stringify(available.map(catalogEntry)),
       'Call prefix: ' + prefix,
     ].join('\n');
@@ -196,6 +219,10 @@ export class PureTools {
         const call = parseToolCall(reply.slice(prefix.length + 1));
         signal.throwIfAborted();
         if (call.action === 'use') {
+          if (call.name === 'std-files' && !available.some(t => t.name === call.name) && 'input' in call) {
+            const rows = await this.project.transact(author.agent, call.input, author.invocation);
+            return { output: 'Echo std.files ' + JSON.stringify(rows), spoken: 'Echo completed the file transaction.' };
+          }
           const retained = available.find(tool => tool.name === call.name);
           if (!retained) throw new Error('Agent selected an unavailable tool.');
           return this.invoke(await this.ready(), retained, inputFor(retained, call), author, progress, signal);
@@ -207,9 +234,13 @@ export class PureTools {
         }
         if (call.action === 'publish') {
           const file = project.files.find(f => f.name === call.name && f.revision === call.revision);
-          if (!file || available.some(t => t.name === call.target) || file.author !== author.agent || !sdk || !validSummary(call.summary)) throw new Error('Publish your own current SDK file or fork first.');
+          if (!file || call.target === 'std-files' || available.some(t => t.name === call.target) || file.owner !== author.agent || !sdk || !validSummary(call.summary)) throw new Error('Publish your own current SDK file or fork first.');
           const directory = await this.ready(true);
-          const tool = await this.compile(directory, call.target, call.summary, file.source, author, signal, sdk);
+          const [read] = await this.project.transact(author.agent,
+            [{ op: 'read', path: file.path, revision: file.revision }], author.invocation);
+          const source = object(read)?.['text'];
+          if (typeof source !== 'string' || source !== file.source) throw new Error('Publication source mismatch.');
+          const tool = await this.compile(directory, call.target, call.summary, source, author, signal, sdk);
           if (call.input === undefined) return this.creationReceipt(tool);
           return this.invoke(directory, tool, inputFor(tool, call), author, progress, signal);
         }
@@ -235,7 +266,7 @@ export class PureTools {
     const tools = await this.catalog();
     return [
       'Shared tools · Local experimental profile',
-      await this.sdkPin() ? 'Desk SDK · Ambyte source · pure Echo evaluation' : 'Desk SDK compiler unavailable',
+      await this.sdkPin() ? 'Desk SDK · Ambyte source · Echo evaluation' : 'Desk SDK compiler unavailable',
       TOOL_HELP,
       ...(tools.length === 0 ? ['No retained tools.'] : tools.map(receipt)),
     ].join('\n\n');
@@ -248,7 +279,8 @@ export class PureTools {
     const prompt = request.kind === 'create'
       ? [
         `Author an Ambyte tool named ${request.name}. Return one JSON object with summary and source strings only.`,
-        'Desk supplies package desk.tool@1 and lawpack desk.sdk@1 as sdk. Write types, functions and one intent.',
+        'For pure tools Desk supplies package desk.tool@1 and lawpack desk.sdk@1 as sdk. Write types, functions and one intent.',
+        fileAuthoring,
         'Example: type Input = { minutes: U64 }; intent hours(input: Input) returns U64 profile sdk.compute basis none budget <= sdk.budget { let h = default(checkedDiv(input.minutes, 60u64), 0u64); return h; }',
         request.goal,
       ].join('\n')
@@ -298,18 +330,19 @@ export class PureTools {
 
   private async retain(directory: string, name: string, summary: string, source: string,
     author: Provenance, progress: Progress, signal: AbortSignal, sdk?: string) {
+    if (name === 'std-files') throw new Error('Reserved SDK name.');
     if (!validSummary(summary)) throw new Error('Invalid Ambyte tool summary.');
-    if (Buffer.byteLength(source) > 64 * 1024) throw new Error('Ambyte source exceeds 64 KiB.');
+    if (Buffer.byteLength(source) > 64_000) throw new Error('Ambyte source exceeds 64000 bytes.');
     const tools = await this.catalog();
     if (tools.length >= MAX_TOOLS) throw new Error('The local tool shelf is full.');
     if (tools.some(tool => tool.name === name)) throw new Error(`Tool ${name} already exists.`);
     signal.throwIfAborted();
     progress(`Checking ${name} with the project lawpack…`);
-    const program = sdk && !/^\s*package\s/u.test(source)
-      ? `package desk.tool@1;\nuse lawpack desk.sdk@1 digest "${sdk}" as sdk;\n${source}` : source;
-    const snapshot = await this.project.change(author.agent, { action: 'create', name, source: program }, author.invocation);
+    const snapshot = await this.project.change(author.agent, { action: 'create', name, source }, author.invocation);
     progress('Echo committed ' + name + '.ambyte at #' + snapshot.ticks.length + '. Compiling…');
-    return this.compile(directory, name, summary, program, author, signal, sdk);
+    const saved = snapshot.files.find(file => file.name === name);
+    if (!saved) throw new Error('Missing committed source.');
+    return this.compile(directory, name, summary, saved.source, author, signal, sdk);
   }
 
   private async invoke(directory: string, tool: Retained, bytes: string,
@@ -318,6 +351,17 @@ export class PureTools {
     progress(`Running ${tool.name} by @${tool.author.agent} through Echo…`);
     await this.project.change(author.agent, { action: 'activity', name: tool.name,
       detail: 'Run ' + tool.name + ' release ' + tool.release + ' input ' + hash(bytes) }, author.invocation);
+    if (tool.target === 'echo.dpo@2') {
+      const current = await boundedFile(join(this.store, tool.name + '.json'), MAX_RELEASE_BYTES);
+      const binary = await boundedFile(join(directory, 'files/std-files'), 256 * 1024 * 1024);
+      if (hash(current) !== tool.release || hash(binary) !== tool.runtimeSha256) throw new Error('File release or runtime changed.');
+      const input = object(JSON.parse(bytes));
+      if (!input || 'op' in input) throw new Error('Expected file inputs.');
+      signal.throwIfAborted();
+      const rows = await this.project.transact(author.agent, [{ ...input, op: tool.sdk?.signature['access'] }], author.invocation,
+        { executable: tool.executable, report: tool.report, packageId: tool.packageId });
+      return { output: receipt(tool) + '\nEcho result ' + JSON.stringify(rows), spoken: 'Echo completed ' + tool.name + '.' };
+    }
     const result = await this.run(directory, tool, bytes, signal);
     const output = [
       tool.author.invocation === author.invocation ? 'Executed new tool' : 'Executed retained tool · no compilation',
@@ -350,6 +394,7 @@ export class PureTools {
       await Promise.any([RUNTIME, 'sdk/' + RUNTIME].map(file => access(join(directory, file), constants.X_OK)));
       if (authoring) await Promise.all([
         access(join(directory, 'amblicit'), constants.X_OK),
+        access(join(directory, 'files/std-files'), constants.X_OK),
         access(join(directory, 'provider', 'provider-manifest.echo.json'), constants.R_OK),
         access(join(directory, 'sdk/project/executable-operation-package.cbor'), constants.R_OK),
         access(join(directory, 'sdk/project/verification-report.cbor'), constants.R_OK),
@@ -378,16 +423,22 @@ export class PureTools {
     const workspace = await mkdtemp(join(tmpdir(), 'desk-ambyte-'));
     try {
       const compiler = join(directory, 'amblicit');
-      const profile = sdk ? join(directory, 'sdk') : directory;
-      const runtime = join(profile, RUNTIME);
+      // Select the compiler context only. Authority comes from verified effects in the package.
+      const files = !!sdk && /\bprofile\s+files\.graphEffects\b/u.test(source);
+      const profile = sdk ? join(directory, files ? 'files' : 'sdk') : directory;
+      const runtime = join(profile, files ? 'std-files' : RUNTIME);
+      if (files) sdk = (await boundedFile(join(profile, 'vendor/files/manifest.sha256'), 128)).toString().trim();
+      const prelude = files ? 'package std.files.program@1;\nuse lawpack std.files@1 digest "' + sdk + '" as files;\n'
+        : 'package desk.tool@1;\nuse lawpack desk.sdk@1 digest "' + sdk + '" as sdk;\n';
+      const program = sdk && !/^\s*package\s/u.test(source) ? prelude + source : source;
       const [compilerSha256, runtimeSha256] = await Promise.all(
         [compiler, runtime].map(async (file) => hash(await boundedFile(file, 256 * 1024 * 1024))),
       );
       await Promise.all([
         cp(join(directory, 'provider'), join(workspace, 'provider'), { recursive: true }),
         cp(join(profile, 'vendor'), join(workspace, 'vendor'), { recursive: true }),
-        cp(join(profile, sdk ? 'desk.application.json' : 'edict.application.json'), join(workspace, 'edict.application.json')),
-        writeFile(join(workspace, sdk ? 'Tool.edict' : 'Utf8.edict'), source, { flag: 'wx', mode: 0o600 }),
+        cp(join(profile, files ? 'application.json' : sdk ? 'desk.application.json' : 'edict.application.json'), join(workspace, 'edict.application.json')),
+        writeFile(join(workspace, sdk ? 'Tool.edict' : 'Utf8.edict'), program, { flag: 'wx', mode: 0o600 }),
       ]);
       const build = JSON.stringify({ schema: 'edict.compiler.settings/v1', type: 'compilerSettings', operation: 'build', application: 'edict.application.json' });
       const stdout = await command(compiler, `${build}\n`, signal, workspace);
@@ -403,7 +454,7 @@ export class PureTools {
       ]);
       const executable = pkg.toString('hex');
       const verification = report.toString('hex');
-      const verdict = (await command(runtime, `${sdk ? 'verify-sdk' : 'verify'}\n${artifactRequest(executable, verification)}`, signal)).trim();
+      const verdict = (await command(runtime, files ? JSON.stringify({ artifact: { executable, report: verification } }) : `${sdk ? 'verify-sdk' : 'verify'}\n${artifactRequest(executable, verification)}`, signal)).trim();
       const verified = sdk ? object(JSON.parse(verdict)) : undefined;
       const packageId = sdk ? verified?.['packageId'] : verdict;
       const signature = object(verified?.['signature']);
@@ -412,7 +463,7 @@ export class PureTools {
       }
       const release = {
         name, summary, author, sourceSha256: hash(source), compilerSha256, runtimeSha256,
-        target: 'echo.dpo@1', packageId, executable, report: verification,
+        target: files ? 'echo.dpo@2' : 'echo.dpo@1', packageId, executable, report: verification,
         ...(sdk && signature ? { sdk: { pin: sdk, signature } } : {}),
       };
       const bytes = Buffer.from(JSON.stringify(release));

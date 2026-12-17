@@ -9,13 +9,13 @@ export interface ProjectPanel {
   progress: number;
   agent: string;
   tab: 'live' | 'files' | 'source';
-  tick?: number;
+  selection?: number;
   offset: number;
   state?: ProjectState;
   notice?: string | undefined;
   streams: ReadonlyMap<string, string>;
   saving?: boolean;
-  compose?: { tick: number; line?: number; action: 'fork' | 'comment' | 'edit' } | undefined;
+  compose?: { selection: number; line?: number; action: 'fork' | 'comment' | 'edit' } | undefined;
 }
 export const initialProject: ProjectPanel = {
   open: false, progress: 0, agent: 'codex', tab: 'live', offset: 0, streams: new Map(),
@@ -44,10 +44,10 @@ export function paintButtons(ctx: BijouContext, surface: Surface, panel: Project
   }
 }
 
-interface Row { text: string; tick?: number; line?: number }
+interface Row { text: string; selection?: number; line?: number }
 export function projectRows(panel: ProjectPanel, width: number, height: number) {
   const { state, tab, agent } = panel;
-  const file = state?.history.find(f => f.tick === panel.tick);
+  const file = panel.selection === undefined ? undefined : state?.history[panel.selection];
   const body: Row[] = [];
   function add(text: string, line?: number) {
     const clean = sanitizePlainTerminalText(text, { preserveNewlines: true });
@@ -63,13 +63,13 @@ export function projectRows(panel: ProjectPanel, width: number, height: number) 
     if (stream) add(stream);
     if (!body.length) add('Waiting for ' + agent + '…');
   } else if (tab === 'files') {
-    for (const f of [...(state?.history ?? [])].reverse()) {
-      body.push({ text: f.name + '.ambyte  r' + f.revision + '  ' + f.author + '  · ' + f.comments.length, tick: f.tick });
+    for (const [selection, f] of [...(state?.history ?? []).entries()].reverse()) {
+      body.push({ text: f.path + '  r' + f.revision + '  ' + f.author + '  · ' + f.comments.length, selection });
     }
-    if (!body.length) add('No Ambyte files yet.');
+    if (!body.length) add('No project files yet.');
   } else if (file) {
-    add(file.name + '.ambyte  r' + file.revision + '  · ' + file.author + '  #' + file.tick);
-    if (file.parent) add('Fork of ' + file.parent.name + ' r' + file.parent.revision);
+    add(file.path + '  r' + file.revision + '  · ' + file.author + '  #' + file.tick);
+    if (file.parent && file.revision === 1) add('Fork of ' + file.parent.name + ' r' + file.parent.revision);
     file.source.split('\n').forEach((text, index) => {
       const line = index + 1;
       add(String(line).padStart(3) + '  ' + text, line);
@@ -97,8 +97,8 @@ export function drawProject(ctx: BijouContext, panel: ProjectPanel, width: numbe
   }
   paint(1, 'Project · ' + (panel.state?.name ?? 'desk') + '   [AI] ' + panel.agent, accent);
   const source = panel.tab === 'source';
-  paint(2, '[Live] [Files] ' + (source ? '[Fork] ' + (file?.author === 'human:local' ? '[Edit]' : '') : '') + ' [×]', accent);
-  rows.forEach((r, i) => paint(i + 4, r.text, r.tick || r.text.startsWith('   ↳') ? accent : token.hex));
+  paint(2, '[Live] [Files] ' + (source ? '[Fork] ' + (file?.owner === 'human:local' ? '[Edit]' : '') : '') + ' [×]', accent);
+  rows.forEach((r, i) => paint(i + 4, r.text, r.selection !== undefined || r.text.startsWith('   ↳') ? accent : token.hex));
   paint(height - 1, panel.notice ?? (source ? 'Click a line to comment' : panel.tab === 'files' ? 'Choose a revision' : 'Live output · Scroll for history'), accent);
   return screen;
 }

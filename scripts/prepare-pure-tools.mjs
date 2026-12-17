@@ -1,3 +1,4 @@
+import { prepareFiles } from './prepare-files.mjs';
 import { prepareDeskSdk } from './prepare-desk-sdk.mjs';
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
@@ -24,6 +25,7 @@ try {
   cpSync(compiler, join(stage, 'amblicit'));
   cpSync(join(root, 'experiments/ambyte-echo/edict.application.json'), join(stage, 'edict.application.json'));
   prepareDeskSdk(stage, deps);
+  prepareFiles(stage, deps);
   cpSync(join(stage, 'sdk/desk-pure-tool'), join(stage, 'desk-pure-tool'));
   const settings = { schema: 'edict.compiler.settings/v1', type: 'compilerSettings', operation: 'build', lawpack: basename(fixture) };
   execFileSync(join(stage, 'amblicit'), [], {

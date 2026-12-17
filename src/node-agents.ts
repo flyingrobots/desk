@@ -183,7 +183,7 @@ function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocat
       if (cancelled) return;
       await appendChatMessage(path, { turn, role: 'user', agent, text: prompt });
       if (cancelled) return;
-      progress(request.kind === 'create' ? 'Authoring Ambyte source…' : 'Discovering a retained pure tool…');
+      progress(request.kind === 'create' ? 'Authoring Ambyte source…' : 'Discovering a retained tool…');
       const observer = capture?.({
         id: invocation, turn, profile, prompt: Buffer.from(tool.prompt),
         context: { prefix: Buffer.alloc(0), totalMessages: 0, recent: [] },
@@ -203,7 +203,7 @@ function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocat
       if (priorTurn === undefined) await appendChatMessage(path, { turn, role: 'user', agent, text: prompt });
       if (cancelled) return;
       const selected = recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn);
-      const session = await tools.chatSession(prompt);
+      const session = await tools.chatSession(prompt, { agent, invocation });
       if (cancelled) return;
       const assembled = promptWithContext(prompt, selected, agent, priorTurn, required, session.capabilities);
       const observer = capture === undefined || context === undefined ? undefined : capture({
