@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
-import { testRuntime } from '@flyingrobots/bijou-tui';
+import { mousePress, testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from '../dist/desk-app.js';
 import { openAgents, parseAgentProfiles } from '../dist/node-agents.js';
 import { promptWithContext } from '../dist/node-chat.js';
@@ -163,7 +163,7 @@ test('Desk routes a per-message override to a real local subprocess and streams 
     });
   });
   assert.equal(result.error, undefined);
-  assert.match(echoed, /isUtf8\(bytes\)/u);
+  assert.match(echoed, /sdk\.compute/u);
   assert.match(echoed, /DESK_TOOL/u);
   const payload = JSON.parse(echoed.split('\n\n').at(-1));
   assert.equal(payload.current.text, 'line one\nline two');
@@ -175,7 +175,7 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   assert.equal(entries.at(-1).text, echoed);
 });
 
-test('Desk queues messages during speech and gives both room agents a turn', async (t) => {
+test('Desk queues messages during speech and respects a deliberate handoff', async (t) => {
   const ctx = initDefaultContext();
   const calls = [];
   const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
@@ -211,8 +211,8 @@ test('Desk queues messages during speech and gives both room agents a turn', asy
   const rowText = (row) => runtime.frame.getRow(row).map(({ char }) => char).join('');
   await submit('first');
   await runtime.pulse(0.1);
-  assert.match(rowText(23), /Chat.*codex → agy/u);
-  assert.match(rowText(Math.floor(24 * 0.27) - 1), /💬/u);
+  assert.doesNotMatch(rowText(23), /→ agy/u);
+  assert.doesNotMatch(rowText(Math.floor(24 * 0.27) - 1), /💬/u);
   assert.match(rowText(24 - Math.floor(24 * 0.27)), /Working\./u);
 
   calls[0].emit({ type: 'agent.ended', response: 'The stars are out. @agy, your turn.' });
@@ -286,4 +286,31 @@ test('@both requests one reply from each agent even without an explicit handoff'
   await runtime.settle();
   await runtime.pulse(4);
   assert.deepEqual(calls, [{ id: 'codex', required: true }, { id: 'agy', required: true }]);
+});
+
+test('ordinary turns stay solo and the avatar button opens a live project drawer', async t => {
+  const ctx = initDefaultContext();
+  const calls = [];
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles: ['codex','agy'].map(id => ({ id, command: id, args: [], input: 'stdin' })),
+    defaultAgent: 'codex',
+    start(profile, prompt, emit) {
+      calls.push(emit);
+      return { dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  for (const key of 'ihello\r') await runtime.press(key);
+  await runtime.step(mousePress('left', 24, 4));
+  await runtime.pulse(0.3);
+  calls[0]({ type: 'agent.output', text: 'Compiling schedule', toolProgress: true, replace: true });
+  await runtime.settle();
+  const screen = () => Array.from({length:24}, (_,i) => runtime.frame.getRow(i).map(c => c.char).join('')).join('\n');
+  assert.match(screen(), /Project/u);
+  assert.match(screen(), /Compiling schedule/u);
+  calls[0]({ type: 'agent.ended', response: 'Done.' });
+  await runtime.settle();
+  await runtime.pulse(30);
+  assert.equal(calls.length, 1);
 });

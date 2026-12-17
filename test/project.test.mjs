@@ -1,0 +1,36 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { Project } from '../dist/node-project.js';
+
+const kit = process.env.DESK_SDK_TEST;
+test('project revisions require Ambyte and replayable Echo ticks, with authorship and line anchors', { skip: !kit }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-project-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = new Project(root, kit);
+  const source = 'first\nsecond';
+  const create = { action: 'create', name: 'plan', source };
+  await assert.rejects(new Project(root, undefined).change('codex', create));
+  assert.equal((await project.read()).files.length, 0);
+  await project.change('codex', create);
+  const base = { name: 'plan', revision: 1 };
+  const edit = { ...base, action: 'edit', source: 'revised' };
+  await assert.rejects(project.change('agy', edit), /author/u);
+  await assert.rejects(project.change('agy', { ...base, action: 'comment', line: 3, text: 'outside' }), /line/u);
+  await project.change('agy', { ...base, action: 'comment', line: 2, text: 'Check this' });
+  await project.change('agy', { ...base, action: 'fork', target: 'copy' });
+  await project.change('codex', edit);
+  await assert.rejects(project.change('codex', edit), /revision/u);
+  const snapshot = await new Project(root, kit).read();
+  assert.deepEqual(snapshot.files.map(f => [f.name, f.author, f.source]), [['plan','codex','revised'], ['copy','agy',source]]);
+  assert.equal(snapshot.history[0].comments[0].line, 2);
+  assert.equal(snapshot.files[0].comments.length, 0);
+  assert.equal(snapshot.ticks.length, 4);
+  assert.equal(snapshot.ticks[0].stateRootAfter, snapshot.ticks[1].stateRootBefore);
+  const file = join(root, '1', 'plan.ambyte');
+  assert.equal(await readFile(file, 'utf8'), source);
+  await writeFile(file, 'changed');
+  await assert.rejects(new Project(root, kit).read(), /mismatch/u);
+});
