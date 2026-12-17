@@ -15,7 +15,7 @@ export interface TextEntryDraft {
   after: readonly string[];
 }
 
-export function editDraft(draft: TextEntryDraft, { key, ctrl, alt }: KeyMsg): TextEntryDraft {
+export function editDraft(draft: TextEntryDraft, { key, ctrl, alt, shift }: KeyMsg): TextEntryDraft {
   if (ctrl || alt) return draft;
 
   const { before, after } = draft;
@@ -34,9 +34,12 @@ export function editDraft(draft: TextEntryDraft, { key, ctrl, alt }: KeyMsg): Te
       return { before: before.slice(0, -1), after };
     case 'delete':
       return { before, after: after.slice(1) };
-    default:
-      if (segmentGraphemes(key).length !== 1 || /[\p{Cc}\p{Cs}]/u.test(key)) return draft;
-      return { before: segmentGraphemes(before.join('') + key), after };
+    default: {
+      const character = key === 'space' ? ' ' : key;
+      if (segmentGraphemes(character).length !== 1 || /[\p{Cc}\p{Cs}]/u.test(character)) return draft;
+      const text = shift && /^[a-z]$/.test(character) ? character.toUpperCase() : character;
+      return { before: segmentGraphemes(before.join('') + text), after };
+    }
   }
 }
 
