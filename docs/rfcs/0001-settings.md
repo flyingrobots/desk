@@ -13,6 +13,55 @@ created: 2026-12-16T17:17:00-08:00
 
 Give Desk one authored GraphQL file, `schema/desk.graphql`. Inside it, each setting has one canonical field. The CLI exposes that field, the workspace displays or applies it, and Rust owns its effective value. Theme and cursor visibility are the first two examples.
 
+```mermaid
+flowchart TD
+    subgraph GraphQL["1. GraphQL · single authored source"]
+        Source["schema/desk.graphql<br/>One declaration for appearance.theme"]
+    end
+
+    subgraph Compilers["2. Wesley · compile and generate"]
+        Project["Desk build adapter<br/>Projects the shared graph into compiler inputs"]
+        Models["Wesley Rust and TypeScript emitters"]
+        CLI["Wesley CLI"]
+        WUI["Wesley UI"]
+        Project --> Models
+        Project --> CLI
+        Project --> WUI
+    end
+
+    subgraph Frontend["3. TypeScript interface · CLI and UI"]
+        Types["Generated settings types"]
+        Parser["Generated CLI parser"]
+        Scene["Generated Scene IR"]
+        Interface["Desk host and Bijou views"]
+        Bridge["Wasm bridge and settings channel"]
+        Types --> Interface
+        Parser --> Interface
+        Scene --> Interface
+        Interface -->|Commands| Bridge
+        Bridge -->|Effective values| Interface
+    end
+
+    subgraph Engine["4. Rust · application state"]
+        Handler["Settings command handler"]
+        State["Effective settings"]
+        RustTypes["Generated Rust settings types"]
+        Handler --> State
+        RustTypes --> State
+    end
+
+    Source --> Project
+    Models --> Types
+    CLI --> Parser
+    WUI --> Scene
+    Models --> RustTypes
+    Bridge -->|Dispatch command| Handler
+    State -->|Publish settings event| Bridge
+```
+
+_Figure 1. Desk’s four layers from top to bottom. Every generated artifact starts at the same GraphQL source. At runtime, commands flow into Rust and settings events flow back to TypeScript._
+
+
 ## Start at the setting
 
 `AppearanceSettings.theme` is the field in GraphQL. `appearance.theme` is the path through `DeskSettings` that Desk uses to refer to that field. The field owns its type, default, and CLI exposure. A workspace control references the path, and a command carries the path or its generated typed equivalent. A second view can bind to the same path.
@@ -44,7 +93,7 @@ erDiagram
     CURSOR_FIELD ||--o{ CURSOR_BINDING : supplies
 ```
 
-_Figure 1. Each setting field supplies its CLI flag and any workspace bindings. Extra views can bind to it by path._
+_Figure 2. Each setting field supplies its CLI flag and any workspace bindings. Extra views can bind to it by path._
 
 ## Build from one GraphQL file
 
@@ -66,7 +115,7 @@ flowchart LR
     Models -.-> JSON["Wesley JSON Schema when persistence lands"]
 ```
 
-_Figure 2. One authored GraphQL file feeds three generated compiler inputs. Settings, commands, and presentation share field identities._
+_Figure 3. One authored GraphQL file feeds three generated compiler inputs. Settings, commands, and presentation share field identities._
 
 The file map shows where the work begins and where the output is consumed. Paths are relative to the Desk repo.
 
@@ -109,7 +158,7 @@ sequenceDiagram
     Note over Bus,UI: New subscribers receive the latest settings
 ```
 
-_Figure 3. The same theme setting travels through the same command handler from either entry point._
+_Figure 4. The same theme setting travels through the same command handler from either entry point._
 
 The status of the settings store describes when Rust accepts an update. Desk’s Normal and Insert views are TypeScript presentation state and can switch independently of a setting change.
 
@@ -123,7 +172,7 @@ stateDiagram-v2
     Publishing --> Effective: Emit settings event
 ```
 
-_Figure 4. Rust’s settings lifecycle. An invalid or repeated command leaves the effective settings and revision in place._
+_Figure 5. Rust’s settings lifecycle. An invalid or repeated command leaves the effective settings and revision in place._
 
 For callers, the generated types connect the setting name and its allowed value to application code. The following class diagram describes responsibilities rather than requiring TypeScript classes.
 
@@ -150,7 +199,7 @@ classDiagram
     SettingsProjection --> SettingsChanged : reads latest
 ```
 
-_Figure 5. The generated settings model is the value contract shared by the command handler and the TypeScript projection._
+_Figure 6. The generated settings model is the value contract shared by the command handler and the TypeScript projection._
 
 ## Use cases and persistence
 
@@ -169,7 +218,7 @@ flowchart LR
     Read --> Effective
 ```
 
-_Figure 6. The user’s launch and drawer use cases converge on one command, and app code reads the resulting value._
+_Figure 7. The user’s launch and drawer use cases converge on one command, and app code reads the resulting value._
 
 Keep launching Desk without arguments. Use Desk Charcoal and a visible cursor as defaults. Explicit flags change the running session and apply before the first frame. The proposed syntax is illustrative.
 
@@ -209,7 +258,7 @@ requirementDiagram
     rex_check - verifies -> updates
 ```
 
-_Figure 7. Generation checks prove field identity. The Rex walkthrough verifies that the delivered UI follows the effective value._
+_Figure 8. Generation checks prove field identity. The Rex walkthrough verifies that the delivered UI follows the effective value._
 
 The remaining technical proof is to feed projections of the shared SDL to the three compilers and verify both example settings from launch through rendering.
 
