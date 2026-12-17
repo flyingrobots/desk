@@ -101,6 +101,11 @@ test('live Desk writes one Parley-vous artifact per Echo commit even after a pub
       timeout { exit 90 }
       eof { exit 91 }
     }
+    expect {
+      -exact "\033\[?1000l\033\[?1002l\033\[?1003l\033\[?1006l\033\[?1006h\033\[?1002h" {}
+      timeout { exit 89 }
+      eof { exit 88 }
+    }
     send -- "i"
     expect {
       -exact "▏" {}

@@ -6,6 +6,9 @@ import { openDraftEngine } from './open-draft-engine.js';
 import { createDeskInputNormalizer } from './ui/terminal-keys.js';
 import type { TickArtifactSink } from './echo-draft-engine.js';
 
+const RESET_MOUSE_TRACKING = '\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l';
+const ENABLE_SGR_BUTTON_TRACKING = '\x1b[?1006h\x1b[?1002h';
+
 export async function runDesk(emitTick?: TickArtifactSink): Promise<void> {
   const engine = openDraftEngine(emitTick);
   try {
@@ -15,6 +18,9 @@ export async function runDesk(emitTick?: TickArtifactSink): Promise<void> {
       io: {
         ...base.io,
         rawInput: (handler: (key: string) => void) => {
+          // Bijou opens the terminal before starting input. Select one tracking mode
+          // in the order that forwards native mouse events in Rex.
+          base.io.write(RESET_MOUSE_TRACKING + ENABLE_SGR_BUTTON_TRACKING);
           const normalize = createDeskInputNormalizer();
           return base.io.rawInput((raw) => {
             const input = normalize(raw);
