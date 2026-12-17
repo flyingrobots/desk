@@ -120,7 +120,7 @@ export function promptWithContext(
   const setting = agentPersona(agent, partnerReplied);
   const messages = recent.map(({ role, agent, text }) => ({ role, agent, text }));
   const task = partnerReplied
-    ? `You speak second. Address ${partner} by plain name and pick up one specific phrase or claim from their reply. Add one new useful point. Skip steps already given. Keep the exchange brief.`
+    ? `You speak second. Build on one concrete point from ${partner}’s answer. Skip steps already given. Keep the exchange brief.`
     : 'Answer the current user message. Earlier Desk chat messages are context.';
   const instruction = task + (required ? ' You were directly mentioned and should reply.'
     : ' If you have nothing to add, return exactly [PASS].');
