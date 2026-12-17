@@ -30,8 +30,11 @@ test('project revisions require Ambyte and replayable Echo ticks, with authorshi
   assert.equal(snapshot.ticks.length, 4);
   assert.equal(snapshot.ticks[0].stateRootAfter, snapshot.ticks[1].stateRootBefore);
   const file = join(root, '1', 'plan.ambyte');
-  assert.equal(await readFile(file, 'utf8'), source);
-  await writeFile(file, 'changed');
+  await assert.rejects(readFile(file), { code: 'ENOENT' });
+  assert.equal(snapshot.files[1].attachment.parent, snapshot.history[0].attachment.commit);
+  assert.equal(snapshot.files[0].attachment.parent, snapshot.history[0].attachment.commit);
+  const tick = join(root, '1', 'tick.json');
+  await writeFile(tick, (await readFile(tick, 'utf8')).replace('first', 'changed'));
   await assert.rejects(new Project(root, kit).read(), /mismatch/u);
 });
 
