@@ -1,32 +1,41 @@
-import { createSurface } from '@flyingrobots/bijou';
+import { createRequire } from 'node:module';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
-import { isKeyMsg, isResizeMsg, quit, run, type App } from '@flyingrobots/bijou-tui';
-import { editDraft, emptyDraft, textEntryBlock, type TextEntryDraft } from './blocks/text-entry.js';
+import { run } from '@flyingrobots/bijou-tui';
+import { createDeskApp } from './desk-app.js';
 
-interface Model {
-  columns: number;
-  rows: number;
-  draft: TextEntryDraft;
+interface WasmDeskCore {
+  snapshot(): string;
+  replaceDraft(text: string): void;
+  free(): void;
 }
 
-const ctx = initDefaultContext();
-const app: App<Model> = {
-  init: () => [{ columns: ctx.runtime.columns, rows: ctx.runtime.rows, draft: emptyDraft() }, []],
-  update: (msg, model) => {
-    if (isResizeMsg(msg)) return [{ ...model, columns: msg.columns, rows: msg.rows }, []];
-    if (!isKeyMsg(msg)) return [model, []];
-    if (msg.ctrl && msg.key === 'c') return [model, [quit()]];
-    return [{ ...model, draft: editDraft(model.draft, msg) }, []];
-  },
-  view: (model) => {
-    const screen = createSurface(model.columns, model.rows);
-    const { output: entry } = textEntryBlock.render({
-      config: { ctx, columns: model.columns, rows: model.rows },
-      slots: { draft: model.draft },
-    });
-    screen.blit(entry, 0, model.rows - entry.height);
-    return screen;
-  },
-};
+function hasDeskCore(module: unknown): module is { DeskCore: new () => WasmDeskCore } {
+  if (typeof module !== 'object' || module === null || !('DeskCore' in module)) return false;
+  if (typeof module.DeskCore !== 'function') return false;
+  const prototype: unknown = module.DeskCore.prototype;
+  return typeof prototype === 'object' && prototype !== null
+    && 'snapshot' in prototype && typeof prototype.snapshot === 'function'
+    && 'replaceDraft' in prototype && typeof prototype.replaceDraft === 'function'
+    && 'free' in prototype && typeof prototype.free === 'function';
+}
 
-await run(app, { ctx });
+const require = createRequire(import.meta.url);
+let bindings: unknown;
+try {
+  bindings = require('../target/desk-wasm/desk_core.js');
+} catch (error) {
+  throw new Error('Could not load the Desk engine. Run npm run build:wasm to build it.', { cause: error });
+}
+if (!hasDeskCore(bindings)) throw new Error('The Desk engine has incompatible bindings.');
+
+const core = new bindings.DeskCore();
+try {
+  const ctx = initDefaultContext();
+  const app = createDeskApp(ctx, {
+    readDraft: () => core.snapshot(),
+    replaceDraft: (text) => core.replaceDraft(text),
+  });
+  await run(app, { ctx });
+} finally {
+  core.free();
+}

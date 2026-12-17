@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "tsx src/main.ts",
-    "build": "tsc -p tsconfig.json",
+    "build": "npm run build:wasm && npm run build:ui",
+    "build:wasm": "sh scripts/build-wasm.sh",
+    "build:ui": "tsc -p tsconfig.json",
     "start": "node dist/main.js"
   },
   "dependencies": {

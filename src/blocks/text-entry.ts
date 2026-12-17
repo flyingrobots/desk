@@ -15,10 +15,6 @@ export interface TextEntryDraft {
   after: readonly string[];
 }
 
-export function emptyDraft(): TextEntryDraft {
-  return { before: [], after: [] };
-}
-
 export function editDraft(draft: TextEntryDraft, { key, ctrl, alt }: KeyMsg): TextEntryDraft {
   if (ctrl || alt) return draft;
 
