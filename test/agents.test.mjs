@@ -56,10 +56,11 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   const spoken = new Promise((resolve) => { finishSpeaking = resolve; });
   const spokenReplies = [];
   const speech = {
-    available: true,
+    canInstallKokoro: false,
     engines: ['test-engine'],
-    async speak(source, text, engine) {
+    async speak(source, text, engine, _signal, level) {
       spokenReplies.push({ source, text, engine });
+      level(0.8);
       await spoken;
     },
   };
@@ -100,10 +101,13 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   assert.deepEqual(spokenReplies, [{ source: 'desk-arg', text: 'Reply: hello $(date)', engine: 'test-engine' }]);
   await runtime.pulse(3);
   assert.equal(runtime.model.flash.age, 0);
+  assert.equal(runtime.model.speechLevel, 0.8);
+  assert.ok(runtime.model.speechRotation > 0);
   finishSpeaking();
   await runtime.settle();
   await runtime.pulse(3);
   assert.equal(runtime.model.flash, undefined);
+  assert.equal(runtime.model.speechLevel, undefined);
 
   const readLog = async () => (await readFile(log, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
   const [user, assistant] = await readLog();

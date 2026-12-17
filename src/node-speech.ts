@@ -1,70 +1,87 @@
 import { execFile } from 'node:child_process';
-import { access } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
-import { setTimeout } from 'node:timers/promises';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
+import { LEVEL_INTERVAL_MS, waveLevels } from './wave-levels.js';
 import type { Speech } from './speech.js';
 
 const execute = promisify(execFile);
-const terminalStates = new Set(['Played', 'Skipped', 'Cancelled', 'Failed']);
 
-async function speechCommand(): Promise<string> {
-  const override = process.env['DESK_SPEECH_COMMAND'];
-  if (override !== undefined) return override;
-  const installed = join(homedir(), '.local/bin/ai-tts');
-  return access(installed, constants.X_OK).then(() => installed, () => 'ai-tts');
+async function findExecutable(name: string, candidates: string[] = []): Promise<string | undefined> {
+  const directories = (process.env['PATH'] ?? '').split(delimiter).filter(Boolean);
+  for (const path of [...candidates, ...directories.map((directory) => join(directory, name))]) {
+    const executable = await access(path, constants.X_OK).then(() => true, () => false);
+    if (executable) return path;
+  }
+  return undefined;
 }
 
-export async function openSpeech(command?: string): Promise<Speech> {
-  const executable = command ?? await speechCommand();
-  async function request(args: string[], signal?: AbortSignal): Promise<unknown> {
-    const { stdout } = await execute(executable, args, { signal, timeout: 15_000 });
-    return JSON.parse(stdout);
+async function withSpeechFile(text: string, run: (input: string, output: string) => Promise<void>): Promise<void> {
+  const directory = await mkdtemp(join(tmpdir(), 'desk-speech-'));
+  try {
+    const input = join(directory, 'reply.txt');
+    await writeFile(input, text, { mode: 0o600 });
+    await run(input, join(directory, 'reply.wav'));
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
+}
 
-  const result = await request(['engines']).catch(() => undefined);
-  const engines = isObject(result) && Array.isArray(result['engines'])
-    ? result['engines'].flatMap((engine: unknown) =>
-      isObject(engine) && engine['is_local'] === true && engine['state'] === 'ready' && typeof engine['name'] === 'string'
-        ? [engine['name']] : [])
-    : [];
+export async function openSpeech(): Promise<Speech> {
+  const mac = process.platform === 'darwin';
+  const userBin = join(homedir(), '.local', 'bin');
+  const [native, kokoro, player, uv] = await Promise.all([
+    mac ? findExecutable('say', ['/usr/bin/say']) : findExecutable('espeak-ng'),
+    findExecutable('kokoro', [
+      join(userBin, 'kokoro'),
+      join(process.env['UV_TOOL_DIR'] ?? join(homedir(), '.local/share/uv/tools'), 'ai-tts/bin/kokoro'),
+    ]),
+    mac ? findExecutable('afplay', ['/usr/bin/afplay']) : findExecutable('aplay'),
+    findExecutable('uv', [join(userBin, 'uv')]),
+  ]);
+  const nativeName = mac ? 'macOS' : 'eSpeak NG';
+  const engines = [...(native ? [nativeName] : []), ...(kokoro && player ? ['Kokoro'] : [])];
   return {
-    available: isObject(result) && result['ok'] === true,
+    canInstallKokoro: uv !== undefined && player !== undefined && !engines.includes('Kokoro'),
     engines,
-    async speak(source, text, engine, signal) {
-      const receipt = await request(['say', '--source', source, '--engine', engine, '--format', 'markdown', '--', text], signal);
-      if (!isObject(receipt) || typeof receipt['id'] !== 'string') throw new Error('Speech submission returned no receipt.');
-      for (;;) {
-        const status = await request(['get', receipt['id']], signal);
-        const state = isObject(status) && isObject(status['item']) ? status['item']['state'] : undefined;
-        if (typeof state !== 'string') throw new Error('Speech status is unavailable.');
-        if (terminalStates.has(state)) {
-          if (state === 'Failed') throw new Error('Speech playback failed.');
-          return;
+    async speak(_source, text, engine, signal, level) {
+      await withSpeechFile(text, async (input, output) => {
+        if (engine === nativeName && native !== undefined) {
+          level(null);
+          await execute(native, ['-f', input], { signal });
+        } else if (engine === 'Kokoro' && kokoro !== undefined && player !== undefined) {
+          await execute(kokoro, ['-i', input, '-o', output], { signal });
+          const levels = waveLevels(await readFile(output, { signal }));
+          const started = performance.now();
+          const report = () => level(levels[Math.floor((performance.now() - started) / LEVEL_INTERVAL_MS)] ?? 0);
+          if (levels.length === 0) {
+            level(null);
+            await execute(player, [output], { signal });
+          } else {
+            report();
+            const timer = setInterval(report, LEVEL_INTERVAL_MS);
+            try {
+              await execute(player, [output], { signal });
+            } finally {
+              clearInterval(timer);
+            }
+          }
+        } else {
+          throw new Error('The selected speech engine is unavailable.');
         }
-        await setTimeout(500, undefined, { signal });
-      }
+      });
     },
     async setup() {
-      await request(['model-setup', 'kokoro']);
-      const deadline = Date.now() + 600_000;
-      while (Date.now() < deadline) {
-        const catalog = await request(['engines']);
-        const models = isObject(catalog) ? catalog['models'] : undefined;
-        const kokoro: unknown = Array.isArray(models)
-          ? models.find((model: unknown) => isObject(model) && model['name'] === 'kokoro')
-          : undefined;
-        if (!isObject(kokoro) || kokoro['state'] === 'failed' || kokoro['state'] === 'cancelled') break;
-        if (kokoro['state'] === 'ready') return openSpeech(executable);
-        await setTimeout(1000, undefined, { ref: false });
-      }
-      throw new Error('Kokoro setup incomplete.');
+      if (uv === undefined || player === undefined) throw new Error('Kokoro needs uv and an audio player.');
+      await execute(uv, ['tool', 'install', '--python', '3.12', '--with', 'soundfile', 'kokoro==0.9.4'], { timeout: 600_000 });
+      const installed = await findExecutable('kokoro', [join(userBin, 'kokoro')]);
+      if (installed === undefined) throw new Error('Kokoro executable was not found.');
+      await withSpeechFile('Speech is ready.', async (input, output) => {
+        await execute(installed, ['-i', input, '-o', output], { timeout: 600_000 });
+      });
+      return openSpeech();
     },
   };
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
 }

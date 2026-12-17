@@ -99,7 +99,7 @@ function settingsSections(panel: SettingsPanel): PreferenceSection[] {
         id: 'speech', label: 'Read agent replies', kind: 'choice' as const,
         valueLabel: panel.speechEngine ?? 'Off',
         ...(panel.speechStatus !== undefined ? { description: panel.speechStatus }
-          : panel.speechEngines.length > 0 ? {} : { description: 'Install or start AI-TTS to enable speech.' }),
+          : panel.speechEngines.length > 0 ? {} : { description: 'A local speech engine is needed.' }),
       }]),
       ...(panel.speechSetup ? [{
         id: 'speech-setup', label: 'Download Kokoro', valueLabel: 'Enter', kind: 'choice' as const,

@@ -56,16 +56,16 @@ function normalize([x, y, z]: Vec3): Vec3 {
   return [x / length, y / length, z / length];
 }
 
-export function createTorusKnot() {
+export function createTorusKnot(lobes = 3) {
   const vertices: { position: Vec3; normal: Vec3 }[] = [];
   const triangles: Triangle[] = [];
   for (let ring = 0; ring < RINGS; ring += 1) {
     const t = ring * 2 * Math.PI / RINGS;
     const [c, s] = [Math.cos(2 * t), Math.sin(2 * t)];
-    const radius = 1.5 + 0.55 * Math.cos(3 * t);
-    const dr = -1.65 * Math.sin(3 * t);
-    const center: Vec3 = [radius * c, radius * s, 0.66 * Math.sin(3 * t)];
-    const tangent = normalize([dr * c - 2 * radius * s, dr * s + 2 * radius * c, 1.98 * Math.cos(3 * t)]);
+    const radius = 1.5 + 0.55 * Math.cos(lobes * t);
+    const dr = -0.55 * lobes * Math.sin(lobes * t);
+    const center: Vec3 = [radius * c, radius * s, 0.66 * Math.sin(lobes * t)];
+    const tangent = normalize([dr * c - 2 * radius * s, dr * s + 2 * radius * c, 0.66 * lobes * Math.cos(lobes * t)]);
     const side = normalize(cross(tangent, [0, 0, 1]));
     const up = cross(tangent, side);
     for (let azimuth = 0; azimuth < SIDES; azimuth += 1) {
@@ -93,6 +93,14 @@ export interface BrailleMesh {
 }
 
 const knotMesh = createTorusKnot();
+const cinquefoil = createTorusKnot(5);
+
+export interface MeshViewport {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
 
 interface Projected {
   readonly x: number;
@@ -137,11 +145,12 @@ export function drawTorusKnot(ctx: BijouContext, screen: Surface, seconds: numbe
 
 export function drawBrailleMesh(
   ctx: BijouContext, screen: Surface, seconds: number, appearance: KnotAppearance,
-  mesh: BrailleMesh, maxColumns = 64, maxRows = 32, horizontalOffset = 0, verticalOffset = 0,
+  mesh: BrailleMesh, viewport: MeshViewport = { left: 0, top: 0, width: screen.width, height: screen.height },
+  horizontalOffset = 0, speechLevel = 0,
 ): void {
-  const columns = Math.min(maxColumns, Math.floor(screen.width * 0.85));
-  const rows = Math.min(maxRows, Math.floor(screen.height * 0.78));
-  if (columns < 12 || rows < 7) return;
+  const columns = Math.min(64, Math.floor(viewport.width * 0.85));
+  const rows = Math.min(32, Math.floor(viewport.height * 0.85));
+  if (columns < 8 || rows < 4) return;
   const width = columns * 2;
   const height = rows * 4;
   const yaw = appearance.yaw * RADIANS + seconds * 0.24;
@@ -176,19 +185,20 @@ export function drawBrailleMesh(
   const meshColor = ctx.semantic(appearance.meshColor);
   const lightColor = appearance.lightColor === 'neutral' ? meshColor : ctx.semantic(appearance.lightColor);
   const glowColor = ctx.semantic(appearance.glowColor);
-  const breath = knotGlowIntensity(seconds);
+  const breath = knotGlowIntensity(seconds) + speechLevel * 0.9;
   const background = { hex: field.bg ?? field.hex };
   const shades = Array.from({ length: 8 }, (_, level) => {
     const intensity = level / 7;
     const litColor = mix(meshColor, lightColor, 0.75 * intensity);
     const surfaceColor = mix(background, litColor, 0.38 + 0.62 * intensity);
-    return Array.from({ length: 8 }, (_, rimLevel) => mix(surfaceColor, glowColor, rimLevel / 7 * 0.82 * breath).hex);
+    return Array.from({ length: 8 }, (_, rimLevel) => mix(surfaceColor, glowColor, Math.min(1, rimLevel / 7 * 0.82 * breath)).hex);
   });
   const haloShades = Array.from({ length: 8 }, (_, level) => mix(background, glowColor, level / 7 * 0.53).hex);
   const occupied = new Uint8Array(columns * rows);
   const halo = new Float32Array(columns * rows);
-  const left = Math.floor((screen.width - columns) / 2 + horizontalOffset);
-  const top = Math.floor((screen.height - rows) / 2 + verticalOffset);
+  const left = viewport.left + Math.floor((viewport.width - columns) / 2 + horizontalOffset);
+  const top = viewport.top + Math.floor((viewport.height - rows) / 2);
+  const right = viewport.left + viewport.width;
   for (let row = 0; row < rows; row += 1) {
     for (let col = 0; col < columns; col += 1) {
       let mask = 0;
@@ -223,7 +233,7 @@ export function drawBrailleMesh(
         }
       }
       const fg = shades[Math.min(7, Math.round((sum / hits) * 7))]?.[Math.round(rimPeak * 7)];
-      if (left + col < 0 || left + col >= screen.width) continue;
+      if (left + col < viewport.left || left + col >= right) continue;
       screen.set(left + col, top + row, {
         char: String.fromCharCode(0x2800 + (mask || brightestDot)),
         fg,
@@ -234,7 +244,7 @@ export function drawBrailleMesh(
   for (const [index, strength] of halo.entries()) {
     if (strength < 0.075 || occupied[index] !== 0) continue;
     const x = left + index % columns;
-    if (x < 0 || x >= screen.width) continue;
+    if (x < viewport.left || x >= right) continue;
     const y = top + Math.floor(index / columns);
     let mask = 0;
     const dotCount = Math.min(5, Math.ceil(strength * 6));
@@ -243,8 +253,24 @@ export function drawBrailleMesh(
     if (star >= 0x2800 && star <= 0x28ff) mask |= star - 0x2800;
     screen.set(x, y, {
       char: String.fromCharCode(0x2800 + mask),
-      fg: haloShades[Math.max(1, Math.round(strength * 7))],
+      fg: haloShades[Math.min(7, Math.max(1, Math.round(strength * 7)))],
       bg: field.bg,
     });
   }
+}
+
+export function drawKnotPair(
+  ctx: BijouContext, screen: Surface, seconds: number, appearance: KnotAppearance,
+  speechRotation: number, speechLevel: number,
+): void {
+  const top = Math.floor(screen.height * 0.27);
+  const height = screen.height - 2 * top;
+  const gap = screen.width >= 24 ? 2 : 0;
+  const width = Math.min(56, Math.floor((screen.width - gap) / 2));
+  const left = Math.floor((screen.width - 2 * width - gap) / 2);
+  drawBrailleMesh(ctx, screen, seconds + speechRotation, appearance, knotMesh,
+    { left, top, width, height }, 0, speechLevel);
+  drawBrailleMesh(ctx, screen, -seconds * 0.78, {
+    ...appearance, meshColor: 'success', yaw: -appearance.yaw, pitch: appearance.pitch * 0.75,
+  }, cinquefoil, { left: left + width + gap, top, width, height });
 }

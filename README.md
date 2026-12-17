@@ -56,7 +56,7 @@ Choose a default under **F2 → Agents**. To override it for one prompt, start w
 
 Desk starts a fresh subprocess for every agent prompt and saves the original prompt and completed reply in `$XDG_STATE_HOME/desk/chat.jsonl` (default `~/.local/state/desk/chat.jsonl`). Use `DESK_CHAT_LOG` to select a different file. Desk includes the previous 15 messages from this log in the next agent request, even when you switch agents or restart Desk.
 
-Desk reads completed replies aloud when it detects a ready local engine through AI-TTS. Use **F2 → Display → Read agent replies** to select an engine or turn speech off for the session. The reply stays centered while queued or playing, then fades. If AI-TTS is running without a ready engine, choose **Download Kokoro** to request local model setup. Install and start [AI-TTS](https://github.com/flyingrobots/AI-TTS) first on systems without the daemon.
+Desk reads completed replies aloud using a local speech process. On macOS it defaults to the built-in system voice for immediate playback. Use **F2 → Display → Read agent replies** to switch to Kokoro when available or turn speech off for the session. The reply stays centered until playback ends, then fades. **Download Kokoro** installs and prepares the standalone local engine when `uv` and an audio player are available.
 
 ## Parley-vous command-line output
 

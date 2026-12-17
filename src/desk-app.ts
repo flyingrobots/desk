@@ -23,11 +23,11 @@ import {
   selectedSetting, settingsKey, settingsWidths, slideSettings, type SettingsPanel,
 } from './ui/settings.js';
 import { drawerProgress } from './ui/drawer-motion.js';
-import { arrivingKnotDistance, drawTorusKnot, KNOT_ARRIVAL_SECONDS, type BrailleMesh } from './ui/torus-knot.js';
+import { arrivingKnotDistance, drawKnotPair, KNOT_ARRIVAL_SECONDS, type BrailleMesh } from './ui/torus-knot.js';
 import { paintStarfield, STARFIELD_FRAME_SECONDS } from './ui/starfield.js';
 import { cycleView, dismissView, focusView, initialViewFocus, type ViewFocus } from './ui/view-focus.js';
 
-type SpeechEvent = { type: 'speech.done'; id: number; error?: string } | { type: 'speech.setup'; service?: Speech };
+type SpeechEvent = { type: 'speech.level'; id: number; level: number | null } | { type: 'speech.done'; id: number; error?: string } | { type: 'speech.setup'; service?: Speech };
 type Message = SpeechEvent | DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot };
 type InputAction = KeyMsg | 'open-editor' | 'close-editor';
 
@@ -47,6 +47,8 @@ interface Model {
   palette: CommandPaletteState | undefined;
   themeScroll: number;
   starTime: number;
+  speechRotation: number;
+  speechLevel?: number | null | undefined;
   knotArrivalTime: number;
   history: HistoryPanel;
   focus: ViewFocus;
@@ -69,7 +71,7 @@ function drawerLayout(columns: number, settings: SettingsPanel, history: History
 
 export function createDeskApp(
   ctx: BijouContext, engine: DeskEngine, readHistory: ReadHistory = async () => ({ status: 'missing' }),
-  agents?: Agents, bunny?: BrailleMesh, speech?: Speech,
+  agents?: Agents, bunny?: BrailleMesh, speech?: Speech, bunnySeed = 0,
 ): App<Model, Message> {
   const renderWorkspace = lowerWorkspace();
   let activeContext = settingsContext(ctx, initialSettings.light);
@@ -121,12 +123,12 @@ export function createDeskApp(
           ...initialSettings,
           ...(speech === undefined ? {} : {
             speechEngines: speech.engines, speechEngine: speech.engines[0],
-            speechSetup: speech.available && speech.engines.length === 0,
+            speechSetup: speech.canInstallKokoro,
           }),
           agentNames: agents?.profiles.map(({ id }) => id) ?? [], agentConfigError: agents?.configError,
           agent: agents?.defaultAgent,
           agentModels: new Map(agents?.profiles.flatMap(({ id, models }) => models === undefined ? [] : [[id, models]])),
-        }, agentOffset: 0, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, knotArrivalTime: 0,
+        }, agentOffset: 0, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, speechRotation: 0, knotArrivalTime: 0,
         history: initialHistoryPanel, focus: initialViewFocus, cursorTime: 0, composerProgress: 0,
       }, [(emit) => engine.subscribeToDraft(emit), () => ({ dispose: () => { activeAgent?.dispose(); speechLifetime.abort(); } })]];
     },
@@ -166,7 +168,9 @@ export function createDeskApp(
         if (pendingStarTime < STARFIELD_FRAME_SECONDS) return [next, commands];
         const starTime = model.starTime + pendingStarTime;
         pendingStarTime = 0;
-        return [{ ...next, starTime }, commands];
+        const speaking = next.speechLevel !== undefined;
+        const boost = next.speechLevel ?? 0.45;
+        return [{ ...next, starTime, speechRotation: next.speechRotation + (speaking ? boost * msg.dt * 3 : 0) }, commands];
       }
       if (isResizeMsg(msg)) {
         const { workspace } = drawerLayout(msg.columns, model.settings, model.history);
@@ -176,19 +180,24 @@ export function createDeskApp(
           history: resizeHistory(model.history, msg.rows),
         }, []];
       }
+      if (msg.type === 'speech.level') {
+        return [model.flash?.speechId === msg.id ? { ...model, speechLevel: msg.level } : model, []];
+      }
       if (msg.type === 'speech.done') {
         if (model.flash?.speechId !== msg.id) return [model, []];
         return [{
-          ...model, flash: { text: model.flash.text, age: 0 },
+          ...model, speechLevel: undefined, flash: { text: model.flash.text, age: 0 },
           settings: { ...model.settings, speechStatus: msg.error },
         }, []];
       }
       if (msg.type === 'speech.setup') {
         if (msg.service !== undefined) speechService = msg.service;
-        const engines = msg.service?.engines ?? [];
+        const engines = speechService?.engines ?? [];
         return [applySettings(model, {
-          ...model.settings, speechEngines: engines, speechEngine: engines[0],
-          speechSetup: engines.length === 0, speechStatus: engines.length === 0 ? 'Kokoro setup incomplete.' : undefined,
+          ...model.settings, speechEngines: engines,
+          speechEngine: msg.service === undefined ? model.settings.speechEngine : 'Kokoro',
+          speechSetup: speechService?.canInstallKokoro ?? false,
+          speechStatus: msg.service === undefined ? 'Kokoro setup incomplete.' : undefined,
         }), []];
       }
       if (msg.type === 'agent.output' || msg.type === 'agent.ended') {
@@ -208,9 +217,11 @@ export function createDeskApp(
         const commands: Cmd<Message>[] = [];
         if (flash !== undefined && engine !== undefined && service !== undefined) {
           commands.push((emit) => {
-            void service.speak(`desk-${run.id}`, response, engine, speechLifetime.signal).then(
+            void service.speak(`desk-${run.id}`, response, engine, speechLifetime.signal,
+              (level) => emit({ type: 'speech.level', id: speechId, level }),
+            ).then(
               () => emit({ type: 'speech.done', id: speechId }),
-              () => emit({ type: 'speech.done', id: speechId, error: 'AI-TTS playback unavailable.' }),
+              () => emit({ type: 'speech.done', id: speechId, error: 'Local speech playback unavailable.' }),
             );
             return undefined;
           });
@@ -438,11 +449,12 @@ export function createDeskApp(
           : createWorkspaceSurface(activeContext, layout.workspace, rows);
       if (model.view === 'workspace') {
         paintStarfield(activeContext, workspace, model.starTime);
-        if (bunny !== undefined) drawBunnyFlyby(activeContext, workspace, model.starTime, bunny);
+        if (bunny !== undefined) drawBunnyFlyby(activeContext, workspace, model.starTime, bunny, bunnySeed);
         const knot = model.settings.knot;
-        drawTorusKnot(activeContext, workspace, model.starTime, {
+        drawKnotPair(activeContext, workspace, model.starTime, {
           ...knot, distance: arrivingKnotDistance(knot.distance, model.knotArrivalTime),
-        });
+        }, model.speechRotation, model.speechLevel === null
+          ? 0.58 + 0.34 * Math.sin(model.starTime * 13) : model.speechLevel ?? 0);
       }
       if (model.flash !== undefined && (model.view === 'workspace' || model.flash.speechId !== undefined)) {
         drawPromptFlash(activeContext, workspace, model.flash.text, model.flash.age);

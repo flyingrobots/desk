@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { run } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from './desk-app.js';
@@ -36,7 +37,7 @@ export async function runDesk(emitTick?: TickArtifactSink): Promise<void> {
     const interactive = base.mode === 'interactive';
     if (interactive) base.io.write('\x1b[>1u\x1b[>4;1m');
     try {
-      await run(createDeskApp(ctx, engine, readParleyHistory, agents, bunny, speech), { ctx, mouse: true, mouseMode: 'drag' });
+      await run(createDeskApp(ctx, engine, readParleyHistory, agents, bunny, speech, randomInt(2 ** 32)), { ctx, mouse: true, mouseMode: 'drag' });
     } finally {
       if (interactive) base.io.write('\x1b[<1u\x1b[>4;0m');
     }

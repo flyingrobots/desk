@@ -5,18 +5,21 @@ const FIRST_PASS_SECONDS = 3;
 const PASS_SECONDS = 16;
 const INTERVAL_SECONDS = 54;
 
-export function drawBunnyFlyby(ctx: BijouContext, screen: Surface, seconds: number, mesh: BrailleMesh): void {
+export function drawBunnyFlyby(ctx: BijouContext, screen: Surface, seconds: number, mesh: BrailleMesh, seed = 0): void {
   if (seconds < FIRST_PASS_SECONDS) return;
   const flight = Math.floor((seconds - FIRST_PASS_SECONDS) / INTERVAL_SECONDS);
   const phase = ((seconds - FIRST_PASS_SECONDS) % INTERVAL_SECONDS) / PASS_SECONDS;
   if (phase >= 1) return;
   const direction = flight % 2 === 0 ? 1 : -1;
-  const offset = (phase * 2 - 1) * (screen.width / 2 + 10) * direction;
+  const angle = phase * Math.PI;
+  const offset = -Math.cos(angle) * (screen.width / 2 + 16) * direction;
+  const variation = (Math.imul(seed ^ (flight + 1), 0x9e3779b1) >>> 0) / 0x100000000;
+  const height = Math.floor(screen.height * 0.27);
   drawBrailleMesh(ctx, screen, phase * PASS_SECONDS, {
     ...defaultKnotAppearance,
-    distance: 6.5 - 2.8 * Math.sin(Math.PI * phase),
+    distance: 8 + 3 * variation - 3.4 * Math.sin(angle),
     yaw: -55,
     pitch: 10,
     tilt: -7 * direction,
-  }, mesh, 44, 21, offset, -Math.floor(screen.height / 5));
+  }, mesh, { left: 0, top: 0, width: screen.width, height }, offset);
 }
