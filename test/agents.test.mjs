@@ -7,6 +7,21 @@ import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from '../dist/desk-app.js';
 import { openAgents, parseAgentProfiles } from '../dist/node-agents.js';
+import { promptWithContext } from '../dist/node-chat.js';
+
+test('only a partner reply in this exchange invites banter, in either speaking order', () => {
+  for (const [agent, partner, title] of [
+    ['codex', 'agy', 'Olympian of the Void'], ['agy', 'codex', 'Oracle of the Event Horizon'],
+  ]) {
+    const history = [{ turn: 'first', role: 'assistant', agent: partner, text: 'Test the null case.' }];
+    const assemble = turn => promptWithContext('Review', history, agent, turn, false, 'Authoring unavailable');
+    assert.match(assemble('first'), new RegExp(title, 'u'));
+    assert.match(assemble('first'), /banter/u);
+    assert.doesNotMatch(assemble('later'), /banter/u);
+    assert.doesNotMatch(assemble(undefined), /banter/u);
+    assert.doesNotMatch(promptWithContext('Review', history, 'other', 'first', false, ''), /Olympian|Oracle/u);
+  }
+});
 
 function fakeDraftEngine() {
   let onDraft;
@@ -103,9 +118,11 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   const readFrame = () => Array.from({ length: 24 }, (_, row) => runtime.frame.getRow(row).map(({ char }) => char).join(''));
   assert.doesNotMatch(readFrame().join('\n'), /Reply: hello/u);
   assert.match(readFrame()[Math.floor(24 * 0.27) - 1], /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/u);
+  assert.match(readFrame()[23], /test-engine · Preparing/u);
   beginSpeaking();
   await runtime.settle();
   const frame = readFrame();
+  assert.match(frame[23], /test-engine · Speaking/u);
   const knotEnd = 24 - Math.floor(24 * 0.27);
   assert.doesNotMatch(frame.slice(0, knotEnd).join('\n'), /Reply: hello/u);
   assert.match(frame.slice(knotEnd).join('\n'), /Reply: hello \$\(date\)/u);
