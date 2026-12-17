@@ -260,3 +260,24 @@ test('F6 opens the shared tool shelf through the workspace without starting an a
   assert.equal(runtime.model.agentRun.output, 'utf8-check · retained Echo release');
   assert.equal(runtime.model.agentRun.running, false);
 });
+
+test('@both requests one reply from each agent even without an explicit handoff', async (t) => {
+  const ctx = initDefaultContext();
+  const calls = [];
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles: ['codex', 'agy'].map(id => ({ id, command: id, args: [], input: 'stdin' })),
+    defaultAgent: 'codex',
+    start(profile, _prompt, emit, priorTurn, required) {
+      calls.push({ id: profile.id, required });
+      emit({ type: 'agent.ended', response: 'A short answer.' });
+      return { turnId: priorTurn ?? 'pair', dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  for (const key of 'i@both hello\r') await runtime.press(key);
+  await runtime.settle();
+  await runtime.pulse(4);
+  await runtime.settle();
+  await runtime.pulse(4);
+  assert.deepEqual(calls, [{ id: 'codex', required: true }, { id: 'agy', required: true }]);
+});
