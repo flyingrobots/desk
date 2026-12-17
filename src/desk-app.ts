@@ -136,7 +136,7 @@ export function createDeskApp(
           history: { ...model.history, open },
         }, commands];
       }
-      if (msg.ctrl && !msg.alt && msg.key === 'p') {
+      if (!msg.ctrl && !msg.alt && !msg.shift && msg.key === 'f5') {
         return [{ ...model, palette: openDebugPalette(model.rows) }, []];
       }
 

@@ -51,6 +51,9 @@ test('animates the history panel beside the editor and keeps older records ancho
 
   await runtime.resize(100, 24);
   await runtime.press('\x10');
+  assert.equal(runtime.model.palette, undefined);
+  await runtime.press('\x1b[15~');
+  assert.ok(runtime.model.palette);
   for (const key of 'parley') await runtime.press(key);
   await runtime.press('\r');
   await runtime.settle();

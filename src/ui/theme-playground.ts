@@ -73,7 +73,7 @@ export function drawThemePlayground(ctx: BijouContext, columns: number, rows: nu
     scrollbarTrackCell: { char: '│', fg: ctx.ui('scrollTrack').hex, bg: background },
     scrollbarThumbCell: { char: '┃', fg: ctx.ui('scrollThumb').hex, bg: background },
   }), 0, 2);
-  const footer = '↑/↓ Scroll  PgUp/PgDn Page  Ctrl+P Commands  Esc Workspace';
+  const footer = '↑/↓ Scroll  PgUp/PgDn Page  F5 Commands  Esc Workspace';
   screen.blit(parseAnsiToSurface(ctx.style.styled(ctx.surface('primary'), footer), columns, 1), 0, rows - 1);
   screen.blit(viewportSurface({ content: header, width: columns, height: 1, showScrollbar: false }), 0, 0);
   return screen;
