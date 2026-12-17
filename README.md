@@ -1,7 +1,7 @@
 # Desk
 
-Desk is a terminal workspace for working with agents. The initial app uses
-Bijou’s standard TypeScript shell.
+Desk is a terminal workspace for working with agents. Its initial screen
+opens with a focused text entry box at the bottom.
 
 ## Run locally
 
@@ -10,7 +10,7 @@ npm ci
 npm run dev
 ```
 
-Use `[` and `]` to switch between Home and Split, `o` to toggle the drawer,
-`Ctrl+P` to open the command palette, and `q` to quit.
+Type to edit the draft. Use the arrow keys, Home, and End to move within the
+line, and Ctrl+C to quit.
 
 To run the compiled app, use `npm run build` followed by `npm start`.
