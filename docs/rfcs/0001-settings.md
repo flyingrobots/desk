@@ -134,9 +134,11 @@ Existing `rust/src/wasm.rs` moves commands and events across the Wasm boundary. 
 
 ## Follow a setting at runtime
 
-A launch flag and a drawer choice both request a settings change. A command handler in Rust updates the settings **model**. For a model connected to the event stream, a successful change emits one event per changed field after Rust commits the update. The event identifies the model, its instance, the field, the new value, and the revision. TypeScript applies the event to its read-only projection, which answers lookups such as `settings.get('appearance', 'theme')`.
+A launch flag and a drawer choice both request a settings change. Rust commits the mutation to the settings model. [RFC 0004](0004-model-observation-and-projections.md#5-publish-one-committed-change-at-a-time) is normative for observation. **The mutation determines the unit of atomicity. The subscription determines the scope of visibility.**
 
-The bus matches subscriptions by path segment. An event at `/settings/desk/appearance/theme` reaches a subscriber to that field, a subscriber to the instance at `/settings/desk`, and a subscriber to all settings instances at `/settings`. Here `desk` is the ID of the settings instance. A new subscriber gets the current projected value for its scope, then receives changes as they occur.
+Observation produces one logical change set per committed mutation. A subscription to `/settings/desk/appearance/theme` selects theme, while `/settings/desk` selects the instance’s changed fields. Observation unions overlapping selectors and filters before admitting the result to that subscriber’s delivery queue or serializing it for an adapter. Each matching subscription gets at most one change set with the original commit attribution. Empty matches send nothing.
+
+TypeScript applies all selected fields together to its read-only projection, which answers lookups such as `settings.get('appearance', 'theme')`. A failed delivery invalidates only the affected subscriptions when their scope is known. Recovery reads a fresh snapshot and resumes observation without re-executing the mutation.
 
 ```mermaid
 sequenceDiagram
@@ -153,9 +155,9 @@ sequenceDiagram
     Bridge->>Rust: Dispatch settings command
     Rust->>Rust: Validate field and value
     opt Effective settings changed
-        Rust-->>Bridge: Emit model field change with revision
-        Bridge->>Bus: Publish /settings/desk/appearance/theme
-        Bus-->>UI: Update projection and apply theme
+        Rust-->>Bridge: Emit one committed change set
+        Bridge->>Bus: Deliver filtered change set
+        Bus-->>UI: Apply selected fields atomically
     end
     Note over Bus,UI: New subscribers receive the latest settings
 ```
@@ -188,11 +190,11 @@ classDiagram
         settingPath
         requestedValue
     }
-    class ModelFieldChanged {
+    class SettingsChangeSet {
         model
         instanceId
-        fieldPath
-        value
+        selectedFields
+        commitAttribution
         revision
     }
     class SettingsProjection {
@@ -200,8 +202,8 @@ classDiagram
         subscribe(handler)
     }
     SettingsCommand --> DeskSettings : updates through Rust
-    ModelFieldChanged --> DeskSettings : reports change to
-    SettingsProjection --> ModelFieldChanged : applies
+    SettingsChangeSet --> DeskSettings : reports change to
+    SettingsProjection --> SettingsChangeSet : applies
 ```
 
 _Figure 6. The generated settings model is the value contract shared by the command handler and the TypeScript projection._
@@ -275,7 +277,7 @@ Use these terms to distinguish what we author from what happens when Desk runs.
 
 | Term | Meaning in Desk |
 | --- | --- |
-| Model | The domain representation of an object. Rust owns its state and publishes field changes for models connected to the event stream. |
+| Model | The domain representation of an object. Rust owns its state and publishes committed change sets for models connected to the event stream. |
 | Setting field | The one GraphQL declaration of a preference and its value type. |
 | Setting path | The name used to reach the field, such as `appearance.theme`. |
 | Projection | A derived view of the source. A build projection feeds a compiler. The runtime settings projection is TypeScript’s copy of the latest effective settings. |
@@ -283,7 +285,7 @@ Use these terms to distinguish what we author from what happens when Desk runs.
 | Effective value | The value Desk uses for the current session after applying defaults and overrides. |
 | Launch override | An explicit CLI value for this run. |
 | Command | A request sent to Rust, such as changing the theme. |
-| Model field change | An event reporting a committed field change on a specific model instance. |
+| Change set | The selected field changes from one committed model mutation, delivered and applied together with their original commit attribution. |
 | Subscription path | A slash-separated address for a model type, one instance, or a field on that instance. |
 | Channel | The TypeScript subscription point that publishes events and replays the latest value. |
 | Scene IR | Wesley UI’s intermediate view description and bindings. |

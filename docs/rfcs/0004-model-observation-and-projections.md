@@ -128,7 +128,13 @@ This case belongs in the Wasm integration suite. A test that always completes th
 
 For the draft, retain the RFC 0003 host result and validate the complete readback against its resulting basis. Publish one replacement containing the projected text, compatibility revision and opaque basis. Keep commit attribution available at the source. The initial empty reading has no fabricated receipt. An identical replacement at the current basis produces no update.
 
-For settings, the unit of publication is the **change set**. It contains the model identity, revision, origin and all effective field changes for one committed mutation of that instance. Filter the complete set once per subscription. Omit empty matches. Preserve the origin and apply every retained field together.
+**The mutation determines the unit of atomicity. The subscription determines the scope of visibility.** The [accepted settings delivery decision](settings-change-delivery-decision.md) establishes these invariants as the normative observation contract for Desk.
+
+- One committed model mutation produces one logical change set containing the instance identity, revision, original commit attribution and all effective field changes.
+- Each matching subscription receives at most one filtered change set per mutation. Union overlapping selectors and deduplicate selected fields. Empty matches produce no delivery.
+- Filter before subscriber queue admission and before adapter serialization. Charge the subscriber’s budget against the filtered change set and keep unselected fields inside the observation source.
+- Make all selected changes visible atomically with their original commit attribution.
+- When the affected scope is known, invalidate only the subscribers whose delivery failed. Recover from committed readings without re-executing the mutation.
 
 | Subscription | One commit changes theme and contrast |
 | --- | --- |
@@ -141,7 +147,7 @@ _Table 5.1. One committed settings change produces one update per matching subsc
 
 Internally use vectors of segments. For display and interchange, escape a literal tilde as `~0` and a literal slash as `~1` within each segment. Split before decoding, decode once and reject malformed escapes. Compare decoded segments exactly. An instance named `desk/a` occupies one segment written `desk~1a`. Never match by raw string prefix.
 
-When a scope contains multiple selectors, take their union before delivery. A field appears at most once. Apply scope restrictions before crossing the adapter so a field-only consumer never receives sibling values. An update larger than the declared budget invalidates coverage. Splitting it into separately visible field events is forbidden.
+If the filtered change set exceeds one subscriber’s delivery budget, invalidate that subscription and continue delivering to subscribers whose payloads fit. Fragmented delivery is a deferred optimization that requires its own protocol decision.
 
 ### Presence and lifecycle
 
@@ -200,8 +206,10 @@ The draft pilot verifies live observation over Wasm. The settings follow-up cove
 
 ### Settings follow-up
 
-- [ ] Exercise type, instance, field, overlapping and escaped selectors. Inspect bytes crossing the adapter for out-of-scope values.
-- [ ] Change two fields together and verify no observer sees an intermediate combination.
+- [ ] Commit a two-field mutation. Verify one logical change set, one atomic update for an instance subscriber, and the original commit attribution on the delivered update.
+- [ ] Combine overlapping type, instance and field selectors in one subscription. Verify one delivery with each selected field exactly once. Exercise escaped selectors and verify an empty match sends nothing.
+- [ ] Inspect the payload at queue admission and the serialized bytes at the adapter. Verify a field-only subscription receives only the selected field and is charged only for its filtered payload.
+- [ ] Make the broad subscriber’s filtered change set exceed its delivery budget while the narrow subscriber’s filtered set fits. Verify only the broad subscriber becomes stale, the narrow subscriber stays current, and recovery leaves the mutation execution count unchanged.
 - [ ] Skip unrelated revisions, delete and recreate an instance, and distinguish absence, null and empty text.
 - [ ] Generate seeded sequences of mutations, joins, disposal, delays and overflow. At each quiescent checkpoint, compare every live projection with a fresh scoped reading. Save the seed and shortest failing trace on mismatch.
 
