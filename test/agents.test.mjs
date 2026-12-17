@@ -46,7 +46,7 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   process.env.DESK_CHAT_LOG = log;
   await writeFile(config, JSON.stringify({ agents: [
     { id: 'echo', command: process.execPath, args: ['-e', 'process.stdin.pipe(process.stdout)'] },
-    { id: 'agy', command: process.execPath, args: ['-e', 'process.stderr.write("diagnostic\\n"); process.stdout.write("Reply: " + process.argv[1])', '--'], input: 'argument' },
+    { id: 'agy', command: process.execPath, args: ['-e', 'process.stderr.write("diagnostic\\n"); process.stdout.write("Reply: " + JSON.parse(process.argv[1].split("\\n\\n").at(-1)).current.text)', '--'], input: 'argument' },
   ] }));
   const loaded = await openAgents();
   assert.equal(loaded.configError, undefined);
@@ -104,11 +104,13 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   assert.equal(runtime.model.speechLevel, 0.8);
   assert.equal(runtime.model.speechRotation[0], 0);
   assert.ok(runtime.model.speechRotation[1] > 0);
+  assert.ok(runtime.model.speechOrbit > 0);
   finishSpeaking();
   await runtime.settle();
   await runtime.pulse(3);
   assert.equal(runtime.model.flash, undefined);
   assert.equal(runtime.model.speechLevel, undefined);
+  assert.equal(runtime.model.speechOrbit, 0);
 
   const readLog = async () => (await readFile(log, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
   const [user, assistant] = await readLog();

@@ -261,16 +261,34 @@ export function drawBrailleMesh(
 
 export function drawKnotPair(
   ctx: BijouContext, screen: Surface, seconds: number, appearance: KnotAppearance,
-  speechRotation: readonly [number, number], speakingKnot: 0 | 1, speechLevel: number,
+  speechRotation: readonly [number, number], speakingKnot: 0 | 1, orbit: number, speechLevel: number,
 ): void {
   const top = Math.floor(screen.height * 0.27);
   const height = screen.height - 2 * top;
   const gap = screen.width >= 24 ? 2 : 0;
   const width = Math.min(56, Math.floor((screen.width - gap) / 2));
-  const left = Math.floor((screen.width - 2 * width - gap) / 2);
-  drawBrailleMesh(ctx, screen, seconds + speechRotation[0], appearance, knotMesh,
-    { left, top, width, height }, 0, speakingKnot === 0 ? speechLevel : 0);
-  drawBrailleMesh(ctx, screen, -seconds * 0.78 - speechRotation[1], {
-    ...appearance, meshColor: 'primary', lightColor: 'neutral', yaw: -appearance.yaw, pitch: appearance.pitch * 0.75,
-  }, cinquefoil, { left: left + width + gap, top, width, height }, 0, speakingKnot === 1 ? speechLevel : 0);
+  const angle = orbit * Math.PI * 0.44;
+
+  function draw(index: 0 | 1): void {
+    const near = index === speakingKnot;
+    const side = index === 0 ? -1 : 1;
+    const depth = Math.sin(angle) * (near ? -1 : 1);
+    const paneWidth = Math.min(screen.width, Math.round(width * (1 - depth * 0.12)));
+    const center = screen.width / 2 + side * (width + gap) / 2 * Math.cos(angle);
+    const left = Math.max(0, Math.min(screen.width - paneWidth, Math.round(center - paneWidth / 2)));
+    const vibration = near ? speechLevel * Math.sin(seconds * 43) : 0;
+    const time = index === 0 ? seconds + speechRotation[0] : -seconds * 0.78 - speechRotation[1];
+    const pose: KnotAppearance = {
+      ...appearance, distance: Math.max(3.5, appearance.distance + depth * 1.25),
+      yaw: (index === 0 ? appearance.yaw : -appearance.yaw) + side * angle * 32,
+      pitch: (index === 0 ? appearance.pitch : appearance.pitch * 0.75) + vibration * 7,
+      tilt: appearance.tilt + vibration * 6,
+      ...(index === 1 ? { meshColor: 'primary', lightColor: 'neutral' } : {}),
+    };
+    drawBrailleMesh(ctx, screen, time, pose, index === 0 ? knotMesh : cinquefoil,
+      { left, top, width: paneWidth, height }, vibration, near ? speechLevel : 0);
+  }
+
+  draw(speakingKnot === 0 ? 1 : 0);
+  draw(speakingKnot);
 }

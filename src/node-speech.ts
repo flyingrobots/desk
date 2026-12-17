@@ -4,7 +4,7 @@ import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
-import { LEVEL_INTERVAL_MS, waveLevels } from './wave-levels.js';
+import { addSpeechEcho, LEVEL_INTERVAL_MS, waveLevels } from './wave-levels.js';
 import type { Speech } from './speech.js';
 
 const execute = promisify(execFile);
@@ -42,18 +42,21 @@ export async function openSpeech(): Promise<Speech> {
     findExecutable('uv', [join(userBin, 'uv')]),
   ]);
   const nativeName = mac ? 'macOS' : 'eSpeak NG';
-  const engines = [...(native ? [nativeName] : []), ...(kokoro && player ? ['Kokoro'] : [])];
+  const engines = [...(kokoro && player ? ['Kokoro'] : []), ...(native ? [nativeName] : [])];
   return {
     canInstallKokoro: uv !== undefined && player !== undefined && !engines.includes('Kokoro'),
     engines,
-    async speak(_source, text, engine, signal, level) {
+    async speak(source, text, engine, signal, level) {
       await withSpeechFile(text, async (input, output) => {
         if (engine === nativeName && native !== undefined) {
           level(null);
           await execute(native, ['-f', input], { signal });
         } else if (engine === 'Kokoro' && kokoro !== undefined && player !== undefined) {
-          await execute(kokoro, ['-i', input, '-o', output], { signal });
-          const levels = waveLevels(await readFile(output, { signal }));
+          const voice = source === 'desk-agy' ? 'af_heart' : 'am_michael';
+          await execute(kokoro, ['--voice', voice, '-i', input, '-o', output], { signal });
+          const wave = addSpeechEcho(await readFile(output, { signal }));
+          await writeFile(output, wave, { signal });
+          const levels = waveLevels(wave);
           const started = performance.now();
           const report = () => level(levels[Math.floor((performance.now() - started) / LEVEL_INTERVAL_MS)] ?? 0);
           if (levels.length === 0) {

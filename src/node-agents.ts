@@ -105,7 +105,7 @@ function startChatAgent(path: string): Agents['start'] {
       if (cancelled) return;
       await appendChatMessage(path, { turn, role: 'user', agent, text: prompt });
       if (cancelled) return;
-      child = startAgent(profile, promptWithContext(prompt, recent), (event) => {
+      child = startAgent(profile, promptWithContext(prompt, recent, agent), (event) => {
         if (event.type !== 'agent.ended' || event.error !== undefined || !event.response?.trim()) {
           emit(event);
           return;

@@ -47,6 +47,7 @@ interface Model {
   palette: CommandPaletteState | undefined;
   themeScroll: number;
   starTime: number;
+  speechOrbit: number;
   speechRotation: readonly [number, number];
   speechLevel?: number | null | undefined;
   knotArrivalTime: number;
@@ -128,7 +129,7 @@ export function createDeskApp(
           agentNames: agents?.profiles.map(({ id }) => id) ?? [], agentConfigError: agents?.configError,
           agent: agents?.defaultAgent,
           agentModels: new Map(agents?.profiles.flatMap(({ id, models }) => models === undefined ? [] : [[id, models]])),
-        }, agentOffset: 0, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, speechRotation: [0, 0], knotArrivalTime: 0,
+        }, agentOffset: 0, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, speechOrbit: 0, speechRotation: [0, 0], knotArrivalTime: 0,
         history: initialHistoryPanel, focus: initialViewFocus, cursorTime: 0, composerProgress: 0,
       }, [(emit) => engine.subscribeToDraft(emit), () => ({ dispose: () => { activeAgent?.dispose(); speechLifetime.abort(); } })]];
     },
@@ -173,7 +174,9 @@ export function createDeskApp(
         const boost = next.speechLevel === undefined ? 0 : (next.speechLevel ?? 0.45) * pendingFrame * 3;
         const agySpeaking = next.agentRun?.id === 'agy';
         return [{
-          ...next, starTime, speechRotation: agySpeaking ? [left, right + boost] : [left + boost, right],
+          ...next, starTime,
+          speechOrbit: drawerProgress(next.speechLevel !== undefined, next.speechOrbit, pendingFrame),
+          speechRotation: agySpeaking ? [left, right + boost] : [left + boost, right],
         }, commands];
       }
       if (isResizeMsg(msg)) {
@@ -457,7 +460,7 @@ export function createDeskApp(
         const knot = model.settings.knot;
         drawKnotPair(activeContext, workspace, model.starTime, {
           ...knot, distance: arrivingKnotDistance(knot.distance, model.knotArrivalTime),
-        }, model.speechRotation, model.agentRun?.id === 'agy' ? 1 : 0, model.speechLevel === null
+        }, model.speechRotation, model.agentRun?.id === 'agy' ? 1 : 0, model.speechOrbit, model.speechLevel === null
           ? 0.58 + 0.34 * Math.sin(model.starTime * 13) : model.speechLevel ?? 0);
       }
       if (model.flash !== undefined && (model.view === 'workspace' || model.flash.speechId !== undefined)) {

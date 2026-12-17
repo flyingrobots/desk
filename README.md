@@ -56,7 +56,7 @@ Choose a default under **F2 → Agents**. To override it for one prompt, start w
 
 Desk starts a fresh subprocess for every agent prompt and saves the original prompt and completed reply in `$XDG_STATE_HOME/desk/chat.jsonl` (default `~/.local/state/desk/chat.jsonl`). Use `DESK_CHAT_LOG` to select a different file. Desk includes the previous 15 messages from this log in the next agent request, even when you switch agents or restart Desk.
 
-Desk reads completed replies aloud using a local speech process. On macOS it defaults to the built-in system voice for immediate playback. Use **F2 → Display → Read agent replies** to switch to Kokoro when available or turn speech off for the session. The reply stays centered until playback ends, then fades. **Download Kokoro** installs and prepares the standalone local engine when `uv` and an audio player are available.
+Desk reads completed replies aloud using a local speech process. Desk prefers Kokoro when it is installed and otherwise uses the available system voice. Kokoro gives Codex and `agy` separate voices with a light echo. Use **F2 → Display → Read agent replies** to switch engines or turn speech off for the session. The reply stays centered until playback ends, then fades. **Download Kokoro** installs and prepares the standalone local engine when `uv` and an audio player are available.
 
 ## Parley-vous command-line output
 
