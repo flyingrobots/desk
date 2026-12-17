@@ -1,3 +1,5 @@
+import type { ContextSource, FrozenContext } from './invocation-capture.js';
+import { Readable } from 'node:stream';
 import type { RecordSnapshot } from './blocks/record-list.js';
 import { agentColor } from './ui/agent-colors.js';
 import { createReadStream } from 'node:fs';
@@ -31,25 +33,64 @@ export function chatLogPath(): string {
   return process.env['DESK_CHAT_LOG'] ?? join(root, 'desk', 'chat.jsonl');
 }
 
-export async function readChatContext(path: string): Promise<ChatMessage[]> {
+const MAX_CAPTURE_PREFIX = 4 * 1024 * 1024;
+
+async function frozenPrefix(path: string): Promise<Buffer> {
+  let file;
+  try {
+    file = await open(path, 'r');
+  } catch (error) {
+    if (isMissing(error)) return Buffer.alloc(0);
+    throw error;
+  }
+  try {
+    const { size } = await file.stat();
+    if (size > MAX_CAPTURE_PREFIX) throw new Error('Context capture exceeds its experiment limit.');
+    const bytes = Buffer.alloc(size);
+    const { bytesRead } = await file.read(bytes, 0, size, 0);
+    if (bytesRead !== size || (size > 0 && bytes[size - 1] !== 10)) {
+      throw new Error('Context capture requires a complete JSONL prefix.');
+    }
+    return bytes;
+  } finally {
+    await file.close();
+  }
+}
+
+function isMissing(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'ENOENT';
+}
+
+export async function readChatContext(path: string, inspect?: (context: FrozenContext) => void): Promise<ChatMessage[]> {
   const recent: ChatMessage[] = [];
-  const input = createReadStream(path, { encoding: 'utf8' });
+  const sources: ContextSource[] = [];
+  let totalMessages = 0;
+  let lineNumber = 0;
+  const prefix = inspect === undefined ? undefined : await frozenPrefix(path);
+  const input = prefix === undefined ? createReadStream(path, { encoding: 'utf8' }) : Readable.from([prefix]);
   const lines = createInterface({ input, crlfDelay: Infinity });
   try {
     for await (const line of lines) {
+      lineNumber += 1;
       if (line === '') continue;
       const message: unknown = JSON.parse(line);
       if (!isChatMessage(message)) throw new Error('Invalid Desk chat log entry.');
+      totalMessages += 1;
       recent.push(message);
+      if (prefix !== undefined) {
+        sources.push({ line: lineNumber, turn: message.turn, role: message.role, agent: message.agent });
+        if (sources.length > CONTEXT_MESSAGES) sources.shift();
+      }
       if (recent.length > CONTEXT_MESSAGES) recent.shift();
     }
   } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return [];
+    if (isMissing(error)) return [];
     throw error;
   } finally {
     lines.close();
     input.destroy();
   }
+  if (prefix !== undefined) inspect?.({ prefix, totalMessages, recent: sources });
   return recent;
 }
 

@@ -2,7 +2,7 @@
 title: "RFC 0007: Context Assembly and Cognitive Continuity"
 summary: "Resume a Kitten’s work from witnessed history with bounded context, recoverable omissions and explicit uncertainty."
 type: rfc
-status: proposed
+status: accepted
 visibility: private
 created: 2026-12-16
 related: [0002-event-bus.md, 0003-echo-application-execution.md, 0004-model-observation-and-projections.md, 0005-agent-execution-model.md, 0006-desk-sdk-and-lawpack-architecture.md]
@@ -10,7 +10,7 @@ related: [0002-event-bus.md, 0003-echo-application-execution.md, 0004-model-obse
 
 # RFC 0007 · Context Assembly and Cognitive Continuity
 
-**Proposed for review**
+**Ratified.** James Ross authorized Gates 0–1. Gates 2–3 are deferred pending review of the baseline evidence.
 
 James asked Codex and Agy for three things. Give the agents’ voices an echo, find or compose a slow ambient bass melody, and put a spinner above each agent before it speaks. Codex offered to do everything. James suggested sharing the work. Then he killed the session.
 
@@ -18,7 +18,7 @@ After restart, Agy offered to handle audio and asked Codex whether that split wo
 
 That question is the interesting part. Agy recovered enough of the conversation to recognize that the work was still up for discussion. A plausible summary saying “Agy owns audio” would have made the next agent more confident and less accurate.
 
-**Decision requested.** Measure Desk’s existing last-15 policy first. Start with a paired restart test and score the evidence behind each answer. Keep the default unchanged while evaluating Dojo’s explicit handoff and Honest Librarian’s recoverable compaction.
+**Decision.** Measure Desk’s existing last-15 policy first. Start with a paired restart test and score the evidence behind each answer. Keep the default unchanged while evaluating Dojo’s explicit handoff and Honest Librarian’s recoverable compaction.
 
 ## Contents
 
@@ -195,6 +195,8 @@ An inspector should answer four questions for one selected reply. What did Desk 
 
 ## 9. Evidence before changing the default
 
+The [Gates 0–1 experiment results](../../experiments/context-continuity/README.md) record the baseline and counterexamples for owner review.
+
 ### Gate 0 · Instrument the existing last-15 policy
 
 Capture two adjacent invocations and a real Desk restart using synthetic data. Record the frozen JSONL prefix, ordered message selection, exact prompt bytes at subprocess launch and returned CLI bytes for each attempt. Preserve the Kitten identity across distinct process invocations. Verify that inspection never schedules a turn. This gate measures capture fidelity. It does not score the agent.
@@ -272,7 +274,7 @@ This proposal draws on the October 9 Dojo documentation snapshot, the Honest Lib
 
 ### Colophon
 
-James Ross supplied the revised proposal on December 16, 2026. Codex (GPT-6) added navigation and captions and checked the Markdown with `wide-md --check`. Ratification remains pending.
+James Ross supplied the revised proposal on December 16, 2026. Codex (GPT-6) added navigation and captions and checked the Markdown with `wide-md --check`. James Ross ratified the RFC and authorized Gates 0–1 before this experiment.
 
 [jit]: https://github.com/flyingrobots/reader-vault/blob/d5cf7a7d6d9fc2a27b3c9e541b17294f14e2a898/library/dojo/2026-10-09-documentation-snapshot/design/jit-context-builder.md
 [architecture]: https://github.com/flyingrobots/reader-vault/blob/d5cf7a7d6d9fc2a27b3c9e541b17294f14e2a898/library/dojo/2026-10-09-documentation-snapshot/design/dojo-design-packet/architecture.md

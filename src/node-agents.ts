@@ -1,3 +1,5 @@
+import { StringDecoder } from 'node:string_decoder';
+import type { CaptureInvocation, FrozenContext, InvocationObserver } from './invocation-capture.js';
 import { plainSpeech, splitAgentReply } from './agent-reply.js';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -39,7 +41,7 @@ export function parseAgentProfiles(value: unknown): AgentProfile[] {
   });
 }
 
-function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEvent) => void) {
+function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEvent) => void, observer?: InvocationObserver) {
   const args = profile.input === 'argument' ? [...profile.args, prompt] : profile.args;
   const ownProcessGroup = process.platform !== 'win32';
   const child = spawn(profile.command, args, { detached: ownProcessGroup, shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -49,6 +51,31 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
   let cancelled = false;
+  let captureFailed = false;
+
+  function terminate(signal: NodeJS.Signals): void {
+    const pid = child.pid;
+    if (pid === undefined) return;
+    if (!ownProcessGroup) {
+      if (!closed) child.kill(signal);
+      return;
+    }
+    try { process.kill(-pid, signal); }
+    catch (error) {
+      if (!(error instanceof Error) || !('code' in error) || error.code !== 'ESRCH') throw error;
+    }
+  }
+
+  function record(channel: 'stdout' | 'stderr', bytes: Buffer): void {
+    if (observer === undefined || captureFailed) return;
+    try { observer[channel](bytes); }
+    catch {
+      captureFailed = true;
+      failure = 'Invocation capture failed.';
+      terminate('SIGTERM');
+      setTimeout(() => terminate('SIGKILL'), 2000).unref();
+    }
+  }
 
   function flush(): void {
     flushTimer = undefined;
@@ -64,22 +91,36 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
     flushTimer ??= setTimeout(flush, 40);
   }
 
-  child.stdout.setEncoding('utf8').on('data', (text: string) => {
+  const stdoutDecoder = new StringDecoder('utf8');
+  const stderrDecoder = new StringDecoder('utf8');
+  child.stdout.on('data', (bytes: Buffer) => {
+    record('stdout', bytes);
+    const text = stdoutDecoder.write(bytes);
     response.push(text);
     append(text);
   });
-  child.stderr.setEncoding('utf8').on('data', append);
+  child.stderr.on('data', (bytes: Buffer) => {
+    record('stderr', bytes);
+    append(stderrDecoder.write(bytes));
+  });
   child.on('error', (error) => { failure = error.message; });
   child.stdin.on('error', (error) => {
     if (!('code' in error) || error.code !== 'EPIPE') failure = error.message;
   });
   child.on('close', (code, signal) => {
     closed = true;
+    const remaining = stdoutDecoder.end();
+    response.push(remaining);
+    const tail = remaining + stderrDecoder.end();
+    if (tail !== '') append(tail);
     if (flushTimer !== undefined) clearTimeout(flushTimer);
     flush();
+    let outcome = cancelled ? 'Stopped' : failure ?? (code === 0 ? undefined : `Agent exited with ${signal ?? code}.`);
+    try { observer?.ended({ code, signal, failure: outcome }); }
+    catch (error) { outcome = error instanceof Error ? error.message : 'Invocation capture failed.'; }
     emit({
       type: 'agent.ended', response: response.join(''),
-      error: cancelled ? 'Stopped' : failure ?? (code === 0 ? undefined : `Agent exited with ${signal ?? code}.`),
+      error: outcome,
     });
   });
   child.stdin.end(profile.input === 'stdin' ? prompt : undefined);
@@ -87,25 +128,13 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
     dispose() {
       if (closed || cancelled) return;
       cancelled = true;
-      if (child.pid === undefined) return;
-      const pid = child.pid;
-      function terminate(signal: NodeJS.Signals): void {
-        if (!ownProcessGroup) {
-          if (!closed) child.kill(signal);
-          return;
-        }
-        try { process.kill(-pid, signal); }
-        catch (error) {
-          if (!(error instanceof Error) || !('code' in error) || error.code !== 'ESRCH') throw error;
-        }
-      }
       terminate('SIGTERM');
       setTimeout(() => terminate('SIGKILL'), 2000).unref();
     },
   };
 }
 
-function startChatAgent(path: string): Agents['start'] {
+function startChatAgent(path: string, capture?: CaptureInvocation): Agents['start'] {
   return (profile, prompt, emit, priorTurn, required = false) => {
     const turn = priorTurn ?? randomUUID();
     const agent = profile.id;
@@ -113,11 +142,18 @@ function startChatAgent(path: string): Agents['start'] {
     let cancelled = false;
 
     async function launch(): Promise<void> {
-      const recent = await readChatContext(path);
+      let context: FrozenContext | undefined;
+      const recent = await readChatContext(path, capture === undefined ? undefined : (value) => { context = value; });
       if (cancelled) return;
       if (priorTurn === undefined) await appendChatMessage(path, { turn, role: 'user', agent, text: prompt });
       if (cancelled) return;
-      child = startAgent(profile, promptWithContext(prompt, recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn), agent, priorTurn !== undefined, required), (event) => {
+      const selected = recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn);
+      const assembled = promptWithContext(prompt, selected, agent, priorTurn !== undefined, required);
+      const observer = capture === undefined || context === undefined ? undefined : capture({
+        id: randomUUID(), turn, profile, prompt: Buffer.from(assembled),
+        context: { ...context, recent: context.recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn) },
+      });
+      child = startAgent(profile, assembled, (event) => {
         if (event.type !== 'agent.ended' || event.error !== undefined || !event.response?.trim()) {
           emit(event);
           return;
@@ -135,7 +171,7 @@ function startChatAgent(path: string): Agents['start'] {
         const rendered = spoken ?? plainSpeech(display);
         void appendChatMessage(path, { turn, role: 'assistant', agent, text: display, spoken: rendered })
           .then(() => emit({ ...event, response: display, spoken: rendered }), reportError);
-      });
+      }, observer);
     }
 
     function reportError(error: unknown): void {
@@ -156,8 +192,8 @@ function startChatAgent(path: string): Agents['start'] {
   };
 }
 
-export async function openAgents(): Promise<Agents> {
-  const start = startChatAgent(chatLogPath());
+export async function openAgents(capture?: CaptureInvocation): Promise<Agents> {
+  const start = startChatAgent(chatLogPath(), capture);
   const xdg = process.env['XDG_CONFIG_HOME'];
   const root = xdg && isAbsolute(xdg) ? xdg : join(homedir(), '.config');
   const configured = process.env['DESK_AGENTS_CONFIG'];
