@@ -127,8 +127,9 @@ export function promptWithContext(
   return setting + instruction
     + ' Count any flourish toward the requested length. Keep the spoken version equally concise.\n\n'
     + ambyteSkill + '\n\nCurrent Desk capabilities: ' + capabilities
-    + '\nWhen acting, the call format overrides all conversational style instructions.\n\n'
-    + JSON.stringify({ history: messages, current: { role: 'user', text: prompt } });
+    + '\nWhen acting, the call format overrides all conversational style instructions.'
+    + '\nDesk runs each speaker separately. Answer only as replyAs, even for plural requests. Never write the other speaker’s part.\n\n'
+    + JSON.stringify({ history: messages, current: { role: 'user', text: prompt }, replyAs: agent });
 }
 
 export function createChatHistoryReader(path = chatLogPath()): () => Promise<RecordSnapshot> {
