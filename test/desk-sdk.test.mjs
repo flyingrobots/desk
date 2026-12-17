@@ -99,3 +99,26 @@ test('agents invoke the compiled std.files lawpack and read retained source', { 
   const source = await files(reader, 'agy', { op: 'read', path: 'plan-time.ambyte' });
   assert.match(source.output, /intent plan/u);
 });
+
+test('a retained agent program creates another program through compiled file effects', { skip: !kit }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-generation-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const tools = new PureTools(kit, root);
+  const source = `type Input = { anchor: Bytes<exact=32>, destination: files.File, ancestry: files.Ancestry };
+intent generate(input: Input) returns files.Text
+ profile files.graphEffects basis input.anchor budget <= files.budget {
+  let saved: files.Written = files.create(input.destination);
+  let linked: files.Written = files.link(input.ancestry);
+  return input.destination.atomBytes;
+}`;
+  const input = { path: 'generated.ambyte', text: example.source };
+  await call(tools, 'ada', { action: 'create', name: 'generator', summary: 'Save source', source, input });
+  const fresh = new PureTools(kit, root);
+  assert.equal((await fresh.project.read()).files.find(f => f.name === 'generated').source, example.source);
+  const use = { action: 'use', name: 'generator', input };
+  await assert.rejects(call(fresh, 'ben', use), /already exists/u);
+  await call(fresh, 'ben', { ...use, input: { ...input, path: 'next.ambyte' } });
+  const run = await call(fresh, 'ben', { action: 'publish', name: 'next', revision: 1,
+    target: 'generated-plan', summary: 'Generated planner', input: example.input });
+  assert.match(run.output, /"remaining":165/u);
+});
