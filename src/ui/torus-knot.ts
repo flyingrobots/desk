@@ -261,16 +261,16 @@ export function drawBrailleMesh(
 
 export function drawKnotPair(
   ctx: BijouContext, screen: Surface, seconds: number, appearance: KnotAppearance,
-  speechRotation: number, speechLevel: number,
+  speechRotation: readonly [number, number], speakingKnot: 0 | 1, speechLevel: number,
 ): void {
   const top = Math.floor(screen.height * 0.27);
   const height = screen.height - 2 * top;
   const gap = screen.width >= 24 ? 2 : 0;
   const width = Math.min(56, Math.floor((screen.width - gap) / 2));
   const left = Math.floor((screen.width - 2 * width - gap) / 2);
-  drawBrailleMesh(ctx, screen, seconds + speechRotation, appearance, knotMesh,
-    { left, top, width, height }, 0, speechLevel);
-  drawBrailleMesh(ctx, screen, -seconds * 0.78, {
-    ...appearance, meshColor: 'success', yaw: -appearance.yaw, pitch: appearance.pitch * 0.75,
-  }, cinquefoil, { left: left + width + gap, top, width, height });
+  drawBrailleMesh(ctx, screen, seconds + speechRotation[0], appearance, knotMesh,
+    { left, top, width, height }, 0, speakingKnot === 0 ? speechLevel : 0);
+  drawBrailleMesh(ctx, screen, -seconds * 0.78 - speechRotation[1], {
+    ...appearance, meshColor: 'primary', lightColor: 'neutral', yaw: -appearance.yaw, pitch: appearance.pitch * 0.75,
+  }, cinquefoil, { left: left + width + gap, top, width, height }, 0, speakingKnot === 1 ? speechLevel : 0);
 }

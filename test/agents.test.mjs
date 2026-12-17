@@ -46,7 +46,7 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   process.env.DESK_CHAT_LOG = log;
   await writeFile(config, JSON.stringify({ agents: [
     { id: 'echo', command: process.execPath, args: ['-e', 'process.stdin.pipe(process.stdout)'] },
-    { id: 'arg', command: process.execPath, args: ['-e', 'process.stderr.write("diagnostic\\n"); process.stdout.write("Reply: " + process.argv[1])', '--'], input: 'argument' },
+    { id: 'agy', command: process.execPath, args: ['-e', 'process.stderr.write("diagnostic\\n"); process.stdout.write("Reply: " + process.argv[1])', '--'], input: 'argument' },
   ] }));
   const loaded = await openAgents();
   assert.equal(loaded.configError, undefined);
@@ -85,24 +85,25 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   await runtime.press('\x1b');
 
   await runtime.press('i');
-  for (const key of '@arg hello $(date)') await runtime.press(key);
+  for (const key of '@agy hello $(date)') await runtime.press(key);
   await runtime.press('\r');
   assert.equal((await finished).error, undefined);
   await runtime.settle();
-  assert.equal(runtime.model.agentRun.id, 'arg');
+  assert.equal(runtime.model.agentRun.id, 'agy');
   assert.equal(runtime.model.agentRun.output.includes('diagnostic'), true);
   assert.equal(runtime.model.agentRun.running, false);
   assert.equal(runtime.model.settings.agent, 'echo');
   assert.equal(runtime.model.text, '');
   assert.equal(runtime.model.view, 'workspace');
-  assert.equal(runtime.model.flash.text, '[AI] arg\nReply: hello $(date)');
+  assert.equal(runtime.model.flash.text, '[AI] agy\nReply: hello $(date)');
   const frame = Array.from({ length: 24 }, (_, row) => runtime.frame.getRow(row).map(({ char }) => char).join(''));
   assert.match(frame.join('\n'), /Reply: hello \$\(date\)/u);
-  assert.deepEqual(spokenReplies, [{ source: 'desk-arg', text: 'Reply: hello $(date)', engine: 'test-engine' }]);
+  assert.deepEqual(spokenReplies, [{ source: 'desk-agy', text: 'Reply: hello $(date)', engine: 'test-engine' }]);
   await runtime.pulse(3);
   assert.equal(runtime.model.flash.age, 0);
   assert.equal(runtime.model.speechLevel, 0.8);
-  assert.ok(runtime.model.speechRotation > 0);
+  assert.equal(runtime.model.speechRotation[0], 0);
+  assert.ok(runtime.model.speechRotation[1] > 0);
   finishSpeaking();
   await runtime.settle();
   await runtime.pulse(3);
