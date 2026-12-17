@@ -113,6 +113,8 @@ export function createDeskApp(
         columns: ctx.runtime.columns, rows: ctx.runtime.rows, text: '', cursor: 0,
         editorLayer: undefined, settings: {
           ...initialSettings, agentNames: agents?.profiles.map(({ id }) => id) ?? [], agentConfigError: agents?.configError,
+          agent: agents?.defaultAgent,
+          agentModels: new Map(agents?.profiles.flatMap(({ id, models }) => models === undefined ? [] : [[id, models]])),
         }, agentOffset: 0, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, knotArrivalTime: 0,
         history: initialHistoryPanel, focus: initialViewFocus, cursorTime: 0, composerProgress: 0,
       }, [(emit) => engine.subscribeToDraft(emit), () => ({ dispose: () => activeAgent?.dispose() })]];
@@ -335,7 +337,11 @@ export function createDeskApp(
             const submitted = engine.dispatch({ type: 'prompt.submit', text: prompt });
             if (submitted === undefined) return { type: 'agent.ended', error: 'Rust declined the prompt.' };
             engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
-            activeAgent = agents.start(profile, submitted.text, emit);
+            const selectedModel = model.settings.modelChoices?.get(id) ?? profile.models?.[0];
+            const configured = selectedModel === undefined ? profile : {
+              ...profile, args: profile.args.map((arg) => arg === '{model}' ? selectedModel : arg),
+            };
+            activeAgent = agents.start(configured, submitted.text, emit);
             return undefined;
           } catch (error) {
             return { type: 'agent.ended', error: error instanceof Error ? error.message : 'Agent could not start.' };

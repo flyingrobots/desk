@@ -2,6 +2,7 @@ export interface AgentProfile {
   readonly id: string;
   readonly command: string;
   readonly args: readonly string[];
+  readonly models?: readonly string[];
   readonly input: 'stdin' | 'argument';
 }
 
@@ -11,6 +12,7 @@ export type AgentEvent =
 
 export interface Agents {
   readonly profiles: readonly AgentProfile[];
+  readonly defaultAgent?: string;
   readonly configError?: string | undefined;
   start(profile: AgentProfile, prompt: string, emit: (event: AgentEvent) => void): { dispose(): void };
 }

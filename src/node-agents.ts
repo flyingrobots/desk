@@ -13,7 +13,7 @@ export function parseAgentProfiles(value: unknown): AgentProfile[] {
   const names = new Set<string>();
   return value['agents'].map((entry: unknown, index: number) => {
     if (!isObject(entry)) throw new Error(`Agent profile ${index + 1} must be an object.`);
-    const { id, command, args = [], input = 'stdin' } = entry;
+    const { id, command, args = [], input = 'stdin', models } = entry;
     if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_-]*$/u.test(id) || names.has(id)) {
       throw new Error(`Agent profile ${index + 1} needs a unique lowercase id.`);
     }
@@ -21,6 +21,15 @@ export function parseAgentProfiles(value: unknown): AgentProfile[] {
       || !Array.isArray(args) || !args.every((arg: unknown) => typeof arg === 'string' && !arg.includes('\0'))
       || (input !== 'stdin' && input !== 'argument')) {
       throw new Error(`Agent ${id} needs a command, string arguments and stdin or argument input.`);
+    }
+    if (models !== undefined) {
+      if (!Array.isArray(models) || models.length === 0
+        || !models.every((model: unknown) => typeof model === 'string' && /^[a-z0-9][a-z0-9._-]*$/iu.test(model))
+        || !args.includes('{model}')) {
+        throw new Error(`Agent ${id} needs model identifiers and a {model} argument.`);
+      }
+      names.add(id);
+      return { id, command, args, input, models };
     }
     names.add(id);
     return { id, command, args, input };
@@ -84,7 +93,14 @@ export async function openAgents(): Promise<Agents> {
   const configured = process.env['DESK_AGENTS_CONFIG'];
   const path = configured ?? join(root, 'desk', 'agents.json');
   try {
-    return { profiles: parseAgentProfiles(JSON.parse(await readFile(path, 'utf8'))), start: startAgent };
+    const config: unknown = JSON.parse(await readFile(path, 'utf8'));
+    const profiles = parseAgentProfiles(config);
+    const defaultAgent = isObject(config) ? config['defaultAgent'] : undefined;
+    if (defaultAgent === undefined) return { profiles, start: startAgent };
+    if (typeof defaultAgent !== 'string' || !profiles.some(({ id }) => id === defaultAgent)) {
+      throw new Error('defaultAgent must name a configured profile.');
+    }
+    return { profiles, defaultAgent, start: startAgent };
   } catch (error) {
     if (configured === undefined && isObject(error) && error['code'] === 'ENOENT') return { profiles: [], start: startAgent };
     return { profiles: [], start: startAgent, configError: `Agent configuration: ${error instanceof Error ? error.message : 'unavailable'}` };

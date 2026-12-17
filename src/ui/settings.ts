@@ -16,6 +16,8 @@ export interface SettingsPanel {
   readonly light: boolean;
   readonly fpsVisible: boolean;
   readonly agentNames: readonly string[];
+  readonly agentModels?: ReadonlyMap<string, readonly string[]>;
+  readonly modelChoices?: ReadonlyMap<string, string>;
   readonly agent?: string | undefined;
   readonly agentConfigError?: string | undefined;
   readonly cursor: CursorAppearance;
@@ -41,6 +43,7 @@ export function settingsWidths(columns: number, progress: number): { full: numbe
 }
 
 function settingsSections(panel: SettingsPanel): PreferenceSection[] {
+  const models = panel.agent === undefined ? undefined : panel.agentModels?.get(panel.agent);
   return [{
     id: 'shell',
     title: 'Shell',
@@ -80,7 +83,10 @@ function settingsSections(panel: SettingsPanel): PreferenceSection[] {
       ...(panel.agentConfigError === undefined && panel.agentNames.length > 0 ? {} : {
         description: panel.agentConfigError ?? 'Add profiles to desk/agents.json in your config directory.',
       }),
-    }],
+    }, ...(models === undefined || panel.agent === undefined ? [] : [{
+      id: 'agent-model', label: 'Model', valueLabel: panel.modelChoices?.get(panel.agent) ?? models[0] ?? '',
+      kind: 'choice' as const,
+    }])],
   }, {
     id: 'display',
     title: 'Display',
@@ -125,6 +131,14 @@ export function settingsKey(panel: SettingsPanel, key: KeyMsg): SettingsPanel {
     case 'agent': return {
       ...panel, agent: cycleChoice([undefined, ...panel.agentNames], panel.agent, direction),
     };
+    case 'agent-model': {
+      const agent = panel.agent;
+      const models = agent === undefined ? undefined : panel.agentModels?.get(agent);
+      const first = models?.[0];
+      if (agent === undefined || models === undefined || first === undefined) return panel;
+      const choice = cycleChoice(models, panel.modelChoices?.get(agent) ?? first, direction);
+      return { ...panel, modelChoices: new Map(panel.modelChoices).set(agent, choice) };
+    }
     case 'fps': return { ...panel, fpsVisible: !panel.fpsVisible };
     case 'theme': return { ...panel, light: !panel.light };
     case 'cursor-rate': return {
