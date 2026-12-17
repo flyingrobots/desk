@@ -140,7 +140,9 @@ test('Desk routes a per-message override to a real local subprocess and streams 
     });
   });
   assert.equal(result.error, undefined);
-  const payload = JSON.parse(echoed.split('\n\n')[1]);
+  assert.match(echoed, /isUtf8\(bytes\)/u);
+  assert.match(echoed, /\/tool create/u);
+  const payload = JSON.parse(echoed.split('\n\n').at(-1));
   assert.equal(payload.current.text, 'line one\nline two');
   assert.equal(payload.history.length, 15);
   assert.equal(payload.history[0].text, 'Earlier 2');
@@ -187,7 +189,7 @@ test('Desk queues messages during speech and gives both room agents a turn', asy
   await submit('first');
   await runtime.pulse(0.1);
   assert.match(rowText(23), /Chat.*codex → agy/u);
-  assert.match(rowText(Math.floor(24 * 0.27) - 1), /☝/u);
+  assert.match(rowText(Math.floor(24 * 0.27) - 1), /💬/u);
   assert.match(rowText(24 - Math.floor(24 * 0.27)), /Working\./u);
 
   calls[0].emit({ type: 'agent.ended', response: 'The stars are out. @agy, your turn.' });

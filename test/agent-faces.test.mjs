@@ -13,45 +13,42 @@ function badges(status, seconds = 0, width = 100) {
   return stripAnsi(surfaceToString(screen, ctx.style)).split('\n')[5];
 }
 
-test('working and waiting agents keep separate faces across animation frames', () => {
-  const status = { working: 'codex', queued: 'agy' };
-  const line = badges(status);
-  assert.ok(line.includes('ᕕ( ᐛ )ᕗ') && line.includes('☝ ( -_-)旦~'), line);
-  assert.equal(badges(status, 1.5), line);
+test('a queued agent keeps a speech bubble even in a narrow slot', () => {
+  for (const width of [18, 100]) assert.equal(badges({ queued: 'agy' }, 0, width).trim(), '💬');
 });
 
-test('the reply face leaves with the reply', () => {
-  assert.ok(badges({ replying: 'codex' }).includes('(☞ﾟ∀ﾟ)☞'));
-  assert.equal(badges({}).trim(), '');
+test('most replies stay quiet and a brief expression animates then disappears', () => {
+  const replies = Array.from({ length: 20 }, (_, turn) => ({ replying: 'codex', turn, reactionAge: 0 }));
+  const expressive = replies.filter(status => badges(status).trim());
+  assert.equal(expressive.length, 4);
+  const status = expressive[0];
+  assert.notEqual(badges(status), badges({ ...status, reactionAge: 0.35 }));
+  assert.equal(badges({ ...status, reactionAge: 0.9 }).trim(), '');
+  assert.equal(badges({ ...status, reactionAge: undefined }).trim(), '');
 });
 
-test('an agent handing over to its partner reacts differently from a solo reply', () => {
-  const status = { replying: 'codex', turn: 1 };
-  assert.ok(badges(status).includes('ʕ•ᴥ•ʔ'));
-  assert.ok(badges({ ...status, queued: 'agy' }).includes('(づ ￣ ³￣)づ'));
+test('working and preparing keep their own indicators without a second expression', () => {
+  assert.equal(badges({ working: 'codex', turn: 2, reactionAge: 0 }).trim(), '');
+  assert.equal(badges({ preparing: 'agy', replying: 'agy', turn: 2, reactionAge: 0 }).trim(), '⠋');
 });
 
-test('narrow slots retain the queue marker without a partial face', () => {
-  assert.equal(badges({ queued: 'agy' }, 0, 18).trim(), '☝');
-});
-
-function output(overrides, width = 80) {
+function output(overrides, age, width = 80) {
   const run = { id: 'codex', running: false, tool: 'agent', output: '{"valid":false}', ...overrides };
-  return stripAnsi(surfaceToString(drawAgentOutput(ctx, width, 5, run, 0), ctx.style)).split('\n').map(line => line.trim());
+  const screen = drawAgentOutput(ctx, width, 5, run, 0, undefined, 2, age);
+  return stripAnsi(surfaceToString(screen, ctx.style)).split('\n').map(line => line.trim());
 }
 
-test('a completed tool gets a reaction only in its header', () => {
-  const lines = output({});
-  assert.equal(lines[0], '[AI] codex · Finished  (•̀ᴗ•́)و ̑̑');
-  assert.equal(lines[2], '{"valid":false}');
-});
-
-test('failure and cancellation have distinct reactions', () => {
-  assert.equal(output({ error: 'Invalid input' })[0], '[AI] codex · Invalid input  ಠ_ಠ');
-  assert.equal(output({ error: 'Stopped' })[0], '[AI] codex · Stopped  (¬_¬)');
+test('tool status survives a transient reaction and the result stays verbatim', () => {
+  for (const [error, label] of [[undefined, 'Finished'], ['Stopped', 'Stopped'], ['Invalid input', 'Invalid input']]) {
+    const header = '[AI] codex · ' + label;
+    const lines = output({ error }, 0);
+    assert.ok(lines[0].startsWith(header + '  '));
+    assert.equal(lines[2], '{"valid":false}');
+    assert.equal(output({ error }, 1)[0], header);
+  }
 });
 
 test('status takes priority over decoration and the shelf stays neutral', () => {
-  assert.equal(output({}, 24)[0], '[AI] codex · Finished');
-  assert.equal(output({ tool: 'shelf', id: 'Desk tools' })[0], 'Desk tools · Finished');
+  assert.equal(output({}, 0, 24)[0], '[AI] codex · Finished');
+  assert.equal(output({ tool: 'shelf', id: 'Desk tools' }, 0)[0], 'Desk tools · Finished');
 });

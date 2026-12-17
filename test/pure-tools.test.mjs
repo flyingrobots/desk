@@ -33,18 +33,24 @@ test('a fresh consumer runs a retained release with no compiler installed', {
     const create = await new PureTools(toolchain, storage).authorize({
       kind: 'create', name: 'utf8-check', goal: 'Validate UTF-8',
     }, author, () => {}, cancel.signal);
-    const result = await create.finish(JSON.stringify({ summary: 'Validate UTF-8', expression: 'isUtf8(bytes)' }));
+    const { output: result, spoken: creation } = await create.finish(JSON.stringify({ summary: 'Validate UTF-8', expression: 'isUtf8(bytes)' }));
+    assert.match(creation, /utf8-check/u);
     assert.match(result, /Echo verifier accepted/u);
     const release = join(storage, 'utf8-check.json');
     const original = await readFile(release);
     const newSession = new PureTools(readerKit, storage);
+    const context = await newSession.chatCapabilities();
+    assert.match(context, /utf8-check/u);
+    assert.match(context, /authoring unavailable/iu);
+    assert.doesNotMatch(context, /package jedit|isUtf8|\.json/u);
     assert.match(await newSession.shelf(), /Authored by @author/u);
     const use = await newSession.authorize({
       kind: 'use', goal: 'Check FF',
     }, reader, () => {}, cancel.signal);
     assert.match(use.prompt, /utf8-check/u);
     assert.doesNotMatch(use.prompt, /isUtf8\(bytes\)|package jedit/u);
-    const output = await use.finish('{"name":"utf8-check","bytesHex":"ff"}');
+    const { output, spoken } = await use.finish('{"name":"utf8-check","bytesHex":"ff"}');
+    assert.match(spoken, /utf8-check.*false/u);
     assert.match(output, /no compilation/u);
     assert.match(output, /Run by @reader/u);
     assert.match(output, /\{"valid":false\}/u);
