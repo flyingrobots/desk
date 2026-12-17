@@ -120,7 +120,7 @@ test('animates the history panel beside the editor and keeps older records ancho
   await runtime.press('\t');
   await runtime.press('i');
   await runtime.pulse(0.25);
-  assert.equal(runtime.frame.get(49, 23).bg, DESK_CHARCOAL.surface.secondary.bg);
+  assert.equal(runtime.frame.get(49, 22).bg, DESK_CHARCOAL.surface.secondary.bg);
   assert.equal(runtime.frame.get(50, 23).char, '│');
   await runtime.press('\x1b');
   await runtime.press('\t');
@@ -129,7 +129,7 @@ test('animates the history panel beside the editor and keeps older records ancho
   assert.doesNotMatch(rowText(runtime.frame, 1), /Records/u);
   await runtime.press('i');
   await runtime.pulse(0.25);
-  assert.equal(runtime.frame.get(99, 23).bg, DESK_CHARCOAL.surface.secondary.bg);
+  assert.equal(runtime.frame.get(99, 22).bg, DESK_CHARCOAL.surface.secondary.bg);
 });
 
 test('Enter opens one exact JSON record and routes scrolling to it until Escape', async (t) => {
@@ -241,4 +241,28 @@ test('Tab cycles focus without closing history detail, the composer, or shell ov
   assert.equal(runtime.model.focus.active, 'main');
   assert.equal(runtime.model.history.open, false);
   assert.equal(runtime.model.text, 'AB');
+});
+
+test('the bottom Chat control opens a drawer with the reusable scrollable log', async (t) => {
+  const ctx = initDefaultContext();
+  const engine = { subscribeToDraft: () => ({ dispose() {} }) };
+  const records = Array.from({ length: 8 }, (_, index) => ({
+    key: String(index), title: `Message ${index}`, details: `Chat body ${index}`, format: 'text',
+  }));
+  const runtime = await testRuntime(createDeskApp(ctx, engine, undefined, undefined, undefined, undefined, 0,
+    async () => ({ status: 'ready', records })), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 38);
+  assert.match(rowText(runtime.frame, 37), /Chat/u);
+  await runtime.step(mousePress('left', 3, 37));
+  await runtime.pulse(0.25);
+  assert.equal(runtime.model.focus.active, 'chat');
+  assert.match(rowText(runtime.frame, 20), /Chat log/u);
+  await runtime.press('\x1b[B');
+  assert.equal(runtime.model.chat.selected, 1);
+  await runtime.press('\r');
+  assert.match(rowText(runtime.frame, 24), /Chat body 1/u);
+  await runtime.press('i');
+  assert.equal(runtime.model.focus.active, 'main');
+  assert.equal(runtime.frame.get(0, 18).char, ':');
 });

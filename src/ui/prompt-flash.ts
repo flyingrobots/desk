@@ -1,4 +1,4 @@
-import { createSurface, graphemeWidth, mix, segmentGraphemes, stringToSurface, wrapToWidth, type BijouContext, type Surface } from '@flyingrobots/bijou';
+import { createSurface, graphemeWidth, markdown, mix, parseAnsiToSurface, segmentGraphemes, stringToSurface, stripAnsi, wrapToWidth, type BijouContext, type Surface } from '@flyingrobots/bijou';
 
 export const PROMPT_FLASH_SECONDS = 2.4;
 const HOLD_SECONDS = 1.25;
@@ -7,14 +7,14 @@ export function readingSeconds(text: string): number {
   return Math.max(PROMPT_FLASH_SECONDS, text.trim().split(/\s+/u).length / 3.4 + 1);
 }
 
-export function drawPromptFlash(ctx: BijouContext, screen: Surface, text: string, age: number, firstRow = 0, endRow = screen.height, progress?: number, duration = PROMPT_FLASH_SECONDS): void {
+export function drawPromptFlash(ctx: BijouContext, screen: Surface, text: string, age: number, firstRow = 0, endRow = screen.height, progress?: number, duration = PROMPT_FLASH_SECONDS, color?: 'accent' | 'success', styled = color !== undefined): void {
   const width = Math.min(72, screen.width - 2);
   const availableRows = endRow - firstRow;
   if (width <= 0 || availableRows <= 0) return;
   const preview = (progress === undefined ? text.slice(0, width * screen.height * 4) : text)
     .replace(/[^\S\n\t ]/gu, ' ').replace(/[\p{Cc}\p{Bidi_Control}]/gu, (char) => char === '\n' ? char : ' ');
   const maxLines = Math.max(1, firstRow === 0 ? Math.floor(availableRows / 3) : availableRows - 2);
-  const wrapped = preview.split('\n').flatMap((line) => wrapToWidth(line, width));
+  const wrapped = styled ? markdown(preview, { ctx, width }).split('\n') : preview.split('\n').flatMap((line) => wrapToWidth(line, width));
   const page = progress === undefined ? 0 : Math.min(Math.max(0, Math.ceil(wrapped.length / maxLines) - 1),
     Math.floor(Math.max(0, progress) * Math.ceil(wrapped.length / maxLines)));
   const lines = wrapped.slice(page * maxLines, (page + 1) * maxLines);
@@ -23,15 +23,16 @@ export function drawPromptFlash(ctx: BijouContext, screen: Surface, text: string
   const fraction = Math.max(0, Math.min(1, 1 - (duration - age) / fade));
   const background = { hex: primary.bg ?? primary.hex };
   const opacity = (1 - fraction) ** 2;
-  const ink = mix(background, primary, opacity).hex;
+  const ink = mix(background, color === undefined ? primary : ctx.semantic(color), opacity).hex;
   const lineWidths = lines.map((line) =>
-    segmentGraphemes(line).reduce((sum, grapheme) => sum + graphemeWidth(grapheme), 0));
+    segmentGraphemes(styled ? stripAnsi(line) : line)
+      .reduce((sum, grapheme) => sum + graphemeWidth(grapheme), 0));
   const padding = availableRows >= lines.length + 2 ? 1 : 0;
   const panel = createSurface(Math.max(1, ...lineWidths) + 2 * padding, lines.length + 2 * padding);
   panel.fill({ char: ' ', fg: ink, bg: primary.bg });
   for (const [index, line] of lines.entries()) {
     const columns = lineWidths[index] ?? 0;
-    const text = stringToSurface(line, columns, 1);
+    const text = styled ? parseAnsiToSurface(line, columns, 1) : stringToSurface(line, columns, 1);
     text.fill({ char: ' ', fg: ink, bg: primary.bg }, 0, 0, columns, 1, { fg: true, bg: true });
     panel.blit(text, Math.floor((panel.width - columns) / 2), padding + index);
   }

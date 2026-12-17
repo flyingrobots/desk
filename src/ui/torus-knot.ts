@@ -1,3 +1,4 @@
+import { agentColor } from './agent-colors.js';
 import { mix, stringToSurface, type BijouContext, type Surface } from '@flyingrobots/bijou';
 
 const RINGS = 96;
@@ -278,7 +279,6 @@ interface KnotSpeakerStatus {
   readonly preparing?: string | undefined;
   readonly speaking?: string | undefined;
   readonly working?: string | undefined;
-  readonly messageCount: number;
   readonly queued?: string | undefined;
   readonly level: number;
 }
@@ -301,11 +301,12 @@ export function drawKnotPair(
   const speakingKnot = speakerKnot(status.speaking);
   const queued = speakerKnot(status.queued);
   const working = speakerKnot(status.working);
-  const accent = ctx.semantic('accent').hex;
   const primary = ctx.surface('primary');
 
   function draw(index: 0 | 1): void {
     const speaking = index === speakingKnot;
+    const color = agentColor(index === 0 ? 'codex' : 'agy') ?? 'primary';
+    const accent = ctx.semantic(color).hex;
     const phase = speechRotation[index];
     const time = index === 0 ? seconds + phase : -seconds * 0.78 - phase;
     const pose: KnotAppearance = {
@@ -313,7 +314,8 @@ export function drawKnotPair(
       yaw: index === 0 ? appearance.yaw : -appearance.yaw,
       pitch: (index === 0 ? appearance.pitch : appearance.pitch * 0.75) + 18 * Math.sin(phase * 0.28),
       tilt: appearance.tilt + 24 * Math.sin(phase * 0.44),
-      ...(index === 1 ? { meshColor: 'primary', lightColor: 'neutral' } : {}),
+      meshColor: index === 0 && appearance.meshColor !== 'primary' ? appearance.meshColor : color,
+      lightColor: index === 0 ? appearance.lightColor : 'neutral',
     };
     drawBrailleMesh(ctx, screen, time, pose, index === 0 ? knotMesh : cinquefoil,
       { left: left + index * (width + gap), top, width, height }, 0, speaking ? 0.25 + 0.75 * status.level : 0);
@@ -335,22 +337,4 @@ export function drawKnotPair(
   }
   draw(0);
   draw(1);
-  if (status.messageCount > 0 && top > 1) {
-    const text = `${status.messageCount} ${status.messageCount === 1 ? 'message' : 'messages'} queued`;
-    if (text.length <= screen.width) {
-      const line = stringToSurface(text, text.length, 1);
-      line.fill({ char: ' ', fg: primary.hex, bg: primary.bg }, 0, 0, text.length, 1, { fg: true, bg: true });
-      screen.blit(line, Math.floor((screen.width - text.length) / 2), 1);
-    }
-  }
-  if (status.queued !== undefined && top > 1 && screen.width >= 14) {
-    const current = status.working ?? status.preparing ?? status.speaking;
-    const order = current === undefined ? `1. ${status.queued}` : `1. ${current}  2. ${status.queued}`;
-    const label = `Speaking order  ${order}`;
-    const text = label.length <= screen.width ? label : order;
-    if (text.length > screen.width) return;
-    const line = stringToSurface(text, text.length, 1);
-    line.fill({ char: ' ', fg: primary.hex, bg: primary.bg }, 0, 0, text.length, 1, { fg: true, bg: true });
-    screen.blit(line, Math.floor((screen.width - text.length) / 2), 0);
-  }
 }

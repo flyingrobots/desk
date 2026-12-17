@@ -1,3 +1,4 @@
+import { plainSpeech, splitAgentReply } from './agent-reply.js';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
@@ -94,7 +95,7 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
 }
 
 function startChatAgent(path: string): Agents['start'] {
-  return (profile, prompt, emit, priorTurn) => {
+  return (profile, prompt, emit, priorTurn, required = false) => {
     const turn = priorTurn ?? randomUUID();
     const agent = profile.id;
     let child: ReturnType<typeof startAgent> | undefined;
@@ -105,17 +106,24 @@ function startChatAgent(path: string): Agents['start'] {
       if (cancelled) return;
       if (priorTurn === undefined) await appendChatMessage(path, { turn, role: 'user', agent, text: prompt });
       if (cancelled) return;
-      child = startAgent(profile, promptWithContext(prompt, recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn), agent, priorTurn !== undefined), (event) => {
+      child = startAgent(profile, promptWithContext(prompt, recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn), agent, priorTurn !== undefined, required), (event) => {
         if (event.type !== 'agent.ended' || event.error !== undefined || !event.response?.trim()) {
           emit(event);
           return;
         }
-        if (priorTurn !== undefined && event.response.trim() === '[PASS]') {
-          emit({ type: 'agent.ended' });
+        if (event.response.trim() === '[PASS]') {
+          if (required) {
+            emit({ type: 'agent.ended', error: 'The mentioned agent returned [PASS] instead of a reply.' });
+            return;
+          }
+          void appendChatMessage(path, { turn, role: 'assistant', agent, text: 'Declined to speak.', disposition: 'declined' })
+            .then(() => emit({ type: 'agent.ended', declined: true }), reportError);
           return;
         }
-        void appendChatMessage(path, { turn, role: 'assistant', agent, text: event.response })
-          .then(() => emit(event), reportError);
+        const { display, spoken } = splitAgentReply(event.response);
+        const rendered = spoken ?? plainSpeech(display);
+        void appendChatMessage(path, { turn, role: 'assistant', agent, text: display, spoken: rendered })
+          .then(() => emit({ ...event, response: display, spoken: rendered }), reportError);
       });
     }
 

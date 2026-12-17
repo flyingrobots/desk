@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { plainSpeech, splitAgentReply } from '../dist/agent-reply.js';
 import { createSurface } from '@flyingrobots/bijou';
 import { drawPromptFlash } from '../dist/ui/prompt-flash.js';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
@@ -124,23 +125,23 @@ test('the padded composer slides up and reverses smoothly on dismissal', async (
   const runtime = await testRuntime(createDeskApp(ctx, engine), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(80, 24);
-  const bottom = () => runtime.frame.get(0, 23).bg;
+  const bottom = () => runtime.frame.get(0, 22).bg;
   const sky = bottom();
 
   await runtime.press('i');
   assert.equal(bottom(), sky);
   await runtime.pulse(0.125);
   assert.notEqual(bottom(), sky);
-  assert.equal(runtime.frame.get(0, 22).bg, sky);
+  assert.equal(runtime.frame.get(0, 21).bg, sky);
   await runtime.pulse(0.125);
-  assert.equal(runtime.frame.get(0, 22).char, ':');
-  assert.equal(runtime.frame.get(1, 22).char, ':');
+  assert.equal(runtime.frame.get(0, 21).char, ':');
+  assert.equal(runtime.frame.get(1, 21).char, ':');
 
   await runtime.press('\x1b');
   assert.notEqual(bottom(), sky);
   await runtime.pulse(0.125);
   assert.notEqual(bottom(), sky);
-  assert.equal(runtime.frame.get(0, 22).bg, sky);
+  assert.equal(runtime.frame.get(0, 21).bg, sky);
   await runtime.pulse(0.125);
   assert.equal(bottom(), sky);
 });
@@ -157,4 +158,16 @@ test('subtitle playback can reach the final page in a short caption area', () =>
   assert.doesNotMatch(render(0), /Last line/u);
   assert.match(render(0.6), /Third/u);
   assert.match(render(1), /Last line/u);
+});
+
+test('Bijou renders Markdown captions while speech has a separate plain-text channel', () => {
+  const ctx = { ...initDefaultContext(), mode: 'interactive' };
+  const screen = createSurface(50, 12);
+  const reply = splitAgentReply('**150** stars\n---DESK SPEECH---\nOne fifty stars.');
+  assert.equal(reply.spoken, 'One fifty stars.');
+  assert.equal(plainSpeech('**Bright** [star](https://example.com)'), 'Bright star');
+  drawPromptFlash(ctx, screen, reply.display, 0, 7, 12, 0, undefined, 'success');
+  const rows = Array.from({ length: 5 }, (_, index) => screen.getRow(7 + index).map(({ char }) => char).join(''));
+  assert.match(rows.join('\n'), /150 stars/u);
+  assert.doesNotMatch(rows.join('\n'), /\*\*|One fifty/u);
 });

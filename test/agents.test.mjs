@@ -166,9 +166,9 @@ test('Desk queues messages during speech and gives both room agents a turn', asy
   };
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles, defaultAgent: 'codex',
-    start(profile, prompt, emit, priorTurn) {
+    start(profile, prompt, emit, priorTurn, required) {
       const turnId = priorTurn ?? String(calls.length + 1);
-      calls.push({ id: profile.id, prompt, priorTurn, turnId, emit });
+      calls.push({ id: profile.id, prompt, priorTurn, required, turnId, emit });
       return { turnId, dispose() {} };
     },
   }, undefined, speech), { ctx, pulseFps: false });
@@ -184,18 +184,18 @@ test('Desk queues messages during speech and gives both room agents a turn', asy
   const rowText = (row) => runtime.frame.getRow(row).map(({ char }) => char).join('');
   await submit('first');
   await runtime.pulse(0.1);
-  assert.match(rowText(0), /Speaking order  1\. codex  2\. agy/u);
+  assert.match(rowText(23), /Chat.*codex → agy/u);
   assert.match(rowText(Math.floor(24 * 0.27) - 1), /☝/u);
   assert.match(rowText(24 - Math.floor(24 * 0.27)), /Working\./u);
 
-  calls[0].emit({ type: 'agent.ended', response: 'The stars are out.' });
+  calls[0].emit({ type: 'agent.ended', response: 'The stars are out. @agy, your turn.' });
   await runtime.settle();
   const impulse = Math.abs(runtime.model.spinImpulse[0]);
   assert.ok(impulse > 0);
   await submit('Codex, direct');
   await submit('second');
   await runtime.pulse(0.1);
-  assert.match(rowText(1), /2 messages queued/u);
+  assert.match(rowText(23), /2 messages queued/u);
   assert.equal(calls.length, 1);
   assert.ok(Math.abs(runtime.model.spinImpulse[0]) < impulse);
   finishSpeech();
@@ -203,6 +203,7 @@ test('Desk queues messages during speech and gives both room agents a turn', asy
   await runtime.pulse(3);
   assert.deepEqual(calls.map(({ id, prompt }) => [id, prompt]), [['codex', 'first'], ['agy', 'first']]);
   assert.equal(calls[1].priorTurn, calls[0].turnId);
+  assert.equal(calls[1].required, true);
   calls[1].emit({ type: 'agent.ended' });
   await runtime.settle();
   await runtime.pulse(3);

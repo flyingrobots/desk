@@ -5,6 +5,7 @@ import { createDeskApp } from './desk-app.js';
 import { readParleyHistory } from './parley-history.js';
 import { openFlybyMeshes } from './node-flybys.js';
 import { openSpeech } from './node-speech.js';
+import { createChatHistoryReader } from './node-chat.js';
 import { openAgents } from './node-agents.js';
 import { openDraftEngine } from './open-draft-engine.js';
 import { createDeskInputNormalizer } from './ui/terminal-keys.js';
@@ -37,7 +38,7 @@ export async function runDesk(emitTick?: TickArtifactSink): Promise<void> {
     const interactive = base.mode === 'interactive';
     if (interactive) base.io.write('\x1b[>1u\x1b[>4;1m');
     try {
-      await run(createDeskApp(ctx, engine, readParleyHistory, agents, flybys, speech, randomInt(2 ** 32)), { ctx, mouse: true, mouseMode: 'drag' });
+      await run(createDeskApp(ctx, engine, readParleyHistory, agents, flybys, speech, randomInt(2 ** 32), createChatHistoryReader()), { ctx, mouse: true, mouseMode: 'drag' });
     } finally {
       if (interactive) base.io.write('\x1b[<1u\x1b[>4;0m');
     }

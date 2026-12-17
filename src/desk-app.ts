@@ -1,10 +1,14 @@
+import { plainSpeech } from './agent-reply.js';
+import { createRecordListBlock, type RecordSnapshot } from './blocks/record-list.js';
+import { chatDrawerSize, paintChatControl } from './ui/chat-drawer.js';
+import { agentColor } from './ui/agent-colors.js';
 import type { Speech } from './speech.js';
 import { sanitizePlainTerminalText, stringToSurface, type BijouContext } from '@flyingrobots/bijou';
 import {
   createInputStack, isKeyMsg, isMouseMsg, isPulseMsg, isResizeMsg, quit,
   type App, type Cmd, type CommandPaletteState, type KeyMsg,
 } from '@flyingrobots/bijou-tui';
-import { AGENT_OUTPUT_LIMIT, routePrompt, type AgentEvent, type AgentProfile, type AgentRun, type Agents } from './agents.js';
+import { AGENT_OUTPUT_LIMIT, mentionedSpeaker, routePrompt, type AgentEvent, type AgentProfile, type AgentRun, type Agents } from './agents.js';
 import { drawAgentOutput, scrollAgentOutput } from './ui/agent-output.js';
 import { editDraft } from './blocks/text-entry.js';
 import type { HistorySnapshot, ReadHistory } from './parley-history.js';
@@ -29,7 +33,7 @@ import { cycleView, dismissView, focusView, initialViewFocus, type ViewFocus } f
 
 type SpeechEvent = { type: 'speech.caption'; id: number; text: string }
   | { type: 'speech.level'; id: number; level: number | null; progress?: number | undefined } | { type: 'speech.done'; id: number; error?: string } | { type: 'speech.setup'; service?: Speech };
-type Message = SpeechEvent | DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot };
+type Message = { type: 'chat.snapshot'; snapshot: RecordSnapshot } | SpeechEvent | DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot };
 type InputAction = KeyMsg | 'open-editor' | 'close-editor';
 
 interface Model {
@@ -54,6 +58,7 @@ interface Model {
   speechLevel?: number | null | undefined;
   knotArrivalTime: number;
   history: HistoryPanel;
+  chat: HistoryPanel;
   focus: ViewFocus;
   cursorTime: number;
   composerProgress: number;
@@ -74,7 +79,7 @@ function drawerLayout(columns: number, settings: SettingsPanel, history: History
 
 export function createDeskApp(
   ctx: BijouContext, engine: DeskEngine, readHistory: ReadHistory = async () => ({ status: 'missing' }),
-  agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0,
+  agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0, readChat: () => Promise<RecordSnapshot> = async () => ({ status: 'missing' }),
 ): App<Model, Message> {
   const renderWorkspace = lowerWorkspace();
   let activeContext = settingsContext(ctx, initialSettings.light);
@@ -87,7 +92,9 @@ export function createDeskApp(
   let activeAgent: ReturnType<Agents['start']> | undefined;
   let captionCount = 0;
   let nextSpeaker: string | undefined;
-  let followUp: { profile: AgentProfile; prompt: string; priorTurn?: string } | undefined;
+  let followUp: { profile: AgentProfile; prompt: string; priorTurn?: string; required?: boolean } | undefined;
+  let exchange: { prompt: string; first: string; priorTurn?: string } | undefined;
+  let earthlingNext = false;
   const codex = agents?.profiles.find(({ id }) => id === 'codex');
   const agy = agents?.profiles.find(({ id }) => id === 'agy');
 
@@ -102,15 +109,47 @@ export function createDeskApp(
     if (engine !== undefined) void speechService?.warm?.(engine, speechLifetime.signal).catch(() => undefined);
   }
 
-  function launchAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEvent) => void, priorTurn?: string): AgentEvent | undefined {
+  function launchAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEvent) => void, priorTurn?: string, required = false): AgentEvent | undefined {
     try {
-      activeAgent = agents?.start(profile, prompt, emit, priorTurn);
+      activeAgent = agents?.start(profile, prompt, emit, priorTurn, required);
       return undefined;
     } catch (error) {
       return { type: 'agent.ended', error: error instanceof Error ? error.message : 'Agent could not start.' };
     }
   }
   const renderHistory = createHistoryRenderer();
+  const renderChat = createRecordListBlock({
+    title: 'Chat log', list: 'Messages', empty: 'No messages yet', missing: 'No messages yet',
+    unavailable: 'Chat log could not be read', loading: 'Reading chat log…',
+  });
+  let chatPollTime = 0;
+  let chatReadPending = false;
+
+  function refreshChat(commands: Cmd<Message>[]): void {
+    if (chatReadPending) return;
+    chatReadPending = true;
+    chatPollTime = 0;
+    commands.push(async () => {
+      try { return { type: 'chat.snapshot', snapshot: await readChat() }; }
+      catch { return { type: 'chat.snapshot', snapshot: { status: 'unavailable' } }; }
+    });
+  }
+
+  function toggleChat(model: Model): [Model, Cmd<Message>[]] {
+    if (chatDrawerSize(model.rows, 1).height === 0) return [model, []];
+    const open = !model.chat.open;
+    const commands: Cmd<Message>[] = [];
+    if (open) refreshChat(commands);
+    const focus = open ? focusView(model.focus, 'chat') : dismissView(model.focus, 'chat');
+    return [{ ...model, view: 'workspace', focus, chat: { ...model.chat, open } }, commands];
+  }
+
+  function openEditor(model: Model): Model {
+    const editorLayer = model.editorLayer ?? input.push({
+      handle: (key) => key.key === 'escape' && !key.ctrl && !key.alt ? 'close-editor' : key,
+    }, { name: 'text-entry' });
+    return { ...model, editorLayer, cursorTime: 0, focus: focusView(model.focus, 'main') };
+  }
   let historyPollTime = 0;
   let historyReadPending = false;
   function refreshHistory(commands: Cmd<Message>[]): void {
@@ -146,7 +185,10 @@ export function createDeskApp(
   }, { name: 'workspace' });
 
   function submitPrompt(model: Model, text: string, selected: string | undefined, clearDraft: boolean): [Model, Cmd<Message>[]] {
-    const { id: addressed, prompt } = routePrompt(text, undefined);
+    const { id: prefix, prompt } = routePrompt(text, undefined);
+    const mention = mentionedSpeaker(text);
+    const addressed = prefix ?? (mention === 'earthling' ? undefined : mention);
+    earthlingNext = false;
     const alternate = addressed === undefined && codex !== undefined && agy !== undefined
       && (selected === codex.id || selected === agy.id);
     const both = (addressed === 'both' || alternate) && codex !== undefined && agy !== undefined;
@@ -170,11 +212,13 @@ export function createDeskApp(
         const submitted = engine.dispatch({ type: 'prompt.submit', text: prompt });
         if (submitted === undefined) return { type: 'agent.ended', error: 'Rust declined the prompt.' };
         if (clearDraft) engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
-        const result = launchAgent(configuredAgent(profile, model.settings), submitted.text, emit);
+        const required = addressed !== undefined && addressed !== 'both';
+        const result = launchAgent(configuredAgent(profile, model.settings), submitted.text, emit, undefined, required);
+        const priorTurn = activeAgent?.turnId;
+        exchange = { prompt: submitted.text, first: id, ...(priorTurn === undefined ? {} : { priorTurn }) };
         const other = id === 'agy' ? codex : agy;
         if (alternate) nextSpeaker = other?.id;
         if (both && other !== undefined && activeAgent !== undefined) {
-          const priorTurn = activeAgent.turnId;
           followUp = {
             profile: configuredAgent(other, model.settings), prompt: submitted.text,
             ...(priorTurn === undefined ? {} : { priorTurn }),
@@ -186,7 +230,9 @@ export function createDeskApp(
       }
     };
     return [{
-      ...model, view: 'workspace', flash: undefined, editorLayer: clearDraft ? undefined : model.editorLayer, agentOffset: 0, agentNotice: undefined,
+      ...model, view: 'workspace', flash: undefined, editorLayer: clearDraft ? undefined : model.editorLayer,
+      focus: clearDraft && model.chat.open ? focusView(model.focus, 'chat') : model.focus,
+      agentOffset: 0, agentNotice: undefined,
       agentRun: { id, output: '', running: true },
     }, [launch]];
   }
@@ -206,19 +252,24 @@ export function createDeskApp(
           agent: agents?.defaultAgent,
           agentModels: new Map(agents?.profiles.flatMap(({ id, models }) => models === undefined ? [] : [[id, models]])),
         }, agentOffset: 0, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, speechRotation: [0, 0], spinImpulse: [0, 0], queuedMessages: [], knotArrivalTime: 0,
-        history: initialHistoryPanel, focus: initialViewFocus, cursorTime: 0, composerProgress: 0,
+        history: initialHistoryPanel, chat: initialHistoryPanel, focus: initialViewFocus, cursorTime: 0, composerProgress: 0,
       }, [(emit) => engine.subscribeToDraft(emit), () => ({ dispose: () => { activeAgent?.dispose(); speechLifetime.abort(); } })]];
     },
     update: (msg, model) => {
       if (isPulseMsg(msg)) {
         const commands: Cmd<Message>[] = [];
+        const chat = slideHistory(model.chat, msg.dt);
+        if (chat.open) {
+          chatPollTime += msg.dt;
+          if (chatPollTime >= 0.75) refreshChat(commands);
+        }
         const history = slideHistory(model.history, msg.dt);
         if (history.open) {
           historyPollTime += msg.dt;
           if (historyPollTime >= 0.75) refreshHistory(commands);
         }
         const settings = slideSettings(model.settings, msg.dt);
-        let next = history === model.history && settings === model.settings ? model : { ...model, history, settings };
+        let next = history === model.history && chat === model.chat && settings === model.settings ? model : { ...model, chat, history, settings };
         if (model.fps !== undefined) {
           fpsElapsed += msg.dt;
           if (fpsElapsed >= 0.5) {
@@ -233,9 +284,9 @@ export function createDeskApp(
           next = { ...next, flash: expires ? undefined : { ...model.flash, age } };
         }
         if (followUp !== undefined && next.flash === undefined && !next.agentRun?.running) {
-          const { profile, prompt, priorTurn } = followUp;
+          const { profile, prompt, priorTurn, required } = followUp;
           followUp = undefined;
-          commands.push((emit) => launchAgent(profile, prompt, emit, priorTurn));
+          commands.push((emit) => launchAgent(profile, prompt, emit, priorTurn, required));
           next = { ...next, view: 'workspace', agentRun: { id: profile.id, output: '', running: true } };
         }
         const queued = next.queuedMessages[0];
@@ -279,6 +330,7 @@ export function createDeskApp(
         return [{
           ...model, columns: msg.columns, rows: msg.rows, themeScroll,
           history: resizeHistory(model.history, msg.rows),
+          chat: resizeHistory(model.chat, chatDrawerSize(msg.rows, 1).list),
         }, []];
       }
       if (msg.type === 'speech.caption' || msg.type === 'speech.level' || msg.type === 'speech.done') {
@@ -296,8 +348,7 @@ export function createDeskApp(
         if (msg.type === 'speech.level') {
           return [{ ...model, speechLevel: msg.level, flash: { ...flash, progress: msg.progress } }, []];
         }
-        const text = msg.error === undefined && flash.caption !== undefined
-          ? `[AI] ${model.agentRun?.id ?? 'Agent'}\n${flash.caption}` : flash.text;
+        const text = flash.text;
         return [{
           ...model, speechLevel: undefined,
           flash: { text, reply: true, age: 0, duration: msg.error === undefined ? PROMPT_FLASH_SECONDS : readingSeconds(text),
@@ -322,7 +373,18 @@ export function createDeskApp(
           return [{ ...model, agentRun: { ...run, output: (run.output + msg.text).slice(-AGENT_OUTPUT_LIMIT) } }, []];
         }
         activeAgent = undefined;
-        if (msg.error === 'Stopped') followUp = undefined;
+        if (msg.error === 'Stopped') {
+          followUp = undefined;
+          exchange = undefined;
+        }
+        const invited = msg.response === undefined ? undefined : mentionedSpeaker(msg.response);
+        if (invited === 'earthling') {
+          earthlingNext = true;
+          followUp = undefined;
+        } else if (invited !== undefined && exchange?.first === run.id && invited !== run.id) {
+          const profile = agents?.profiles.find(({ id }) => id === invited);
+          if (profile !== undefined) followUp = { ...exchange, profile: configuredAgent(profile, model.settings), required: true };
+        }
         const response = msg.error === undefined
           ? sanitizePlainTerminalText(msg.response ?? '', { preserveNewlines: true }).trim()
           : '';
@@ -333,7 +395,7 @@ export function createDeskApp(
         const commands: Cmd<Message>[] = [];
         if (flash !== undefined && engine !== undefined && service !== undefined) {
           commands.push((emit) => {
-            void service.speak(`desk-${run.id}`, response, engine, speechLifetime.signal,
+            void service.speak(`desk-${run.id}`, plainSpeech(msg.spoken ?? response), engine, speechLifetime.signal,
               (level, progress) => emit({ type: 'speech.level', id: speechId, level, progress }),
               (text) => emit({ type: 'speech.caption', id: speechId, text }),
             ).then(
@@ -356,6 +418,10 @@ export function createDeskApp(
         if (model.flash?.speechId !== undefined) return [model, []];
         return [{ ...model, flash: { text: msg.text, age: 0 } }, []];
       }
+      if (msg.type === 'chat.snapshot') {
+        chatReadPending = false;
+        return [{ ...model, chat: updateHistory(model.chat, msg.snapshot, chatDrawerSize(model.rows, 1).list) }, []];
+      }
       if (msg.type === 'history.snapshot') {
         historyReadPending = false;
         const history = updateHistory(model.history, msg.snapshot, model.rows);
@@ -369,6 +435,15 @@ export function createDeskApp(
           && msg.col >= model.columns - layout.history.visible;
         const click = msg.action === 'press' && msg.button === 'left';
         const wheel = msg.action === 'scroll-up' || msg.action === 'scroll-down';
+        const chatSize = chatDrawerSize(model.rows, model.chat.progress);
+        const inWorkspace = msg.col >= layout.settings.visible && msg.col < layout.settings.visible + layout.workspace;
+        if (inWorkspace && model.view === 'workspace' && click && msg.row === model.rows - 1) return toggleChat(model);
+        if (inWorkspace && model.chat.open && chatSize.visible > 0 && msg.row >= chatSize.top && (click || wheel)) {
+          if (msg.row < chatSize.top + chatSize.composer) return [click ? openEditor(model) : model, []];
+          const local = { ...msg, col: msg.col - layout.settings.visible, row: msg.row - chatSize.top - chatSize.composer };
+          const chat = historyMouse(model.chat, local, chatSize.list) ?? model.chat;
+          return [{ ...model, chat, focus: click ? focusView(model.focus, 'chat') : model.focus }, []];
+        }
         if (inSettings && (click || wheel)) {
           const settings = click ? selectSettingsRow(model.settings, layout.settings.full, model.rows, msg.row)
             : moveSettings(model.settings, msg.action === 'scroll-up' ? -1 : 1);
@@ -412,6 +487,7 @@ export function createDeskApp(
           focus: focusView(model.focus, 'palette'),
         }, []];
       }
+      if (msg.ctrl && !msg.alt && msg.key === 'l') return toggleChat(model);
       if (msg.ctrl && !msg.alt && msg.key === 'p') {
         const open = !model.history.open;
         const commands: Cmd<Message>[] = [];
@@ -452,6 +528,13 @@ export function createDeskApp(
         return [{ ...model, palette, view, focus: focusView(underlying, 'main'), themeScroll: 0 }, []];
       }
 
+      if (active === 'chat') {
+        if (!msg.ctrl && !msg.alt && msg.key === 'i') return [openEditor(model), []];
+        const chat = historyKey(model.chat, msg, chatDrawerSize(model.rows, 1).list);
+        if (chat !== undefined) return [{ ...model, chat }, []];
+        if (!msg.ctrl && !msg.alt && msg.key === 'escape') return toggleChat(model);
+        return [model, []];
+      }
       if (active === 'history') {
         const history = historyKey(model.history, msg, model.rows);
         if (history !== undefined) return [history === model.history ? model : { ...model, history }, []];
@@ -494,15 +577,10 @@ export function createDeskApp(
       }
 
       const action = input.dispatch(msg);
-      if (action === 'open-editor') {
-        const editorLayer = input.push({
-          handle: (key) => key.key === 'escape' && !key.ctrl && !key.alt ? 'close-editor' : key,
-        }, { name: 'text-entry' });
-        return [{ ...model, editorLayer, cursorTime: 0 }, []];
-      }
+      if (action === 'open-editor') return [openEditor(model), []];
       if (action === 'close-editor' && model.editorLayer !== undefined) {
         input.remove(model.editorLayer);
-        return [{ ...model, editorLayer: undefined }, []];
+        return [{ ...model, editorLayer: undefined, focus: model.chat.open ? focusView(model.focus, 'chat') : model.focus }, []];
       }
       if (typeof action !== 'object') return [model, []];
 
@@ -511,7 +589,7 @@ export function createDeskApp(
         if (model.agentRun?.running || model.flash?.speechId !== undefined || followUp !== undefined || model.queuedMessages.length > 0) {
           if (model.editorLayer !== undefined) input.remove(model.editorLayer);
           return [{
-            ...model, editorLayer: undefined, queuedMessages: [...model.queuedMessages, { text: model.text, selected: model.settings.agent }],
+            ...model, editorLayer: undefined, focus: model.chat.open ? focusView(model.focus, 'chat') : model.focus, queuedMessages: [...model.queuedMessages, { text: model.text, selected: model.settings.agent }],
           }, [() => {
             engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
             return undefined;
@@ -553,29 +631,30 @@ export function createDeskApp(
         }, model.speechRotation, {
           preparing: preparing ? agent?.id : undefined,
           working: agent?.running ? agent.id : undefined,
-          messageCount: model.queuedMessages.length,
           speaking: model.speechLevel === undefined ? undefined : agent?.id,
           queued: followUp?.profile.id,
           level: model.speechLevel === null ? 0.58 + 0.34 * Math.sin(model.starTime * 13) : model.speechLevel ?? 0,
         });
       }
+      const chatSize = chatDrawerSize(rows, model.chat.progress);
       if (model.flash !== undefined && (model.view === 'workspace' || model.flash.speechId !== undefined)) {
         const inset = knotPairInset(rows);
-        const replyTop = model.view === 'workspace' && model.flash.reply && inset > 0 ? rows - inset : 0;
+        const replyTop = model.view === 'workspace' && model.flash.reply && inset > 0
+          ? (chatSize.visible > 0 ? Math.max(0, chatSize.top - 4) : rows - inset) : 0;
         const composerRows = model.composerProgress > 0 ? 3 : 0;
         const flash = model.flash;
-        const endRow = Math.max(replyTop, rows - (replyTop > 0 ? composerRows : 0));
+        const endRow = Math.max(replyTop, chatSize.visible > 0 ? chatSize.top : rows - (replyTop > 0 ? composerRows + 1 : 0));
         if (flash.speechId === undefined) {
           drawPromptFlash(activeContext, workspace, flash.text, flash.age, replyTop, endRow,
             flash.progress ?? (flash.reply ? flash.age / Math.max(1, (flash.duration ?? PROMPT_FLASH_SECONDS) - 1) : undefined),
-            flash.duration);
+            flash.duration, flash.reply ? agentColor(model.agentRun?.id) : undefined, flash.reply === true);
         } else if (flash.caption !== undefined) {
           const progress = flash.progress ?? flash.age / readingSeconds(flash.caption);
-          drawPromptFlash(activeContext, workspace, `[AI] ${model.agentRun?.id ?? 'Agent'}\n${flash.caption}`, 0, replyTop, endRow, progress);
+          drawPromptFlash(activeContext, workspace, flash.text, 0, replyTop, endRow, progress, undefined, agentColor(model.agentRun?.id), true);
         }
       }
-      if (model.view !== 'theme-playground' && model.composerProgress > 0) {
-        renderWorkspace(activeContext, layout.workspace, rows, { draft: text }, cursor, workspace,
+      if (model.view !== 'theme-playground' && chatSize.visible === 0 && model.composerProgress > 0) {
+        renderWorkspace(activeContext, layout.workspace, model.view === 'workspace' ? Math.max(0, rows - 1) : rows, { draft: text }, cursor, workspace,
           model.settings.cursor, model.cursorTime, editorLayer !== undefined && model.focus.active === 'main',
           model.composerProgress);
       }
@@ -586,6 +665,23 @@ export function createDeskApp(
         const token = activeContext.surface('primary');
         meter.fill({ char: ' ', fg: token.hex, bg: token.bg }, 0, 0, width, 1, { fg: true, bg: true });
         workspace.blit(meter, layout.workspace - width, 0);
+      }
+
+      if (model.view === 'workspace') {
+        if (chatSize.visible > 0) {
+          const drawer = createWorkspaceSurface(activeContext, layout.workspace, chatSize.height);
+          const composer = createWorkspaceSurface(activeContext, layout.workspace, chatSize.composer);
+          renderWorkspace(activeContext, layout.workspace, chatSize.composer, { draft: text }, cursor, composer,
+            model.settings.cursor, model.cursorTime, editorLayer !== undefined && model.focus.active === 'main');
+          drawer.blit(composer, 0, 0);
+          drawer.blit(renderChat(activeContext, model.chat, layout.workspace, chatSize.list, model.focus.active === 'chat'),
+            0, chatSize.composer);
+          workspace.blit(drawer, 0, chatSize.top, 0, 0, layout.workspace, chatSize.visible);
+        } else {
+          renderChat(activeContext, initialHistoryPanel, 0, 0);
+        }
+        const active = model.agentRun?.running || model.flash?.speechId !== undefined ? model.agentRun?.id : undefined;
+        paintChatControl(activeContext, workspace, model.chat.open, active, earthlingNext ? 'Earthling' : followUp?.profile.id, model.queuedMessages.length);
       }
 
       let screen = workspace;

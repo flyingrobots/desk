@@ -55,17 +55,21 @@ export async function openSpeech(): Promise<Speech> {
     async speak(source, text, engine, signal, level, caption) {
       const chunks = speechChunks(text);
       if (engine === nativeName && native !== undefined) {
-        for (const chunk of chunks) {
+        for (const [index, chunk] of chunks.entries()) {
           await withSpeechFile(chunk, async (input) => {
             const playback = execute(native, ['-f', input], { signal });
             caption(chunk);
-            level(null);
+            level(null, index / chunks.length);
             await playback;
+            level(0, (index + 1) / chunks.length);
           });
         }
       } else if (engine === 'Kokoro' && kokoroSession !== undefined && player !== undefined) {
         const voice = source === 'desk-agy' ? 'af_heart' : 'am_michael';
+        let chunkIndex = 0;
         await kokoroSession.speak(voice, chunks, signal, async (output, chunk) => {
+          const page = chunkIndex++;
+          const progress = (within: number) => (page + within) / chunks.length;
           const wave = addSpeechEcho(await readFile(output, { signal }));
           await writeFile(output, wave, { signal });
           const levels = waveLevels(wave);
@@ -78,7 +82,7 @@ export async function openSpeech(): Promise<Speech> {
               caption(chunk);
               visible = true;
             }
-            if (visible) level(levels.length === 0 ? null : amplitude, Math.min(1, index / Math.max(1, levels.length - 1)));
+            if (visible) level(levels.length === 0 ? null : amplitude, progress(Math.min(1, index / Math.max(1, levels.length - 1))));
           };
           const playback = execute(player, [output], { signal });
           const timer = setInterval(report, LEVEL_INTERVAL_MS);
@@ -86,7 +90,7 @@ export async function openSpeech(): Promise<Speech> {
           try {
             await playback;
             if (!visible) caption(chunk);
-            level(0, 1);
+            level(0, progress(1));
           } finally {
             clearInterval(timer);
           }
