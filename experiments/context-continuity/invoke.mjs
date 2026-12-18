@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { openAgents } from '../../dist/node-agents.js';
@@ -7,10 +7,15 @@ import { openAgents } from '../../dist/node-agents.js';
 const [controlPath, evidencePath] = process.argv.slice(2);
 const control = JSON.parse(await readFile(controlPath, 'utf8'));
 let attemptPath = evidencePath;
-const write = (file, value) => writeFileSync(join(attemptPath, file), value, { mode: 0o600, flag: 'wx' });
+let turnInvocations = 0;
+const writeAt = (dir, file, value) => writeFileSync(join(dir, file), value, { mode: 0o600, flag: 'wx' });
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 const agents = await openAgents(({ id, turn, profile, prompt, context }) => {
+  const invocationIndex = turnInvocations++;
+  const invocationDir = invocationIndex === 0 ? attemptPath : join(attemptPath, `followup-${invocationIndex}`);
+  if (invocationIndex > 0) mkdirSync(invocationDir, { mode: 0o700 });
+  const write = (file, value) => writeAt(invocationDir, file, value);
   write('history-prefix.jsonl', context.prefix);
   write('prompt.txt', prompt);
   write('attempt.json', JSON.stringify({
@@ -18,7 +23,10 @@ const agents = await openAgents(({ id, turn, profile, prompt, context }) => {
     command: profile.command, args: profile.args, transport: profile.input,
     history: { bytes: context.prefix.length, sha256: sha256(context.prefix), totalMessages: context.totalMessages },
     prompt: { bytes: prompt.length, sha256: sha256(prompt) },
-    selectionPolicy: 'bounded-full-history-120k-chars', selected: context.recent,
+    selectionPolicy: profile.input === 'argument'
+      ? 'bounded-full-history-120k-utf8-bytes'
+      : 'bounded-full-history-120k-chars',
+    selected: context.recent,
     providerRequest: 'unobserved', priorProviderSession: 'no resume requested; provider internals unobserved',
   }, null, 2) + '\n');
   write('stdout.bin', Buffer.alloc(0));
@@ -28,7 +36,7 @@ const agents = await openAgents(({ id, turn, profile, prompt, context }) => {
   function retain(file, bytes) {
     const room = Math.max(0, 1024 * 1024 - retained);
     if (bytes.length > room) exhausted = true;
-    appendFileSync(join(attemptPath, file), bytes.subarray(0, room));
+    appendFileSync(join(invocationDir, file), bytes.subarray(0, room));
     retained += Math.min(room, bytes.length);
     if (exhausted) dispose?.();
   }
@@ -41,10 +49,11 @@ const agents = await openAgents(({ id, turn, profile, prompt, context }) => {
 if (agents.configError !== undefined) throw new Error(agents.configError);
 const profile = agents.profiles.find(({ id }) => id === control.agent);
 if (profile === undefined) throw new Error('Synthetic profile was not loaded.');
-write('host.json', JSON.stringify({ pid: process.pid, scene: control.scene }, null, 2) + '\n');
+writeAt(evidencePath, 'host.json', JSON.stringify({ pid: process.pid, scene: control.scene }, null, 2) + '\n');
 
 let dispose;
 async function runTurn(request) {
+  turnInvocations = 0;
   let timer;
   const result = await new Promise((resolve) => {
     const run = agents.start(profile, request, (event) => {
@@ -54,7 +63,7 @@ async function runTurn(request) {
     timer = setTimeout(dispose, 60_000);
   });
   clearTimeout(timer);
-  write('result.json', JSON.stringify(result, null, 2) + '\n');
+  writeAt(attemptPath, 'result.json', JSON.stringify(result, null, 2) + '\n');
 }
 
 if (Array.isArray(control.requests)) {

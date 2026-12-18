@@ -810,7 +810,7 @@ export function createDeskApp(
           );
           next = presented;
           commands.push(...presentCmds);
-        } else if (next.floorMode === 'bid' && next.raisedHands.length > 0 && next.flash === undefined && !next.agentRun?.running && bidHandles.length === 0 && exchange !== undefined) {
+        } else if (next.floorMode === 'bid' && !earthlingNext && next.raisedHands.length > 0 && next.flash === undefined && !next.agentRun?.running && bidHandles.length === 0 && exchange !== undefined) {
           if (exchange.replies >= MAX_OPEN_FLOOR_REPLIES) {
             next = { ...next, raisedHands: [] };
             exchange = undefined;
@@ -1013,15 +1013,20 @@ export function createDeskApp(
           exchange.spoken.add(run.id);
         }
         const last = msg.response?.trim().split('\n').at(-1)?.trim();
-        const invited = !msg.result && last && /^@(codex|agy|earthling)$/iu.test(last) ? mentionedSpeaker(last) : undefined;
+        const invited = !msg.result && msg.error === undefined && last && /^@(codex|agy|earthling)$/iu.test(last) ? mentionedSpeaker(last) : undefined;
         if (invited === 'earthling') {
           earthlingNext = true;
           followUp = undefined;
+          exchange = undefined;
+          clearFloorState();
         } else if (invited !== undefined && exchange?.first === run.id && invited !== run.id) {
           const profile = agents?.profiles.find(({ id }) => id === invited);
           if (profile !== undefined) followUp = { ...exchange, profile: configuredAgent(profile, model.settings), required: true };
         }
         const [presented, commands] = presentReply(model, run.id, msg, run.tool === 'agent');
+        if (invited === 'earthling') {
+          return [{ ...presented, raisedHands: [] }, commands];
+        }
         if (exchange !== undefined && !exchange.solo && exchange.replies >= MAX_OPEN_FLOOR_REPLIES) {
           exchange = undefined;
           return [{ ...presented, raisedHands: [] }, commands];

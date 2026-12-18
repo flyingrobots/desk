@@ -1,15 +1,28 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { mousePress, testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from '../dist/desk-app.js';
 import { parseHandBid } from '../dist/agents.js';
 import { openAgents } from '../dist/node-agents.js';
-import { appendChatMessage, readChatContext, searchChatHistory } from '../dist/node-chat.js';
+import {
+  appendChatMessage,
+  bidPromptWithContext,
+  MAX_ARGUMENT_PROMPT_BYTES,
+  promptWithContext,
+  readChatContext,
+  searchChatHistory,
+} from '../dist/node-chat.js';
 import { stageSlots } from '../dist/ui/torus-knot.js';
+
+const execFileAsync = promisify(execFile);
 
 function fakeDraftEngine() {
   let onDraft;
@@ -177,9 +190,13 @@ test('Full chat history is preserved and DESK_CHAT_SEARCH returns matching entri
   const log = join(root, 'chat.jsonl');
   const previousConfig = process.env.DESK_AGENTS_CONFIG;
   const previousLog = process.env.DESK_CHAT_LOG;
+  const previousState = process.env.XDG_STATE_HOME;
   process.env.DESK_AGENTS_CONFIG = config;
   process.env.DESK_CHAT_LOG = log;
+  process.env.XDG_STATE_HOME = root;
   t.after(async () => {
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previousState;
     if (previousConfig === undefined) delete process.env.DESK_AGENTS_CONFIG;
     else process.env.DESK_AGENTS_CONFIG = previousConfig;
     if (previousLog === undefined) delete process.env.DESK_CHAT_LOG;
@@ -410,9 +427,13 @@ test('DESK_CHAT_SEARCH follow-up invocations are captured with their actual prom
   const log = join(root, 'chat.jsonl');
   const previousConfig = process.env.DESK_AGENTS_CONFIG;
   const previousLog = process.env.DESK_CHAT_LOG;
+  const previousState = process.env.XDG_STATE_HOME;
   process.env.DESK_AGENTS_CONFIG = config;
   process.env.DESK_CHAT_LOG = log;
+  process.env.XDG_STATE_HOME = root;
   t.after(async () => {
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previousState;
     if (previousConfig === undefined) delete process.env.DESK_AGENTS_CONFIG;
     else process.env.DESK_AGENTS_CONFIG = previousConfig;
     if (previousLog === undefined) delete process.env.DESK_CHAT_LOG;
@@ -468,9 +489,13 @@ test('DESK_CHAT_SEARCH rejects a third search instead of falling through as a no
   const log = join(root, 'chat.jsonl');
   const previousConfig = process.env.DESK_AGENTS_CONFIG;
   const previousLog = process.env.DESK_CHAT_LOG;
+  const previousState = process.env.XDG_STATE_HOME;
   process.env.DESK_AGENTS_CONFIG = config;
   process.env.DESK_CHAT_LOG = log;
+  process.env.XDG_STATE_HOME = root;
   t.after(async () => {
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previousState;
     if (previousConfig === undefined) delete process.env.DESK_AGENTS_CONFIG;
     else process.env.DESK_AGENTS_CONFIG = previousConfig;
     if (previousLog === undefined) delete process.env.DESK_CHAT_LOG;
@@ -689,9 +714,13 @@ test('Bid failures stay distinct from deliberate passes and surface in Desk', as
   const log = join(root, 'chat.jsonl');
   const previousConfig = process.env.DESK_AGENTS_CONFIG;
   const previousLog = process.env.DESK_CHAT_LOG;
+  const previousState = process.env.XDG_STATE_HOME;
   process.env.DESK_AGENTS_CONFIG = config;
   process.env.DESK_CHAT_LOG = log;
+  process.env.XDG_STATE_HOME = root;
   t.after(async () => {
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previousState;
     if (previousConfig === undefined) delete process.env.DESK_AGENTS_CONFIG;
     else process.env.DESK_AGENTS_CONFIG = previousConfig;
     if (previousLog === undefined) delete process.env.DESK_CHAT_LOG;
@@ -743,4 +772,184 @@ test('Bid failures stay distinct from deliberate passes and surface in Desk', as
   assert.match(runtime.model.project.streams.get('local') ?? '', /local unavailable/u);
   assert.equal(runtime.model.view, 'agent-output');
   assert.equal(runtime.model.agentRun?.error, 'local unavailable');
+});
+
+test('Context-continuity invoke.mjs records DESK_CHAT_SEARCH follow-ups in separate directories without EEXIST', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-cc-search-'));
+  const evidence = join(root, 'evidence');
+  const config = join(root, 'profiles.json');
+  const log = join(root, 'chat.jsonl');
+  const control = join(root, 'control.json');
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  await appendChatMessage(log, { turn: 't-0', role: 'assistant', agent: 'agy', text: 'Signal word: quasar-9' });
+  const script = [
+    'let input = "";',
+    'process.stdin.on("data", chunk => input += chunk);',
+    'process.stdin.on("end", () => {',
+    '  if (!input.includes("DESK_CHAT_SEARCH_RESULT")) {',
+    '    process.stdout.write("DESK_CHAT_SEARCH " + JSON.stringify({ query: "quasar" }));',
+    '  } else {',
+    '    process.stdout.write("Answer: quasar-9");',
+    '  }',
+    '});',
+  ].join('\n');
+  await writeFile(config, JSON.stringify({
+    agents: [{ id: 'searcher', command: process.execPath, args: ['-e', script], input: 'stdin' }],
+  }));
+  await writeFile(control, JSON.stringify({ scene: 'search-followup', agent: 'searcher', request: 'Find quasar' }));
+  await import('node:fs/promises').then(({ mkdir }) => mkdir(evidence, { recursive: true, mode: 0o700 }));
+
+  const worker = fileURLToPath(new URL('../experiments/context-continuity/invoke.mjs', import.meta.url));
+  await execFileAsync(process.execPath, [worker, control, evidence], {
+    env: { ...process.env, DESK_AGENTS_CONFIG: config, DESK_CHAT_LOG: log, XDG_STATE_HOME: root },
+    timeout: 30_000,
+  });
+
+  const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
+  const result = JSON.parse(await readFile(join(evidence, 'result.json'), 'utf8'));
+  assert.equal(result.error, undefined);
+  assert.equal(result.response, 'Answer: quasar-9');
+
+  const initialAttempt = JSON.parse(await readFile(join(evidence, 'attempt.json'), 'utf8'));
+  const followupDir = join(evidence, 'followup-1');
+  const followupAttempt = JSON.parse(await readFile(join(followupDir, 'attempt.json'), 'utf8'));
+  const followupExit = JSON.parse(await readFile(join(followupDir, 'exit.json'), 'utf8'));
+  const [initialStdout, followupPrompt, followupStdout, followupHistory] = await Promise.all([
+    readFile(join(evidence, 'stdout.bin')),
+    readFile(join(followupDir, 'prompt.txt')),
+    readFile(join(followupDir, 'stdout.bin')),
+    readFile(join(followupDir, 'history-prefix.jsonl')),
+  ]);
+
+  assert.equal(initialAttempt.turn, followupAttempt.turn);
+  assert.notEqual(initialAttempt.invocation, followupAttempt.invocation);
+  assert.match(initialStdout.toString('utf8'), /^DESK_CHAT_SEARCH /u);
+  assert.match(followupPrompt.toString('utf8'), /DESK_CHAT_SEARCH_RESULT /u);
+  assert.equal(followupStdout.toString('utf8'), 'Answer: quasar-9');
+  assert.equal(sha(followupPrompt), followupAttempt.prompt.sha256);
+  assert.equal(sha(followupHistory), followupAttempt.history.sha256);
+  assert.equal(followupExit.code, 0);
+  assert.equal(followupExit.exhausted, false);
+});
+
+test('Bid & call honors @earthling handoff and clears remaining raised hands instead of dispatching next speaker', async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  const spoken = [];
+  let allowSecondPrompt = false;
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    bid() {
+      return { promise: Promise.resolve({ hand: true }), dispose() {} };
+    },
+    start(profile, prompt, emit, priorTurn) {
+      spoken.push({ id: profile.id, prompt });
+      const response = !allowSecondPrompt && profile.id === 'codex'
+        ? 'Your call.\n@earthling'
+        : `Reply from ${profile.id}`;
+      emit({ type: 'agent.ended', response });
+      return { turnId: priorTurn ?? `handoff-${spoken.length}`, dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+
+  for (const key of 'ihello\r') await runtime.press(key);
+  await runtime.settle();
+  assert.deepEqual(spoken, [{ id: 'codex', prompt: 'hello' }]);
+  assert.deepEqual(runtime.model.raisedHands, []);
+
+  // Expire the reply flash and verify agy is never dispatched while Earthling owns the turn.
+  for (let i = 0; i < 6; i += 1) {
+    await runtime.pulse(4);
+    await runtime.settle();
+  }
+  assert.deepEqual(spoken, [{ id: 'codex', prompt: 'hello' }]);
+  assert.match(runtime.frame.getRow(23).map(({ char }) => char).join(''), /Next Earthling/u);
+
+  // Submitting a new prompt clears the handoff and resumes normal bidding.
+  allowSecondPrompt = true;
+  for (const key of 'inext\r') await runtime.press(key);
+  await runtime.settle();
+  assert.ok(spoken.some((entry) => entry.prompt === 'next'));
+});
+
+test('Argument-transport prompts bound multibyte CJK history by UTF-8 bytes while preserving stdin full history', async (t) => {
+  const cjk = '漢'.repeat(1800);
+  const history = Array.from({ length: 60 }, (_, index) => ({
+    turn: `cjk-${index}`,
+    role: index % 2 === 0 ? 'user' : 'assistant',
+    agent: index % 2 === 0 ? 'earthling' : 'codex',
+    text: `entry-${index} ${cjk}`,
+  }));
+
+  // Stdin keeps the existing character-bounded full history (all 60 CJK entries fit under 120k chars).
+  const stdinPrompt = promptWithContext('Latest', history, 'codex', undefined, true, 'none');
+  const stdinPayload = JSON.parse(stdinPrompt.split('\n\n').at(-1));
+  assert.equal(stdinPayload.history.length, 60);
+  assert.ok(Buffer.byteLength(stdinPrompt, 'utf8') > 300_000);
+
+  // Argument transport bounds the complete assembled prompt to <= MAX_ARGUMENT_PROMPT_BYTES (< Linux 128 KiB MAX_ARG_STRLEN).
+  const argPrompt = promptWithContext('Latest', history, 'agy', undefined, true, 'none', MAX_ARGUMENT_PROMPT_BYTES);
+  const argBytes = Buffer.byteLength(argPrompt, 'utf8');
+  assert.ok(argBytes <= MAX_ARGUMENT_PROMPT_BYTES, `expected <= ${MAX_ARGUMENT_PROMPT_BYTES} bytes, got ${argBytes}`);
+  assert.ok(argBytes < 131_072);
+  const argPayload = JSON.parse(argPrompt.split('\n\n').at(-1));
+  assert.ok(argPayload.history.length > 0 && argPayload.history.length < 60);
+  assert.equal(argPayload.omittedMessages, 60 - argPayload.history.length);
+  assert.equal(argPayload.totalMessages, 60);
+  assert.match(argPayload.history.at(-1).text, /^entry-59 /u);
+
+  const argBidPrompt = bidPromptWithContext('Latest', history, 'agy', MAX_ARGUMENT_PROMPT_BYTES);
+  assert.ok(Buffer.byteLength(argBidPrompt, 'utf8') <= MAX_ARGUMENT_PROMPT_BYTES);
+
+  // Even a single oversized multibyte message (> 128 KiB) is dropped for argument transport.
+  const huge = [{ turn: 'huge-0', role: 'assistant', agent: 'codex', text: '漢'.repeat(50_000) }];
+  const hugeArgPrompt = promptWithContext('Short', huge, 'agy', undefined, true, 'none', MAX_ARGUMENT_PROMPT_BYTES);
+  assert.ok(Buffer.byteLength(hugeArgPrompt, 'utf8') <= MAX_ARGUMENT_PROMPT_BYTES);
+  const hugePayload = JSON.parse(hugeArgPrompt.split('\n\n').at(-1));
+  assert.equal(hugePayload.history.length, 0);
+  assert.equal(hugePayload.omittedMessages, 1);
+
+  // Real subprocess spawn with input: 'argument' succeeds and receives a UTF-8 bounded argv prompt.
+  const root = await mkdtemp(join(tmpdir(), 'desk-cjk-arg-'));
+  const config = join(root, 'agents.json');
+  const log = join(root, 'chat.jsonl');
+  const previousConfig = process.env.DESK_AGENTS_CONFIG;
+  const previousLog = process.env.DESK_CHAT_LOG;
+  const previousState = process.env.XDG_STATE_HOME;
+  process.env.DESK_AGENTS_CONFIG = config;
+  process.env.DESK_CHAT_LOG = log;
+  process.env.XDG_STATE_HOME = root;
+  t.after(async () => {
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previousState;
+    if (previousConfig === undefined) delete process.env.DESK_AGENTS_CONFIG;
+    else process.env.DESK_AGENTS_CONFIG = previousConfig;
+    if (previousLog === undefined) delete process.env.DESK_CHAT_LOG;
+    else process.env.DESK_CHAT_LOG = previousLog;
+    await rm(root, { recursive: true, force: true });
+  });
+
+  await writeFile(log, history.map((entry) => JSON.stringify(entry)).join('\n') + '\n');
+  await writeFile(config, JSON.stringify({
+    agents: [{
+      id: 'cjk-arg',
+      command: process.execPath,
+      args: ['-e', 'process.stdout.write(String(Buffer.byteLength(process.argv[1], "utf8")))', '--'],
+      input: 'argument',
+    }],
+  }));
+  const agents = await openAgents();
+  const profile = agents.profiles.find(({ id }) => id === 'cjk-arg');
+  const ended = await new Promise((resolve) => {
+    agents.start(profile, 'Check CJK bound', (event) => {
+      if (event.type === 'agent.ended') resolve(event);
+    }, undefined, true);
+  });
+  assert.equal(ended.error, undefined);
+  const receivedBytes = Number(ended.response);
+  assert.ok(Number.isFinite(receivedBytes) && receivedBytes > 0 && receivedBytes <= MAX_ARGUMENT_PROMPT_BYTES);
 });

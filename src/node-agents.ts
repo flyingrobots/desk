@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
-import { appendChatMessage, bidPromptWithContext, boundedHistory, chatLogPath, promptWithContext, readChatContext, searchChatHistory } from './node-chat.js';
+import { appendChatMessage, assemblePromptWithContext, bidPromptWithContext, chatLogPath, MAX_ARGUMENT_PROMPT_BYTES, readChatContext, searchChatHistory } from './node-chat.js';
 import { openPureTools, type PureTools } from './node-pure-tools.js';
 import { isToolCommand, object, toolRequest, TOOL_HELP } from './pure-tool-protocol.js';
 import { AGENT_OUTPUT_LIMIT, parseHandBid, type AgentBid, type AgentBidResult, type AgentEvent, type AgentProfile, type Agents } from './agents.js';
@@ -375,17 +375,24 @@ function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocat
       const selected = recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn);
       const session = await tools.chatSession(prompt, { agent, invocation });
       if (cancelled) return;
-      const assembled = promptWithContext(prompt, selected, agent, priorTurn, required, session.capabilities);
-      const includedCount = boundedHistory(selected).messages.length;
+      const maxPromptBytes = profile.transport !== 'openai' && profile.input === 'argument'
+        ? MAX_ARGUMENT_PROMPT_BYTES
+        : undefined;
+      const buildPrompt = (reservedBytes = 0) => assemblePromptWithContext(
+        prompt, selected, agent, priorTurn, required, session.capabilities,
+        maxPromptBytes === undefined ? undefined : Math.max(0, maxPromptBytes - reservedBytes),
+      );
+      const initial = buildPrompt();
       const filteredSources = context?.recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn);
-      const capturedContext = context === undefined || filteredSources === undefined ? undefined : {
-        ...context,
-        recent: filteredSources.slice(Math.max(0, filteredSources.length - includedCount)),
-      };
-      const createObserver = (id: string, promptText: string): InvocationObserver | undefined =>
-        capture === undefined || capturedContext === undefined ? undefined : capture({
-          id, turn, profile, prompt: Buffer.from(promptText), context: capturedContext,
+      const createObserver = (id: string, promptText: string, includedCount: number): InvocationObserver | undefined =>
+        capture === undefined || context === undefined || filteredSources === undefined ? undefined : capture({
+          id, turn, profile, prompt: Buffer.from(promptText),
+          context: {
+            ...context,
+            recent: filteredSources.slice(Math.max(0, filteredSources.length - includedCount)),
+          },
         });
+      const searchNotes: string[] = [];
 
       const runWithPrompt = (currentPrompt: string, searchRemaining: number, activeObserver?: InvocationObserver): void => {
         child = startAgent(profile, currentPrompt, (event) => {
@@ -418,10 +425,37 @@ function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocat
               const followUpInstruction = nextRemaining > 0
                 ? '\nNow answer the conversation normally without calling DESK_CHAT_SEARCH again unless needed.'
                 : '\nYour chat search allowance is exhausted. Answer the conversation directly without calling DESK_CHAT_SEARCH again.';
-              const followUpPrompt = currentPrompt + '\n\nDESK_CHAT_SEARCH_RESULT '
-                + JSON.stringify({ query, matches })
-                + followUpInstruction;
-              runWithPrompt(followUpPrompt, nextRemaining, createObserver(randomUUID(), followUpPrompt));
+              let followUpPrompt: string;
+              let followUpIncluded = initial.includedMessages;
+              if (maxPromptBytes !== undefined) {
+                const minBaseBytes = Buffer.byteLength(buildPrompt(maxPromptBytes).prompt, 'utf8');
+                const priorNotesBytes = Buffer.byteLength(searchNotes.join(''), 'utf8');
+                const noteBudget = Math.max(0, maxPromptBytes - minBaseBytes - priorNotesBytes);
+                const boundedMatches: typeof matches = [];
+                for (let index = matches.length - 1; index >= 0; index -= 1) {
+                  const candidate = matches[index];
+                  if (candidate === undefined) continue;
+                  const trial = [candidate, ...boundedMatches];
+                  const trialNote = '\n\nDESK_CHAT_SEARCH_RESULT '
+                    + JSON.stringify({ query, matches: trial })
+                    + followUpInstruction;
+                  if (Buffer.byteLength(trialNote, 'utf8') > noteBudget) break;
+                  boundedMatches.unshift(candidate);
+                }
+                const note = '\n\nDESK_CHAT_SEARCH_RESULT '
+                  + JSON.stringify({ query, matches: boundedMatches })
+                  + followUpInstruction;
+                searchNotes.push(note);
+                const allNotes = searchNotes.join('');
+                const rebuilt = buildPrompt(Buffer.byteLength(allNotes, 'utf8'));
+                followUpPrompt = rebuilt.prompt + allNotes;
+                followUpIncluded = rebuilt.includedMessages;
+              } else {
+                followUpPrompt = currentPrompt + '\n\nDESK_CHAT_SEARCH_RESULT '
+                  + JSON.stringify({ query, matches })
+                  + followUpInstruction;
+              }
+              runWithPrompt(followUpPrompt, nextRemaining, createObserver(randomUUID(), followUpPrompt, followUpIncluded));
             })().catch(reportError);
             return;
           }
@@ -451,7 +485,7 @@ function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocat
         }, activeObserver);
       };
 
-      runWithPrompt(assembled, 2, createObserver(invocation, assembled));
+      runWithPrompt(initial.prompt, 2, createObserver(invocation, initial.prompt, initial.includedMessages));
     }
 
     function reportError(error: unknown): void {
@@ -510,7 +544,10 @@ function bidChatAgent(path: string): NonNullable<Agents['bid']> {
       const recent = await readChatContext(path);
       if (cancelled) return { hand: false };
       const selected = recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn);
-      const assembled = bidPromptWithContext(prompt, selected, profile.id);
+      const maxPromptBytes = profile.transport !== 'openai' && profile.input === 'argument'
+        ? MAX_ARGUMENT_PROMPT_BYTES
+        : undefined;
+      const assembled = bidPromptWithContext(prompt, selected, profile.id, maxPromptBytes);
       return await new Promise<AgentBidResult>((resolve) => {
         resolveCancelled = resolve;
         if (cancelled) {

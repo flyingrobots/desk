@@ -18,6 +18,7 @@ export class ProjectEditor {
   private files: ProjectFile[] = [];
   private index = 0;
   private buffer: BufferSession | undefined;
+  private size: { columns: number; rows: number } | undefined;
   private notice = '';
   private busy = false;
   private discard = false;
@@ -60,6 +61,7 @@ export class ProjectEditor {
   pasteNotice() { this.notice = 'Bracketed paste is unavailable in this Jim view.'; }
   pulse(dt: number) { this.buffer?.pulse(dt); }
   resize(columns: number, rows: number) {
+    this.size = { columns, rows };
     this.buffer?.dispatch({ type: 'resize', columns, rows: Math.max(1, rows - 2) });
   }
 
@@ -128,11 +130,19 @@ export class ProjectEditor {
     if (msg.key === 'up' || msg.key === 'k') this.index = Math.max(0, this.index - 1);
     if (msg.key === 'enter') {
       if (columns < 40 || rows < 18) { this.notice = 'Jim needs at least 40 × 18 cells'; return; }
+      this.size = { columns, rows };
       return this.task(async refresh => {
         const source = await this.project.readAttachment(file.path, file.revision);
-        const session = await this.open({ ...file, source }, columns, rows - 2, refresh);
-        if (this.closed) session.dispose();
-        else this.buffer = session;
+        if (this.closed) return;
+        const current = this.size ?? { columns, rows };
+        const openedRows = Math.max(1, current.rows - 2);
+        const session = await this.open({ ...file, source }, current.columns, openedRows, refresh);
+        if (this.closed) { session.dispose(); return; }
+        this.buffer = session;
+        const latest = this.size;
+        if (latest !== undefined && (latest.columns !== current.columns || Math.max(1, latest.rows - 2) !== openedRows)) {
+          session.dispatch({ type: 'resize', columns: latest.columns, rows: Math.max(1, latest.rows - 2) });
+        }
       });
     }
     return;

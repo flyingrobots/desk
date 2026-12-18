@@ -71,3 +71,32 @@ test('one trailing Studio block separates conversation from project playback', a
     assert.deepEqual(studioReply(text).actions, []);
   }
 });
+
+test('studioReply allows single backticks inside JSON strings while still rejecting extra fences', async () => {
+  const { studioReply } = await import('../dist/studio-bridge.js');
+  const savedBlock = '```desk-studio\n{"op":"synth.play","path":"beat`1.json"}\n```';
+  const saved = studioReply('Playing `beat`1` now.\n' + savedBlock);
+  assert.equal(saved.display, 'Playing `beat`1` now.');
+  assert.deepEqual(saved.actions, [{ type: 'synth.load', path: 'beat`1.json' }]);
+
+  const inlineBlock = '```desk-studio\n' + JSON.stringify({
+    op: 'synth.play',
+    track: { name: 'beat`1', bpm: 72, ticksPerBeat: 4, patches: [{ waveform: 'sine' }], notes: [{ midi: 60 }] },
+  }) + '\n```';
+  const inline = studioReply('Inline beat.\n' + inlineBlock);
+  assert.equal(inline.display, 'Inline beat.');
+  assert.equal(inline.actions.length, 1);
+  assert.equal(inline.actions[0]?.type, 'synth.play');
+  if (inline.actions[0]?.type === 'synth.play') {
+    assert.equal(inline.actions[0].track.name, 'beat`1');
+  }
+
+  // Triple backticks inside body, four-backtick fences, or extra control fences remain rejected.
+  const embeddedFence = '```desk-studio\n{"op":"studio.enter","title":"a```b"}\n```';
+  const fourTickClose = '```desk-studio\n{"op":"ambient.stop"}\n````';
+  const fourTickOpen = '````desk-studio\n{"op":"ambient.stop"}\n```';
+  for (const bad of [embeddedFence, fourTickClose, fourTickOpen, savedBlock + '\n' + inlineBlock]) {
+    assert.deepEqual(studioReply(bad).actions, []);
+    assert.equal(studioReply(bad).display, bad);
+  }
+});

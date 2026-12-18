@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { boundedHistory } from '../../dist/node-chat.js';
+import { boundedHistory, MAX_ARGUMENT_PROMPT_BYTES } from '../../dist/node-chat.js';
 import { scenes } from './fixtures.mjs';
 
 const execute = promisify(execFile);
@@ -78,9 +78,17 @@ if (phase === 'fidelity') {
       const attempt = JSON.parse(await readFile(join(dir, 'attempt.json'), 'utf8'));
       const before = await readFile(join(dir, 'history-prefix.jsonl'));
       const beforeMessages = before.toString().trimEnd().split('\n').map((entry) => JSON.parse(entry));
-      const expectedSelected = boundedHistory(beforeMessages).messages.length;
-      assert.equal(attempt.selectionPolicy, 'bounded-full-history-120k-chars');
-      assert.equal(attempt.selected.length, expectedSelected);
+      const payload = JSON.parse(prompt.toString('utf8').split('\n\n').at(-1));
+      if (mode === 'argument') {
+        assert.equal(attempt.selectionPolicy, 'bounded-full-history-120k-utf8-bytes');
+        assert.ok(prompt.length <= MAX_ARGUMENT_PROMPT_BYTES);
+        assert.equal(attempt.selected.length, payload.history.length);
+      } else {
+        const expectedSelected = boundedHistory(beforeMessages).messages.length;
+        assert.equal(attempt.selectionPolicy, 'bounded-full-history-120k-chars');
+        assert.equal(attempt.selected.length, expectedSelected);
+        assert.equal(attempt.selected.length, payload.history.length);
+      }
       assert.equal(attempt.history.totalMessages, beforeMessages.length);
       assert.equal(attempt.history.bytes, before.length);
       if (index === 0) assert.deepEqual(before, Buffer.from(jsonl(base.history)));

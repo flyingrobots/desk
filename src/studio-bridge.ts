@@ -240,7 +240,9 @@ function parseActionObject(raw: unknown): StudioAction | undefined {
 // Only a final, unquoted fence may carry controls. Reject the whole batch on error.
 export function studioReply(reply: string): { display: string; actions: StudioAction[] } {
   const plain = { display: reply, actions: [] };
-  const match = /(?:^|\r?\n)\x60{3}desk-studio[ \t]*\r?\n([^\x60]*)\r?\n\x60{3}$/u.exec(reply.trimEnd());
+  const trimmed = reply.trimEnd();
+  if (!/\r?\n\x60{3}$/u.test(trimmed)) return plain;
+  const match = /(?:^|\r?\n)\x60{3}desk-studio[ \t]*\r?\n([^\x60]*(?:\x60(?!\x60{2})[^\x60]*)*)\r?\n\x60{3}$/u.exec(trimmed);
   if (!match?.[1]) return plain;
   const display = reply.slice(0, match.index).trim();
   if (/\x60{3}|~~~/u.test(display)) return plain;

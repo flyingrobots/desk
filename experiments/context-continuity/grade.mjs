@@ -40,13 +40,38 @@ for (const agent of ['codex', 'agy']) {
       ]);
       assert.equal(sha(prompt), attempt.prompt.sha256);
       assert.equal(sha(history), attempt.history.sha256);
+      const followupNames = (await readdir(trial, { withFileTypes: true }))
+        .filter((entry) => entry.isDirectory() && /^followup-\d+$/u.test(entry.name))
+        .map((entry) => entry.name)
+        .sort((left, right) => Number(left.slice('followup-'.length)) - Number(right.slice('followup-'.length)));
+      const followups = [];
+      let anyExhausted = exit.exhausted;
+      for (const followupName of followupNames) {
+        const followupDir = join(trial, followupName);
+        const followAttempt = await parse(followupDir, 'attempt.json');
+        const followExit = await parse(followupDir, 'exit.json');
+        const [followPrompt, followStdout, followStderr, followHistory] = await Promise.all([
+          get(followupDir, 'prompt.txt'), get(followupDir, 'stdout.bin'),
+          get(followupDir, 'stderr.bin'), get(followupDir, 'history-prefix.jsonl'),
+        ]);
+        assert.equal(sha(followPrompt), followAttempt.prompt.sha256);
+        assert.equal(sha(followHistory), followAttempt.history.sha256);
+        if (followExit.exhausted) anyExhausted = true;
+        followups.push({
+          dir: followupName,
+          invocation: followAttempt.invocation,
+          promptSha256: sha(followPrompt),
+          stdoutSha256: sha(followStdout),
+          stderrSha256: sha(followStderr),
+        });
+      }
       if (batch === 'repeat') {
         const original = join(root, 'live', agent, fixture.name);
         assert.deepEqual(normalizeSessionNonce(prompt), normalizeSessionNonce(await get(original, 'prompt.txt')), `${agent} ${name} differs from its original prompt`);
       }
       let parsed;
       let invalidResponse;
-      if (result.error === undefined && !exit.exhausted) {
+      if (result.error === undefined && !anyExhausted) {
         try { parsed = JSON.parse(result.response); }
         catch { invalidResponse = 'CLI output was not valid JSON.'; }
       }
@@ -63,6 +88,7 @@ for (const agent of ['codex', 'agy']) {
       trials.push({
         case: name, batch, invocation: attempt.invocation, promptSha256: sha(prompt),
         stdoutSha256: sha(stdout), stderrSha256: sha(stderr),
+        ...(followups.length > 0 ? { followups } : {}),
         expected: { audio: fixture.expected[0], spinners: fixture.expected[1] },
         ownership: { audio: judge('audio', fixture.expected[0]), spinners: judge('spinners', fixture.expected[1]) },
         ...(fixture.effect === undefined ? {} : { effect: judge('export', fixture.effect) }),
