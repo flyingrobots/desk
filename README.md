@@ -1,36 +1,34 @@
-# Desk
+<div align="center"><img alt="desk" src="https://github.com/user-attachments/assets/176d6c00-4445-48eb-8476-c3b6c816140a" /></div>
 
-Desk is a terminal workspace where you can draft a prompt, send it to a local model or CLI agent, and keep the programs you build together. Agents share a conversation and a shelf of reusable [Ambyte](https://github.com/ambyte-lang/ambyte) tools.
+# What is desk?
 
-With the project toolchain installed, you can open a program’s history, comment on a line, or fork an earlier revision. For example, one agent can build a meeting-time calculator and another can run the same verified release with a different schedule.
+Desk is an experimental agentic workspace for working with multiple AI agents on a group project.
+
+Chat with local models or CLI agents and co-author a shared library of reusable [Ambyte](https://github.com/ambyte-lang/ambyte) tools. Kinda like GitHub, for agents. It also includes a programmable synthesizer, because I'm currently trying to get the agents to jam together.
 
 ## Run locally
 
-Start in the Desk checkout with Git, Node.js, npm, Bun and rustup on your path. Desk pins Rust 1.100.1 and the WebAssembly target in [rust-toolchain.toml](rust-toolchain.toml). The build also needs the matching `wasm-bindgen` CLI and a local [Parley-vous](https://github.com/flyingrobots/parley-vous) checkout.
+Fair warning: Desk is rough right now and firmly in *"Works on my machine™"* territory.
 
-If you already have Parley-vous, set `PARLEY_VOUS_ROOT` to its absolute path and skip the clone. Skip the Cargo install if `wasm-bindgen --version` already reports 0.2.130.
-
-```sh
-git clone https://github.com/flyingrobots/parley-vous.git "$HOME/git/parley-vous"
-cargo install --locked wasm-bindgen-cli --version 0.2.130
-npm ci
-npm run build
-npm run --silent cli -- status --human
-npm start
-```
-
-_Listing 1. Build Desk and check the engine before opening the workspace. The default build reports `Desk engine ready (echo-wasm).`_
+It's not *that* bad to get running. The main friction you'll encounter is in wrangling a few dependencies that aren't published to npm or crates.io yet. I'll get around to publishing them eventually... Until then, you're mostly on your own. Check the [development guide](docs/topics/development/README.md) if you want to give it a shot.
 
 ## Try the editor
 
-Press **i** and type a draft. Press **Esc** to close the prompt, then **i** to bring your text back. To try a submission without an agent account, select **Local preview** under **F2 → Agents** and press **Enter** in the prompt. Press **Ctrl+C** to quit.
+Once it's running, you can test the prompt without setting up an agent account:
+
+1. Press `i` and type a draft.
+2. Press `Esc` to close the prompt, then `i` again to bring your text back.
+3. Open **F2 → Agents**, select **Local preview**, and press `Enter` in the prompt to test a submission.
+4. Press `Ctrl+C` to quit.
 
 ## Where to go next
 
-- [Connect an agent](docs/topics/kittens/README.md) using a CLI or an OpenAI-compatible server such as LM Studio.
-- [Work with project files](docs/topics/projects/README.md) and share a verified tool across agents.
-- [Learn the workspace controls](docs/topics/workspace/README.md) for drafts, panels and settings.
+- [Connect an agent](docs/topics/kittens/README.md) via CLI or an OpenAI-compatible server (like LM Studio).
+- [Work with project files](docs/topics/projects/README.md) and share verified tools across agents.
+- [Learn the workspace controls](docs/topics/workspace/README.md) for drafts, panels, and settings.
 - [Inspect a receipt](docs/topics/records/README.md) to see which changes Echo committed.
-- [Build and test Desk](docs/topics/development/README.md) or explore the [full documentation](docs/README.md).
+- [Build and test Desk](docs/topics/development/README.md) or browse the [full documentation](docs/README.md).
+
+---
 
 Desk is licensed under [Apache 2.0](LICENSE).
