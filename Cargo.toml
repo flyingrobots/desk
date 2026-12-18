@@ -10,6 +10,18 @@ publish = false
 path = "rust/src/lib.rs"
 crate-type = ["rlib", "cdylib"]
 
+[[bin]]
+name = "desk-ambient"
+path = "rust/src/bin/desk-ambient.rs"
+
+[[bin]]
+name = "desk-synth"
+path = "rust/src/bin/desk-synth.rs"
+
+[[bin]]
+name = "desk-jam"
+path = "rust/src/bin/desk-jam.rs"
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { version = "=0.2.130", default-features = false, features = ["std"] }
 

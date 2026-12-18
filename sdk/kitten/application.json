@@ -1,0 +1,18 @@
+{
+  "schema": "edict.application/v1",
+  "coordinate": "desk.kitten.identity@1",
+  "sources": ["Kitten.edict"],
+  "lawpacks": [
+    {
+      "manifest": "vendor/kitten/manifest.cbor",
+      "exports": "vendor/kitten/exports.cbor",
+      "adapter": "vendor/kitten/adapter.cbor",
+      "targetConfiguration": "vendor/kitten/configuration.cbor"
+    }
+  ],
+  "target": {
+    "profile": "echo.dpo@1",
+    "providerPackage": "provider"
+  },
+  "outputDirectory": "application-output"
+}

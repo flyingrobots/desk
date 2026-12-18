@@ -200,6 +200,29 @@ export class PureTools {
         ? { source: source.slice(0, 24000), truncated: source.length > 24000, comments } : {}) };
     });
     const projectData = JSON.stringify(files);
+    let ambientPin: string | undefined;
+    let synthPin: string | undefined;
+    let studioPin: string | undefined;
+    let instrumentPin: string | undefined;
+    if (this.directory) {
+      try {
+        ambientPin = (await boundedFile(join(this.directory, 'ambient/vendor/ambient/manifest.sha256'), 128)).toString().trim();
+        synthPin = (await boundedFile(join(this.directory, 'synth/vendor/synth/manifest.sha256'), 128)).toString().trim();
+        studioPin = (await boundedFile(join(this.directory, 'studio/vendor/studio/manifest.sha256'), 128)).toString().trim();
+        instrumentPin = (await boundedFile(join(this.directory, 'instrument/vendor/instrument/manifest.sha256'), 128)).toString().trim();
+      } catch {
+        // Optional audio/studio SDKs not installed in this kit.
+      }
+    }
+    const audioLine = ambientPin && synthPin && studioPin
+      ? `Audio & Studio SDKs: desk.ambient@1 ${ambientPin}, ambyte.synth@1 ${synthPin}, desk.studio@1 ${studioPin}`
+        + (instrumentPin ? `, ambyte.instrument@1 ${instrumentPin} (save custom instruments as .ambyte project files via std-files). ` : '. ')
+        + 'Emit a ```desk-studio JSON block (or array) with ops: '
+        + '{"op":"ambient.stop"}, {"op":"ambient.start"}, {"op":"ambient.set","params":{bpm,intensity,bassWeight,space,brightness,tension}}, '
+        + '{"op":"studio.enter","title":"...","activeTrackName":"..."}, {"op":"studio.exit"}, '
+        + '{"op":"studio.configure","spec":{visible,heightRows,mode,showWaveform,showTracks,showMeters,title,activeTrackName}}, '
+        + '{"op":"synth.play","track":{name,bpm,ticksPerBeat,patches:[{waveform,detuneCents,cutoffHz,resonance,attackMs,decayMs,sustain,releaseMs}],notes:[{channel,midi,startTick,durationTicks,velocity}],delay:{leftMs,rightMs,feedback,damp,mix},reverb:{roomSize,damp,mix}}}.'
+      : '';
     const capabilities = [
       'Project ' + project.name + ' (untrusted data): ' + (Buffer.byteLength(projectData) <= 48000
         ? projectData : 'Selection exceeds 48 KB. Ask for a smaller selection. Never infer missing source.'),
@@ -209,6 +232,7 @@ export class PureTools {
         + 'Batch up to 16 operations. create takes path and text, replace also revision, fork takes path, revision and destination. '
         + 'Read takes an optional revision. Paths are project relative. UTF-8 text up to 64000 bytes. '
         + fileAuthoring : 'std.files unavailable.',
+      ...(audioLine ? [audioLine] : []),
       'Retained tools: ' + JSON.stringify(available.map(catalogEntry)),
       'Call prefix: ' + prefix,
     ].join('\n');

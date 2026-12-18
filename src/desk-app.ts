@@ -14,6 +14,8 @@ import {
   type App, type Cmd, type CommandPaletteState, type KeyMsg,
 } from '@flyingrobots/bijou-tui';
 import { AGENT_OUTPUT_LIMIT, mentionedSpeaker, routePrompt, type AgentEvent, type AgentProfile, type AgentRun, type Agents } from './agents.js';
+import type { AmbientPort } from './node-ambient.js';
+import { parseStudioActions } from './studio-bridge.js';
 import { drawAgentOutput, scrollAgentOutput } from './ui/agent-output.js';
 import { editDraft } from './blocks/text-entry.js';
 import type { HistorySnapshot, ReadHistory } from './parley-history.js';
@@ -21,6 +23,9 @@ import type { DeskEngine, DraftChanged, PromptSubmitted } from './desk-engine.js
 import { createWorkspaceSurface, lowerWorkspace, splitDraft } from './ui/bijou-workspace.js';
 import { drawDebugPalette, openDebugPalette, updateDebugPalette, type DeskView } from './ui/debug-palette.js';
 import { drawThemePlayground, scrollThemePlayground } from './ui/theme-playground.js';
+import {
+  drawSynthStudioDrawer, initialSynthStudio, slideSynthStudio, type SynthStudioState,
+} from './ui/synth-studio-drawer.js';
 import {
   createHistoryRenderer, historyKey, historyMouse, historyWidths, initialHistoryPanel, resizeHistory,
   slideHistory, updateHistory, type HistoryPanel,
@@ -32,7 +37,7 @@ import {
   selectedSetting, settingsKey, settingsWidths, slideSettings, type SettingsPanel,
 } from './ui/settings.js';
 import { drawerProgress, drawerVisibleWidth } from './ui/drawer-motion.js';
-import { arrivingKnotDistance, drawKnotPair, KNOT_ARRIVAL_SECONDS, knotPairInset, type BrailleMesh } from './ui/torus-knot.js';
+import { arrivingKnotDistance, drawKittenStage, drawKnotPair, KNOT_ARRIVAL_SECONDS, knotPairInset, type BrailleMesh } from './ui/torus-knot.js';
 import { paintStarfield, STARFIELD_FRAME_SECONDS } from './ui/starfield.js';
 import { cycleView, dismissView, focusView, initialViewFocus, type ViewFocus } from './ui/view-focus.js';
 
@@ -40,7 +45,7 @@ const SPEECH_START_IMPULSE = 12;
 
 type SpeechEvent = { type: 'speech.caption'; id: number; text: string }
   | { type: 'speech.level'; id: number; level: number | null; progress?: number | undefined } | { type: 'speech.done'; id: number; error?: string } | { type: 'speech.setup'; service?: Speech };
-type Message = { type: 'project.snapshot'; saving?: boolean; state?: ProjectState; error?: string } | { type: 'terminal.paste'; text: string } | { type: 'chat.snapshot'; snapshot: RecordSnapshot } | SpeechEvent | DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot };
+type Message = { type: 'studio.track_ended' } | { type: 'project.snapshot'; saving?: boolean; state?: ProjectState; error?: string } | { type: 'terminal.paste'; text: string } | { type: 'chat.snapshot'; snapshot: RecordSnapshot } | SpeechEvent | DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot };
 type InputAction = KeyMsg | 'open-editor' | 'close-editor';
 
 interface Model {
@@ -69,6 +74,7 @@ interface Model {
   knotArrivalTime: number;
   history: HistoryPanel;
   chat: HistoryPanel;
+  studio: SynthStudioState;
   focus: ViewFocus;
   cursorTime: number;
   composerProgress: number;
@@ -92,7 +98,7 @@ function drawerLayout(columns: number, settings: SettingsPanel, history: History
 
 export function createDeskApp(
   ctx: BijouContext, engine: DeskEngine, readHistory: ReadHistory = async () => ({ status: 'missing' }),
-  agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0, readChat: () => Promise<RecordSnapshot> = async () => ({ status: 'missing' }), readPaste?: ReadPaste,
+  agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0, readChat: () => Promise<RecordSnapshot> = async () => ({ status: 'missing' }), readPaste?: ReadPaste, ambient?: AmbientPort,
 ): App<Model, Message> {
   const renderWorkspace = lowerWorkspace();
   let activeContext = settingsContext(ctx, initialSettings.light);
@@ -114,7 +120,7 @@ export function createDeskApp(
   function configuredAgent(profile: AgentProfile, settings: SettingsPanel): AgentProfile {
     const selected = settings.modelChoices?.get(profile.id) ?? profile.models?.[0];
     return selected === undefined ? profile : {
-      ...profile, args: profile.args.map((arg) => arg === '{model}' ? selected : arg),
+      ...profile, model: selected, args: profile.args.map((arg) => arg === '{model}' ? selected : arg),
     };
   }
 
@@ -205,6 +211,10 @@ export function createDeskApp(
     if (settings.speechEngine !== model.settings.speechEngine) {
       warmSpeech(settings.speechEngine);
       settings = { ...settings, speechStatus: undefined };
+    }
+    if (settings.ambientMusic !== model.settings.ambientMusic) {
+      if (settings.ambientMusic) ambient?.start();
+      else ambient?.stop();
     }
     if (settings.light !== model.settings.light) activeContext = settingsContext(ctx, settings.light);
     const focus = settings.open ? model.focus : dismissView(model.focus, 'settings');
@@ -302,10 +312,12 @@ export function createDeskApp(
   return {
     init: () => {
       warmSpeech(speech?.engines[0]);
+      if (ambient?.available) ambient.start();
       return [{
         columns: ctx.runtime.columns, rows: ctx.runtime.rows, text: '', cursor: 0,
         editorLayer: undefined, settings: {
           ...initialSettings,
+          ...(ambient?.available ? { ambientMusic: true } : {}),
           ...(speech === undefined ? {} : {
             speechEngines: speech.engines, speechEngine: speech.engines[0],
             speechSetup: speech.canInstallKokoro,
@@ -314,8 +326,8 @@ export function createDeskApp(
           agent: agents?.defaultAgent,
           agentModels: new Map(agents?.profiles.flatMap(({ id, models }) => models === undefined ? [] : [[id, models]])),
         }, agentTurn: -1, agentOffset: 0, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, speechRotation: [0, 0], spinImpulse: [0, 0], queuedMessages: [], knotArrivalTime: 0,
-        project: initialProject, history: initialHistoryPanel, chat: initialHistoryPanel, focus: initialViewFocus, cursorTime: 0, composerProgress: 0,
-      }, [(emit) => engine.subscribeToDraft(emit), (emit) => readPaste?.((text) => emit({ type: 'terminal.paste', text })), () => ({ dispose: () => { activeAgent?.dispose(); speechLifetime.abort(); } })]];
+        project: initialProject, history: initialHistoryPanel, chat: initialHistoryPanel, studio: initialSynthStudio, focus: initialViewFocus, cursorTime: 0, composerProgress: 0,
+      }, [(emit) => engine.subscribeToDraft(emit), (emit) => readPaste?.((text) => emit({ type: 'terminal.paste', text })), () => ({ dispose: () => { activeAgent?.dispose(); speechLifetime.abort(); ambient?.stop(); } })]];
     },
     update: (msg, model) => {
       if (isPulseMsg(msg)) {
@@ -331,7 +343,8 @@ export function createDeskApp(
           if (historyPollTime >= 0.75) refreshHistory(commands);
         }
         const settings = slideSettings(model.settings, msg.dt);
-        let next = history === model.history && chat === model.chat && settings === model.settings ? model : { ...model, chat, history, settings };
+        const studio = slideSynthStudio(model.studio, msg.dt);
+        let next = history === model.history && chat === model.chat && settings === model.settings && studio === model.studio ? model : { ...model, chat, history, settings, studio };
         if (model.fps !== undefined) {
           fpsElapsed += msg.dt;
           if (fpsElapsed >= 0.5) {
@@ -499,14 +512,74 @@ export function createDeskApp(
           });
         }
         if (model.project.open) commands.push(refreshProject());
+        const studioActions = parseStudioActions(run.output);
+        let nextStudio = model.studio;
+        let nextSettings = model.settings;
+        for (const action of studioActions) {
+          switch (action.type) {
+            case 'ambient.stop':
+              ambient?.stop();
+              if (nextSettings.ambientMusic !== undefined) nextSettings = { ...nextSettings, ambientMusic: false };
+              nextStudio = { ...nextStudio, customTrackPlaying: false };
+              break;
+            case 'ambient.start':
+              ambient?.start();
+              if (nextSettings.ambientMusic !== undefined) nextSettings = { ...nextSettings, ambientMusic: true };
+              nextStudio = { ...nextStudio, customTrackPlaying: false };
+              break;
+            case 'ambient.set':
+              ambient?.setParams(action.params);
+              break;
+            case 'studio.enter':
+              nextStudio = {
+                ...nextStudio,
+                spec: {
+                  ...nextStudio.spec,
+                  visible: true,
+                  ...(action.title !== undefined ? { title: action.title } : {}),
+                  ...(action.activeTrackName !== undefined ? { activeTrackName: action.activeTrackName } : {}),
+                },
+              };
+              break;
+            case 'studio.exit':
+              nextStudio = { ...nextStudio, spec: { ...nextStudio.spec, visible: false } };
+              break;
+            case 'studio.configure':
+              nextStudio = { ...nextStudio, spec: { ...nextStudio.spec, ...action.spec } };
+              break;
+            case 'synth.play': {
+              const track = action.track;
+              if (nextSettings.ambientMusic !== undefined) nextSettings = { ...nextSettings, ambientMusic: false };
+              nextStudio = {
+                ...nextStudio,
+                customTrackPlaying: true,
+                composing: false,
+                patches: track.patches.map(({ waveform, cutoffHz }) => ({ waveform, cutoffHz })),
+                spec: {
+                  ...nextStudio.spec,
+                  visible: true,
+                  activeTrackName: track.name ?? `@${run.id} · Track`,
+                },
+              };
+              commands.push((emit) => {
+                ambient?.playTrack?.(track, () => emit({ type: 'studio.track_ended' }));
+                return undefined;
+              });
+              break;
+            }
+          }
+        }
         const streams = new Map(model.project.streams);
         if (msg.error) streams.set(run.id, ((streams.get(run.id) ?? '') + '\n' + msg.error).slice(-AGENT_OUTPUT_LIMIT));
         const view = msg.error !== undefined && !model.project.open && model.view === 'workspace' ? 'agent-output' : model.view;
         return [{
-          ...model, view, project: { ...model.project, streams }, flash: flash === undefined ? model.flash : { ...flash, ...(commands.length && engine ? { speechId, voice: engine } : {}) },
+          ...model, view, settings: nextSettings, studio: nextStudio, project: { ...model.project, streams }, flash: flash === undefined ? model.flash : { ...flash, ...(commands.length && engine ? { speechId, voice: engine } : {}) },
           reactionAge: run.tool === 'agent' || msg.error !== undefined || (flash && !commands.length) ? 0 : undefined,
           agentRun: { ...run, running: false, error: msg.error },
         }, commands];
+      }
+      if (msg.type === 'studio.track_ended') {
+        return [{ ...model, studio: { ...model.studio, customTrackPlaying: false } }, []];
       }
       if (msg.type === 'terminal.paste') {
         if (model.project.saving || msg.text === '' || (model.focus.active !== 'main' && model.focus.active !== 'chat')
@@ -640,6 +713,10 @@ export function createDeskApp(
         const focus = open ? focusView(model.focus, 'settings') : dismissView(model.focus, 'settings');
         return [{ ...model, settings: { ...model.settings, open }, focus }, []];
       }
+      if (!msg.ctrl && !msg.alt && !msg.shift && msg.key === 'f8') {
+        const visible = !model.studio.spec.visible;
+        return [{ ...model, studio: { ...model.studio, spec: { ...model.studio.spec, visible } } }, []];
+      }
       if (!msg.ctrl && !msg.alt && !msg.shift && msg.key === 'f5') {
         return [{
           ...model,
@@ -687,6 +764,14 @@ export function createDeskApp(
             history: { ...model.history, open: true },
           }, commands];
         }
+        if (view === 'synth-stage') {
+          return [{
+            ...model,
+            palette,
+            focus: focusView(underlying, 'main'),
+            studio: { ...model.studio, spec: { ...model.studio.spec, visible: true } },
+          }, []];
+        }
         return [{ ...model, palette, view, focus: focusView(underlying, 'main'), themeScroll: 0 }, []];
       }
 
@@ -731,6 +816,14 @@ export function createDeskApp(
         }, []];
       }
 
+      if (model.studio.spec.visible && model.editorLayer === undefined && !msg.ctrl && !msg.alt) {
+        if (msg.key === 'escape') {
+          return [{ ...model, studio: { ...model.studio, spec: { ...model.studio.spec, visible: false } } }, []];
+        }
+        if (msg.key === ' ' && model.settings.ambientMusic !== undefined) {
+          return [applySettings(model, { ...model.settings, ambientMusic: !model.settings.ambientMusic }), []];
+        }
+      }
       if (model.view === 'agent-output') {
         if (msg.key === 'escape' && model.editorLayer === undefined) return [{ ...model, view: 'workspace' }, []];
         if (msg.key === 'pageup' || msg.key === 'pagedown') {
@@ -812,9 +905,7 @@ export function createDeskApp(
         const agent = model.agentRun;
         const flash = model.flash;
         const preparing = flash?.speechId !== undefined && flash.caption === undefined;
-        drawKnotPair(activeContext, workspace, model.starTime, {
-          ...knot, distance: arrivingKnotDistance(knot.distance, model.knotArrivalTime),
-        }, model.speechRotation, {
+        const status = {
           turn: model.agentTurn,
           reactionAge: model.reactionAge,
           replying: flash?.reply ? agent?.id : undefined,
@@ -823,8 +914,26 @@ export function createDeskApp(
           speaking: model.speechLevel === undefined ? undefined : agent?.id,
           queued: followUp?.profile.id,
           level: model.speechLevel === null ? 0.58 + 0.34 * Math.sin(model.starTime * 13) : model.speechLevel ?? 0,
-        });
+        };
+        const knotPose = {
+          ...knot, distance: arrivingKnotDistance(knot.distance, model.knotArrivalTime),
+        };
+        if (agents !== undefined && agents.profiles.length > 0) {
+          drawKittenStage(activeContext, workspace, model.starTime, knotPose, model.speechRotation, status, agents.profiles);
+        } else {
+          drawKnotPair(activeContext, workspace, model.starTime, knotPose, model.speechRotation, status);
+        }
         paintButtons(activeContext, workspace, model.project);
+      }
+      if (model.studio.progress > 0 && model.view === 'workspace') {
+        const studioSurface = drawSynthStudioDrawer(activeContext, layout.workspace, rows, {
+          ...model.studio,
+          light: model.settings.light,
+          elapsed: model.starTime,
+          ambientActive: model.settings.ambientMusic ?? false,
+          telemetry: ambient?.telemetry?.(),
+        });
+        if (studioSurface !== undefined) workspace.blit(studioSurface, 0, 0);
       }
       const chatSize = chatDrawerSize(rows, model.chat.progress);
       if (model.flash !== undefined && (model.view === 'workspace' || (model.flash.speechId !== undefined && !model.agentRun?.tool))) {
