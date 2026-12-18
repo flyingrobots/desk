@@ -1,0 +1,29 @@
+{
+  "gains": [
+    0,
+    1,
+    0.002,
+    0.65,
+    1
+  ],
+  "invented": {
+    "channel": 0,
+    "midi": 60,
+    "startTick": 0,
+    "durationTicks": 4,
+    "velocity": 0.75
+  },
+  "retainedOf140": 64,
+  "surviving": [
+    {
+      "type": "ambient.stop"
+    },
+    {
+      "type": "studio.configure",
+      "spec": {}
+    }
+  ],
+  "bareGate": true,
+  "proseGate": false,
+  "speech": "\n[{\"op\":\"ambient.stop\"},{\"op\":\"studio.configure\",\"mode\":\"tracks\"},{\"op\":\"synth.play\",\"notes\":[]}]\n"
+}
