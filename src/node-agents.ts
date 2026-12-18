@@ -32,6 +32,7 @@ export function parseAgentProfiles(value: unknown): AgentProfile[] {
       ...(shapeValue !== undefined ? { shape: shapeValue } : {}),
       ...(typeof mesh === 'string' && mesh.trim() !== '' ? { mesh: mesh.trim() } : {}),
     };
+    if (id === "desk") throw new Error("The desk identity is reserved for project configuration.");
     if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_-]*$/u.test(id) || names.has(id)) {
       throw new Error(`Agent profile ${index + 1} needs a unique lowercase id.`);
     }
@@ -112,12 +113,9 @@ function startOpenAiAgent(
     } catch {
       // Capture failure handled by aborting.
     }
-    if (responseBytes < AGENT_OUTPUT_LIMIT) {
-      const remaining = AGENT_OUTPUT_LIMIT - responseBytes;
-      const chunk = Buffer.from(delta).subarray(0, remaining).toString('utf8');
-      response.push(chunk);
-      responseBytes += Buffer.byteLength(chunk);
-    }
+    responseBytes += Buffer.byteLength(delta);
+    if (responseBytes > 96_000) throw new Error('LM Studio reply exceeded its limit.');
+    response.push(delta);
     const lastNewline = delta.lastIndexOf('\n');
     live = (lastNewline === -1 ? live + delta : delta.slice(lastNewline + 1)).slice(-200);
     emit({ type: 'agent.output', text: delta, live });
@@ -144,13 +142,18 @@ function startOpenAiAgent(
         const json: unknown = await res.json();
         const choices = isObject(json) && Array.isArray(json['choices']) ? json['choices'] : [];
         const first = isObject(choices[0]) ? choices[0] : undefined;
+        if (!isObject(json) || json["error"] || (first?.["finish_reason"] != null && first["finish_reason"] !== "stop")) {
+          throw new Error("LM Studio response interrupted.");
+        }
         const msg = first && isObject(first['message']) ? first['message'] : undefined;
         const content = msg && typeof msg['content'] === 'string' ? msg['content'] : '';
+        if (!content) throw new Error('LM Studio returned no message.');
         appendDelta(content);
       } else {
         const decoder = new StringDecoder('utf8');
         let sseBuffer = '';
-        for await (const rawChunk of res.body) {
+        let complete = false;
+        stream: for await (const rawChunk of res.body) {
           if (cancelled) break;
           sseBuffer += decoder.write(Buffer.from(rawChunk));
           let nl = sseBuffer.indexOf('\n');
@@ -160,20 +163,25 @@ function startOpenAiAgent(
             nl = sseBuffer.indexOf('\n');
             if (!line.startsWith('data:')) continue;
             const payload = line.slice(5).trim();
-            if (payload === '' || payload === '[DONE]') continue;
-            try {
-              const parsed: unknown = JSON.parse(payload);
-              const choices = isObject(parsed) && Array.isArray(parsed['choices']) ? parsed['choices'] : [];
-              const first = isObject(choices[0]) ? choices[0] : undefined;
-              const delta = first && isObject(first['delta']) ? first['delta'] : undefined;
-              const content = delta && typeof delta['content'] === 'string' ? delta['content'] : '';
-              appendDelta(content);
-            } catch {
-              // Ignore partial/keepalive JSON chunks.
+            if (!payload) continue;
+            if (payload === '[DONE]') {
+              complete = true;
+              break stream;
             }
+            const parsed: unknown = JSON.parse(payload);
+            if (!isObject(parsed) || parsed['error']) throw new Error('LM Studio stream interrupted.');
+            const choices = parsed['choices'];
+            if (!Array.isArray(choices)) throw new Error('Invalid LM Studio stream.');
+            const first = choices[0];
+            if (!isObject(first)) continue;
+            const reason = first['finish_reason'];
+            if (reason != null && reason !== 'stop') throw new Error('LM Studio stream ended early.');
+            const delta = first['delta'];
+            if (isObject(delta) && typeof delta['content'] === 'string') appendDelta(delta['content']);
           }
+          if (sseBuffer.length > 1_000_000) throw new Error('LM Studio stream frame too large.');
         }
-        sseBuffer += decoder.end();
+        if (!complete || !responseBytes) throw new Error('Incomplete LM Studio stream.');
       }
       if (!cancelled) {
         closed = true;
@@ -451,13 +459,17 @@ export async function openAgents(capture?: CaptureInvocation, emitTick?: TickArt
   try {
     const config: unknown = JSON.parse(await readFile(path, 'utf8'));
     const profiles = await Promise.all(parseAgentProfiles(config).map(discoverOpenAiModels));
-    void syncKittensToWarp(profiles, tools.project, randomUUID()).catch(() => undefined);
     const defaultAgent = isObject(config) ? config['defaultAgent'] : undefined;
-    if (defaultAgent === undefined) return { profiles, start, project: tools.project, toolShelf };
-    if (typeof defaultAgent !== 'string' || !profiles.some(({ id }) => id === defaultAgent)) {
+    if (defaultAgent !== undefined && (typeof defaultAgent !== 'string' || !profiles.some(({ id }) => id === defaultAgent))) {
       throw new Error('defaultAgent must name a configured profile.');
     }
-    return { profiles, defaultAgent, start, project: tools.project, toolShelf };
+    const agents = { profiles, start, project: tools.project, toolShelf, ...(defaultAgent ? { defaultAgent } : {}) };
+    try {
+      await syncKittensToWarp(profiles, tools.project, randomUUID());
+      return agents;
+    } catch (error) {
+      return { ...agents, configError: 'Kitten sync failed. ' + (error instanceof Error ? error.message : 'Project unavailable.') };
+    }
   } catch (error) {
     if (configured === undefined && isObject(error) && error['code'] === 'ENOENT') return { profiles: [], start, project: tools.project, toolShelf };
     return { profiles: [], start, project: tools.project, toolShelf, configError: `Agent configuration: ${error instanceof Error ? error.message : 'unavailable'}` };

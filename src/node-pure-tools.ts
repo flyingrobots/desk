@@ -206,18 +206,21 @@ export class PureTools {
     let instrumentPin: string | undefined;
     if (this.directory) {
       try {
-        ambientPin = (await boundedFile(join(this.directory, 'ambient/vendor/ambient/manifest.sha256'), 128)).toString().trim();
-        synthPin = (await boundedFile(join(this.directory, 'synth/vendor/synth/manifest.sha256'), 128)).toString().trim();
-        studioPin = (await boundedFile(join(this.directory, 'studio/vendor/studio/manifest.sha256'), 128)).toString().trim();
-        instrumentPin = (await boundedFile(join(this.directory, 'instrument/vendor/instrument/manifest.sha256'), 128)).toString().trim();
+        const current = (await boundedFile(join(this.directory, 'desk-audio.current'), 64)).toString();
+        if (!/^desk-audio-[a-zA-Z0-9]{6}$/u.test(current)) throw new Error('Invalid audio generation.');
+        const audio = join(this.directory, current);
+        ambientPin = (await boundedFile(join(audio, 'ambient/vendor/ambient/manifest.sha256'), 128)).toString().trim();
+        synthPin = (await boundedFile(join(audio, 'synth/vendor/synth/manifest.sha256'), 128)).toString().trim();
+        studioPin = (await boundedFile(join(audio, 'studio/vendor/studio/manifest.sha256'), 128)).toString().trim();
+        instrumentPin = (await boundedFile(join(audio, 'instrument/vendor/instrument/manifest.sha256'), 128)).toString().trim();
       } catch {
         // Optional audio/studio SDKs not installed in this kit.
       }
     }
     const audioLine = ambientPin && synthPin && studioPin
-      ? `Audio & Studio SDKs: desk.ambient@1 ${ambientPin}, ambyte.synth@1 ${synthPin}, desk.studio@1 ${studioPin}`
-        + (instrumentPin ? `, ambyte.instrument@1 ${instrumentPin} (save custom instruments as .ambyte project files via std-files). ` : '. ')
-        + 'Emit a ```desk-studio JSON block (or array) with ops: '
+      ? `Standalone audio bundles (outside the Desk tool compiler): studio.ambient@1 ${ambientPin}, studio.synth@1 ${synthPin}, desk.studio@1 ${studioPin}`
+        + (instrumentPin ? `, studio.instrument@1 ${instrumentPin} (save custom instruments as .ambyte project files via std-files). ` : '. ')
+        + 'To perform a host playback action, reply with ONLY a single fenced ```desk-studio JSON block (object or array) with ops: '
         + '{"op":"ambient.stop"}, {"op":"ambient.start"}, {"op":"ambient.set","params":{bpm,intensity,bassWeight,space,brightness,tension}}, '
         + '{"op":"studio.enter","title":"...","activeTrackName":"..."}, {"op":"studio.exit"}, '
         + '{"op":"studio.configure","spec":{visible,heightRows,mode,showWaveform,showTracks,showMeters,title,activeTrackName}}, '

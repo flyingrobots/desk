@@ -21,20 +21,22 @@ export const initialProject: ProjectPanel = {
   open: false, progress: 0, agent: 'codex', tab: 'live', offset: 0, streams: new Map(),
 };
 
-export function avatarButtons(columns: number, rows: number) {
+export function avatarButtons(columns: number, rows: number, agents: readonly string[] = ['codex', 'agy']) {
+  if (!agents.length) return [];
+  const count = agents.length;
   const gap = columns >= 24 ? 2 : 0;
-  const width = Math.min(56, Math.floor((columns - gap) / 2));
+  const width = Math.min(56, Math.floor((columns - gap * (count - 1)) / count));
   const top = knotPairInset(rows) - 2;
   if (top < 1 || width < 8) return [];
-  return ['codex', 'agy'].map((agent, index) => {
-    const label = width >= 17 ? '[ ' + agent + ' · Project ]' : '[ Logs ]';
-    const left = Math.floor((columns - 2 * width - gap) / 2) + index * (width + gap) + Math.floor((width - label.length) / 2);
+  return agents.map((agent, index) => {
+    const label = width >= agent.length + 14 ? '[ ' + agent + ' · Project ]' : '[ Logs ]';
+    const left = Math.floor((columns - count * width - gap * (count - 1)) / 2) + index * (width + gap) + Math.floor((width - label.length) / 2);
     return { agent, label, left, top };
   });
 }
 
-export function paintButtons(ctx: BijouContext, surface: Surface, panel: ProjectPanel) {
-  for (const { agent, label, left, top } of avatarButtons(surface.width, surface.height)) {
+export function paintButtons(ctx: BijouContext, surface: Surface, panel: ProjectPanel, agents?: readonly string[]) {
+  for (const { agent, label, left, top } of avatarButtons(surface.width, surface.height, agents)) {
     const button = stringToSurface(label, label.length, 1);
     const accent = ctx.semantic(agentColor(agent) ?? 'accent').hex;
     const bg = ctx.surface('secondary').bg;

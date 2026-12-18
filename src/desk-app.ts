@@ -114,11 +114,12 @@ export function createDeskApp(
   let followUp: { profile: AgentProfile; prompt: string; priorTurn?: string; required?: boolean } | undefined;
   let exchange: { prompt: string; first: string; priorTurn?: string } | undefined;
   let earthlingNext = false;
+  const buttonAgents = agents?.profiles.length ? agents.profiles.slice(0, 3).map(p => p.id) : undefined;
   const codex = agents?.profiles.find(({ id }) => id === 'codex');
   const agy = agents?.profiles.find(({ id }) => id === 'agy');
 
   function configuredAgent(profile: AgentProfile, settings: SettingsPanel): AgentProfile {
-    const selected = settings.modelChoices?.get(profile.id) ?? profile.models?.[0];
+    const selected = settings.modelChoices?.get(profile.id) ?? profile.model ?? profile.models?.[0];
     return selected === undefined ? profile : {
       ...profile, model: selected, args: profile.args.map((arg) => arg === '{model}' ? selected : arg),
     };
@@ -324,6 +325,7 @@ export function createDeskApp(
           }),
           agentNames: agents?.profiles.map(({ id }) => id) ?? [], agentConfigError: agents?.configError,
           agent: agents?.defaultAgent,
+          modelChoices: new Map(agents?.profiles.flatMap(p => p.model ? [[p.id, p.model]] : [])),
           agentModels: new Map(agents?.profiles.flatMap(({ id, models }) => models === undefined ? [] : [[id, models]])),
         }, agentTurn: -1, agentOffset: 0, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, speechRotation: [0, 0], spinImpulse: [0, 0], queuedMessages: [], knotArrivalTime: 0,
         project: initialProject, history: initialHistoryPanel, chat: initialHistoryPanel, studio: initialSynthStudio, focus: initialViewFocus, cursorTime: 0, composerProgress: 0,
@@ -504,6 +506,7 @@ export function createDeskApp(
             void service.speak(`desk-${run.id}`, plainSpeech(msg.spoken ?? response), engine, speechLifetime.signal,
               (level, progress) => emit({ type: 'speech.level', id: speechId, level, progress }),
               (text) => emit({ type: 'speech.caption', id: speechId, text }),
+              agents?.profiles.find(profile => profile.id === run.id)?.voice,
             ).then(
               () => emit({ type: 'speech.done', id: speechId }),
               () => emit({ type: 'speech.done', id: speechId, error: `${engine} playback failed · F2 to change voice` }),
@@ -512,7 +515,8 @@ export function createDeskApp(
           });
         }
         if (model.project.open) commands.push(refreshProject());
-        const studioActions = parseStudioActions(run.output);
+        const studioActions = !msg.result && !msg.declined && /^\x60{3}desk-studio\s*\n[^\x60]*\x60{3}$/u.test(response)
+          ? parseStudioActions(response) : [];
         let nextStudio = model.studio;
         let nextSettings = model.settings;
         for (const action of studioActions) {
@@ -619,7 +623,7 @@ export function createDeskApp(
         const inWorkspace = msg.col >= layout.inset && msg.col < layout.inset + layout.workspace;
         if (inWorkspace && model.view === 'workspace' && click) {
           const col = msg.col - layout.inset;
-          const button = avatarButtons(layout.workspace, model.rows).find(b =>
+          const button = avatarButtons(layout.workspace, model.rows, buttonAgents).find(b =>
             b.top === msg.row && col >= b.left && col < b.left + b.label.length);
           if (button) return toggleProject(model, button.agent);
         }
@@ -923,7 +927,7 @@ export function createDeskApp(
         } else {
           drawKnotPair(activeContext, workspace, model.starTime, knotPose, model.speechRotation, status);
         }
-        paintButtons(activeContext, workspace, model.project);
+        paintButtons(activeContext, workspace, model.project, buttonAgents);
       }
       if (model.studio.progress > 0 && model.view === 'workspace') {
         const studioSurface = drawSynthStudioDrawer(activeContext, layout.workspace, rows, {

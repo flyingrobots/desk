@@ -107,12 +107,19 @@ export function validateTrackSpec(raw: unknown): TrackSpecInput | undefined {
     };
   });
 
+  const bpm = num(raw['bpm'], 72, 30, 240);
+  const ticksPerBeat = Math.round(num(raw['ticksPerBeat'], 4, 1, 16));
+  // Match the native frame cap, release envelope and effects tail.
+  for (const note of notes) {
+    const end = (note.startTick + note.durationTicks) * 60 / (bpm * ticksPerBeat);
+    const release = (patches[note.channel]?.releaseMs ?? 500) / 1000;
+    if ((end + release + 1.5) * 44100 > 16_777_215) return undefined;
+  }
   const rawDelay = isRecord(raw['delay']) ? raw['delay'] : {};
   const rawReverb = isRecord(raw['reverb']) ? raw['reverb'] : {};
   return {
     name: strOr(raw['name'], 48),
-    bpm: num(raw['bpm'], 72, 30, 240),
-    ticksPerBeat: Math.round(num(raw['ticksPerBeat'], 4, 1, 16)),
+    bpm, ticksPerBeat,
     patches,
     notes,
     delay: {

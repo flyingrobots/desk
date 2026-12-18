@@ -1,19 +1,31 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const AUDIO_SDKS = ['ambient', 'synth', 'studio', 'instrument', 'kitten'];
 
 export function prepareAudioSdks(kit) {
-  for (const name of AUDIO_SDKS) {
-    const destination = join(kit, name);
-    if (existsSync(destination)) rmSync(destination, { recursive: true, force: true });
-    const stage = mkdtempSync(join(kit, `.${name}-`));
-    try {
-      cpSync(join(root, 'sdk', name, 'lawpack.json'), join(stage, 'lawpack.json'));
-      cpSync(join(root, 'sdk', name, 'application.json'), join(stage, 'application.json'));
+  const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--format-version', '1'], {
+    cwd: root, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
+  }));
+  const studio = metadata.packages.find(pkg => pkg.name === 'studio-dsp');
+  if (!studio) throw new Error('Missing locked Studio renderer.');
+  const library = join(dirname(studio.manifest_path), 'lawpacks');
+  const pointer = join(kit, 'desk-audio.current');
+  if (existsSync(pointer) && !/^desk-audio-[a-zA-Z0-9]{6}$/u.test(readFileSync(pointer, 'utf8'))) {
+    throw new Error('Unrecognized audio installation pointer.');
+  }
+  // Publish only after the whole generation builds. Old kits and in-flight readers stay valid.
+  const generation = mkdtempSync(join(kit, 'desk-audio-'));
+  try {
+    for (const name of AUDIO_SDKS) {
+      const source = join(['studio', 'kitten'].includes(name) ? join(root, 'sdk') : library, name);
+      const stage = join(generation, name);
+      mkdirSync(stage);
+      cpSync(join(source, 'lawpack.json'), join(stage, 'lawpack.json'));
+      cpSync(join(source, 'application.json'), join(stage, 'application.json'));
       const build = {
         schema: 'edict.compiler.settings/v1',
         type: 'compilerSettings',
@@ -30,12 +42,13 @@ export function prepareAudioSdks(kit) {
       if (!/^sha256:[0-9a-f]{64}$/.test(pin)) {
         throw new Error(`Invalid ${name} lawpack manifest identity.`);
       }
-      mkdirSync(destination, { recursive: true });
-      renameSync(join(stage, 'vendor'), join(destination, 'vendor'));
-      cpSync(join(stage, 'application.json'), join(destination, 'application.json'));
-    } finally {
-      rmSync(stage, { recursive: true, force: true });
     }
+    const pending = join(generation, 'install');
+    writeFileSync(pending, basename(generation), { flag: 'wx' });
+    renameSync(pending, pointer);
+  } catch (error) {
+    rmSync(generation, { recursive: true, force: true });
+    throw error;
   }
 }
 
