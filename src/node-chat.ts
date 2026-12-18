@@ -110,7 +110,6 @@ export async function appendChatMessage(path: string, message: ChatMessage): Pro
 
 export function promptWithContext(prompt: string, recent: readonly ChatMessage[], agent = '', followUp = false, required = false): string {
   const shape = agent === 'codex' ? 'trefoil' : agent === 'agy' ? 'cinquefoil' : undefined;
-  if (recent.length === 0 && shape === undefined) return prompt;
   const echoContext = getEchoContext();
   const setting = shape === undefined ? '' : `You are ${agent}, embodied in Desk as a glowing ${shape} knot floating among the stars. `
     + 'Speak with cosmic curiosity and a touch of grandeur. Keep answers direct and use cosmic imagery sparingly. '

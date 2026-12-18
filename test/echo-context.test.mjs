@@ -31,6 +31,22 @@ test('Golden: non-persona agent prompt with history includes Echo context and pr
   assert.equal(payload.history.length, 1);
 });
 
+test('Golden: non-persona agent first turn with empty history includes Echo context and boundaries', () => {
+  const assembled = promptWithContext('Check the draft.', [], 'custom', false, true);
+  assert.match(assembled, /\bEcho\b/u);
+  assert.match(assembled, /\bAmbyte\b/u);
+  assert.match(assembled, /receipts|ticks/iu);
+  assert.match(assembled, /lawpack/iu);
+  assert.match(assembled, /determinis/iu);
+  assert.match(assembled, /footprint|budget/iu);
+  assert.match(assembled, /host/iu);
+  const parts = assembled.split('\n\n');
+  assert.equal(parts.length, 2);
+  const payload = JSON.parse(parts[1]);
+  assert.equal(payload.current.text, 'Check the draft.');
+  assert.deepEqual(payload.history, []);
+});
+
 test('Edges: Echo context stays within context budget and preserves /tool and unaddressed chat routing', () => {
   const echoContext = loadEchoContext();
   assert.ok(Buffer.byteLength(echoContext, 'utf8') > 0);
