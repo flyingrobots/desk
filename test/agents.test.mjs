@@ -479,3 +479,41 @@ test('LM Studio takes every third ordinary turn and direct requests preserve the
     ['local', 'three', false], ['codex', 'four', false],
   ]);
 });
+
+test('Studio clicks control ambient playback and arrow keys adjust the selected mixer', async t => {
+  const ctx = initDefaultContext();
+  const calls = [];
+  const player = {
+    available: true, start() { calls.push('play'); }, stop() { calls.push('stop'); },
+    setParams(params) { calls.push(params); },
+  };
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, undefined,
+    [], undefined, 0, undefined, undefined, player), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 30);
+  await runtime.press('\x1b[19~');
+  await runtime.pulse(1);
+  await runtime.step(mousePress('left', 4, 1));
+  assert.equal(calls.at(-1), 'stop');
+  await runtime.step(mousePress('left', 4, 1));
+  assert.equal(calls.at(-1), 'play');
+  await runtime.step(mousePress('left', 48, 12));
+  assert.equal(calls.at(-1).space, 1);
+  await runtime.press('\x1b[B');
+  assert.equal(calls.at(-1).space, 0.95);
+  assert.equal(runtime.model.focus.active, 'studio');
+  await runtime.press('\t');
+  assert.equal(runtime.model.focus.active, 'main');
+  await runtime.press(' ');
+  await runtime.press('\x1b[A');
+  assert.equal(calls.at(-1).space, 0.95);
+  await runtime.press('i');
+  await runtime.press('x');
+  await runtime.press('\x1b[19~');
+  assert.equal(runtime.model.focus.active, 'studio');
+  await runtime.press(' ');
+  assert.equal(calls.at(-1), 'stop');
+  await runtime.press('\x1b');
+  await runtime.press('y');
+  assert.equal(runtime.model.text, 'xy');
+});

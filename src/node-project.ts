@@ -100,6 +100,12 @@ export class Project {
   private host: ReturnType<typeof session> | undefined;
 
   read() { return this.enqueue(); }
+  async readAttachment(path: string, revision: number): Promise<string> {
+    const [row] = await this.transact('human:local', [{ op: 'read', path, revision }]);
+    const text = object(row)?.['text'];
+    if (typeof text !== 'string') throw new Error('Echo did not return attachment text.');
+    return text;
+  }
   contribute(change: Collaboration) { return this.change('human:local', change); }
   change(actor: string, change: Change, invocation = '') { return this.enqueue({ actor, change, invocation }); }
 

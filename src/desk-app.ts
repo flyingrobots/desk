@@ -1,3 +1,4 @@
+import { ProjectEditor, type OpenEditor, type EditorEvent } from './ui/project-editor.js';
 import type { Collaboration, ProjectState } from './project.js';
 import { avatarButtons, drawProject, initialProject, paintButtons, projectRows, type ProjectPanel } from './ui/project-drawer.js';
 import { isToolCommand, TOOL_HELP } from './pure-tool-protocol.js';
@@ -24,7 +25,7 @@ import { createWorkspaceSurface, lowerWorkspace, splitDraft } from './ui/bijou-w
 import { drawDebugPalette, openDebugPalette, updateDebugPalette, type DeskView } from './ui/debug-palette.js';
 import { drawThemePlayground, scrollThemePlayground } from './ui/theme-playground.js';
 import {
-  drawSynthStudioDrawer, initialSynthStudio, slideSynthStudio, type SynthStudioState,
+  controls, mixerLayout, studioVisibleHeight, drawSynthStudioDrawer, initialSynthStudio, slideSynthStudio, type SynthStudioState,
 } from './ui/synth-studio-drawer.js';
 import {
   createHistoryRenderer, historyKey, historyMouse, historyWidths, initialHistoryPanel, resizeHistory,
@@ -45,8 +46,8 @@ const SPEECH_START_IMPULSE = 12;
 
 type SpeechEvent = { type: 'speech.caption'; id: number; text: string }
   | { type: 'speech.level'; id: number; level: number | null; progress?: number | undefined } | { type: 'speech.done'; id: number; error?: string } | { type: 'speech.setup'; service?: Speech };
-type Message = { type: 'studio.track_ended'; error?: string | undefined } | { type: 'project.snapshot'; saving?: boolean; state?: ProjectState; error?: string } | { type: 'terminal.paste'; text: string } | { type: 'chat.snapshot'; snapshot: RecordSnapshot } | SpeechEvent | DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot };
-type InputAction = KeyMsg | 'open-editor' | 'close-editor';
+type Message = EditorEvent | { type: 'studio.track_ended'; error?: string | undefined } | { type: 'project.snapshot'; saving?: boolean; state?: ProjectState; error?: string } | { type: 'terminal.paste'; text: string } | { type: 'chat.snapshot'; snapshot: RecordSnapshot } | SpeechEvent | DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot };
+type InputAction = KeyMsg | 'open-editor' | 'close-editor' | 'studio' | 'jim';
 
 interface Model {
   columns: number;
@@ -98,8 +99,10 @@ function drawerLayout(columns: number, settings: SettingsPanel, history: History
 
 export function createDeskApp(
   ctx: BijouContext, engine: DeskEngine, readHistory: ReadHistory = async () => ({ status: 'missing' }),
-  agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0, readChat: () => Promise<RecordSnapshot> = async () => ({ status: 'missing' }), readPaste?: ReadPaste, ambient?: AmbientPort,
+  agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0, readChat: () => Promise<RecordSnapshot> = async () => ({ status: 'missing' }), readPaste?: ReadPaste, ambient?: AmbientPort, openJim?: OpenEditor,
 ): App<Model, Message> {
+  let editor: ProjectEditor | undefined;
+  let beforeJim = initialViewFocus.active;
   const renderWorkspace = lowerWorkspace();
   let activeContext = settingsContext(ctx, initialSettings.light);
   let fpsElapsed = 0;
@@ -218,7 +221,10 @@ export function createDeskApp(
       settings = { ...settings, speechStatus: undefined };
     }
     if (settings.ambientMusic !== model.settings.ambientMusic) {
-      if (settings.ambientMusic) ambient?.start();
+      if (settings.ambientMusic) {
+        ambient?.start();
+        if (model.studio.mix) ambient?.setParams(model.studio.mix);
+      }
       else ambient?.stop();
     }
     if (settings.light !== model.settings.light) activeContext = settingsContext(ctx, settings.light);
@@ -228,6 +234,24 @@ export function createDeskApp(
     renderedFrames = 0;
     return { ...model, settings, focus, fps: settings.fpsVisible ? 0 : undefined };
   }
+  function togglePlayback(model: Model): Model {
+    if (model.studio.customTrackPlaying) {
+      ambient?.stopTrack?.();
+      return { ...model, studio: { ...model.studio, customTrackPlaying: false, patches: undefined,
+        spec: { ...model.studio.spec, activeTrackName: initialSynthStudio.spec.activeTrackName } } };
+    }
+    if (model.settings.ambientMusic === undefined) return model;
+    return applySettings(model, { ...model.settings, ambientMusic: !model.settings.ambientMusic });
+  }
+
+  function adjustMixer(model: Model, index: number, value: number): Model {
+    const control = controls[index];
+    if (!control) return model;
+    const params = { [control.field]: Math.max(0, Math.min(1, Math.round(value * 100) / 100)) };
+    ambient?.setParams(params);
+    return { ...model, studio: { ...model.studio, mixer: index, mix: { ...model.studio.mix, ...params } } };
+  }
+
   const input = createInputStack<KeyMsg, InputAction>();
   input.push({
     handle(msg) {
@@ -314,7 +338,7 @@ export function createDeskApp(
     }, [launch]];
   }
 
-  return {
+  const app: App<Model, Message> = {
     init: () => {
       warmSpeech(speech?.engines[0]);
       if (ambient?.available) ambient.start();
@@ -336,7 +360,7 @@ export function createDeskApp(
       }, [(emit) => engine.subscribeToDraft(event => {
         latestDraft = event;
         emit(event);
-      }), (emit) => readPaste?.((text) => emit({ type: 'terminal.paste', text })), () => ({ dispose: () => { activeAgent?.dispose(); speechLifetime.abort(); ambient?.stop(); } })]];
+      }), (emit) => readPaste?.((text) => emit({ type: 'terminal.paste', text })), () => ({ dispose: () => { editor?.dispose(); activeAgent?.dispose(); speechLifetime.abort(); ambient?.stop(); } })]];
     },
     update: (msg, model) => {
       // A burst of input can precede delivery of queued draft.changed events.
@@ -344,6 +368,27 @@ export function createDeskApp(
       if (latestDraft && (model.text !== latestDraft.text || model.basis !== latestDraft.basis)) {
         model = { ...model, text: latestDraft.text, basis: latestDraft.basis,
           cursor: Math.min(model.cursor, latestDraft.text.length) };
+      }
+      if (msg.type === 'jim.changed') return [{ ...model }, []];
+      if (editor && model.focus.active === 'jim') {
+        if (isKeyMsg(msg) && input.dispatch(msg) === 'jim') {
+          const result = editor.key(msg, model.columns, model.rows);
+          if (result === 'close') {
+            editor.dispose();
+            editor = undefined;
+            const restored = dismissView(model.focus, 'jim');
+            const focus = restored.stack.includes(beforeJim) ? focusView(restored, beforeJim) : restored;
+            return [{ ...model, focus }, model.project.open ? [refreshProject()] : []];
+          }
+          return [{ ...model }, result ? [result] : []];
+        }
+        if (msg.type === 'terminal.paste') {
+          editor.pasteNotice();
+          return [{ ...model }, []];
+        }
+        if (isMouseMsg(msg)) return [model, []];
+        if (isResizeMsg(msg)) editor.resize(msg.columns, msg.rows);
+        if (isPulseMsg(msg)) editor.pulse(msg.dt);
       }
       if (isPulseMsg(msg)) {
         const commands: Cmd<Message>[] = [];
@@ -549,11 +594,13 @@ export function createDeskApp(
             case 'ambient.start':
               pendingTrack = undefined;
               ambient?.start();
+              if (nextStudio.mix) ambient?.setParams(nextStudio.mix);
               if (nextSettings.ambientMusic !== undefined) nextSettings = { ...nextSettings, ambientMusic: true };
               nextStudio = { ...nextStudio, customTrackPlaying: false };
               break;
             case 'ambient.set':
               ambient?.setParams(action.params);
+              nextStudio = { ...nextStudio, mix: { ...nextStudio.mix, ...action.params } };
               break;
             case 'studio.enter':
               nextStudio = {
@@ -604,7 +651,10 @@ export function createDeskApp(
         if (msg.error) streams.set(run.id, ((streams.get(run.id) ?? '') + '\n' + msg.error).slice(-AGENT_OUTPUT_LIMIT));
         const view = msg.error !== undefined && !model.project.open && model.view === 'workspace' ? 'agent-output' : model.view;
         return [{
-          ...model, view, settings: nextSettings, studio: nextStudio, project: { ...model.project, streams }, flash: flash === undefined ? model.flash : { ...flash, ...(commands.length && engine ? { speechId, voice: engine } : {}) },
+          ...model, view, settings: nextSettings, studio: nextStudio,
+          focus: !nextStudio.spec.visible ? dismissView(model.focus, 'studio')
+            : !model.studio.spec.visible && model.focus.active === 'main' && model.editorLayer === undefined && view === 'workspace'
+              ? focusView(model.focus, 'studio') : model.focus, project: { ...model.project, streams }, flash: flash === undefined ? model.flash : { ...flash, ...(commands.length && engine ? { speechId, voice: engine } : {}) },
           reactionAge: run.tool === 'agent' || msg.error !== undefined || (flash && !commands.length) ? 0 : undefined,
           agentRun: { ...run, running: false, error: msg.error },
         }, commands];
@@ -651,6 +701,23 @@ export function createDeskApp(
         const inWorkspace = msg.col >= layout.inset && msg.col < layout.inset + layout.workspace;
         if (inWorkspace && model.view === 'workspace' && click) {
           const col = msg.col - layout.inset;
+          const height = studioVisibleHeight(model.rows, model.studio);
+          if (model.studio.spec.visible && msg.row < height) {
+            model = { ...model, focus: focusView(model.focus, 'studio') };
+            if (msg.row === 1 && col >= 2 && col <= 8) return [togglePlayback(model), []];
+            if (msg.row === 1 && col >= layout.workspace - 5) {
+              return [{ ...model, focus: dismissView(model.focus, 'studio'), studio: { ...model.studio, spec: { ...model.studio.spec, visible: false } } }, []];
+            }
+            if (model.studio.spec.showMeters && !model.studio.customTrackPlaying && msg.row === height - 2 && layout.workspace >= 28) {
+              for (const [index, item] of mixerLayout(layout.workspace).entries()) {
+                if (col >= item.left && col < item.start + item.size) {
+                  if (col < item.start) return [{ ...model, studio: { ...model.studio, mixer: index } }, []];
+                  return [adjustMixer(model, index, (col - item.start) / Math.max(1, item.size - 1)), []];
+                }
+              }
+            }
+            return [model, []];
+          }
           const button = avatarButtons(layout.workspace, model.rows, buttonAgents).find(b =>
             b.top === msg.row && col >= b.left && col < b.left + b.label.length);
           if (button) return toggleProject(model, button.agent);
@@ -728,6 +795,14 @@ export function createDeskApp(
           agentRun: model.agentRun === undefined ? undefined : { ...model.agentRun, running: false, error: 'Stopped' },
         }, []];
       }
+      if (msg.key === 'f9' && !msg.ctrl && !msg.alt && active !== 'palette') {
+        if (!agents?.project || !openJim || model.project.saving) {
+          return [{ ...model, flash: { text: 'Project editor unavailable', age: 0, duration: 4 } }, []];
+        }
+        beforeJim = active;
+        editor = new ProjectEditor(agents.project, openJim);
+        return [{ ...model, focus: focusView(model.focus, 'jim') }, [editor.load()]];
+      }
       if (msg.key === 'f7') return toggleProject(model, model.agentRun?.id ?? model.settings.agent ?? 'codex');
       if (msg.key === 'escape' && model.editorLayer === undefined && model.project.open && active === 'main') {
         return [{ ...model, project: { ...model.project, open: false } }, []];
@@ -746,8 +821,9 @@ export function createDeskApp(
         return [{ ...model, settings: { ...model.settings, open }, focus }, []];
       }
       if (!msg.ctrl && !msg.alt && !msg.shift && msg.key === 'f8') {
-        const visible = !model.studio.spec.visible;
-        return [{ ...model, studio: { ...model.studio, spec: { ...model.studio.spec, visible } } }, []];
+        const visible = active !== 'studio';
+        const focus = visible ? focusView(model.focus, 'studio') : dismissView(model.focus, 'studio');
+        return [{ ...model, focus, view: 'workspace', studio: { ...model.studio, spec: { ...model.studio.spec, visible } } }, []];
       }
       if (!msg.ctrl && !msg.alt && !msg.shift && msg.key === 'f5') {
         return [{
@@ -848,17 +924,26 @@ export function createDeskApp(
         }, []];
       }
 
-      if (model.studio.spec.visible && model.editorLayer === undefined && !msg.ctrl && !msg.alt) {
+      if (active === 'studio' && input.dispatch(msg) === 'studio') {
+        if (msg.ctrl || msg.alt) return [model, []];
+        if (msg.key === 'i') return [openEditor(model), []];
         if (msg.key === 'escape') {
-          return [{ ...model, studio: { ...model.studio, spec: { ...model.studio.spec, visible: false } } }, []];
+          return [{ ...model, focus: dismissView(model.focus, 'studio'), studio: { ...model.studio, spec: { ...model.studio.spec, visible: false } } }, []];
         }
-        if ((msg.key === 'space' || msg.key === ' ') && model.studio.customTrackPlaying) {
-          ambient?.stopTrack?.();
-          return [{ ...model, studio: { ...model.studio, customTrackPlaying: false } }, []];
+        if (msg.key === 'space' || msg.key === ' ') return [togglePlayback(model), []];
+        if (!model.studio.customTrackPlaying && model.studio.spec.showMeters) {
+          const index = model.studio.mixer ?? 0;
+          if (msg.key === 'left' || msg.key === 'right') {
+            const mixer = (index + (msg.key === 'left' ? -1 : 1) + controls.length) % controls.length;
+            return [{ ...model, studio: { ...model.studio, mixer } }, []];
+          }
+          const control = controls[index];
+          if (control && (msg.key === 'up' || msg.key === 'down')) {
+            const value = model.studio.mix?.[control.field] ?? ambient?.telemetry?.()?.[control.field] ?? control.initial;
+            return [adjustMixer(model, index, value + (msg.key === 'up' ? 0.05 : -0.05)), []];
+          }
         }
-        if ((msg.key === 'space' || msg.key === ' ') && model.settings.ambientMusic !== undefined) {
-          return [applySettings(model, { ...model.settings, ambientMusic: !model.settings.ambientMusic }), []];
-        }
+        return [model, []];
       }
       if (model.view === 'agent-output') {
         if (msg.key === 'escape' && model.editorLayer === undefined) return [{ ...model, view: 'workspace' }, []];
@@ -920,6 +1005,7 @@ export function createDeskApp(
       }]];
     },
     view: (model) => {
+      if (editor && model.focus.active === 'jim') return editor.draw(activeContext, model.columns, model.rows);
       if (model.fps !== undefined) renderedFrames += 1;
       const { columns, rows, text, cursor, editorLayer } = model;
       const layout = drawerLayout(columns, model.settings, model.history, model.project);
@@ -964,6 +1050,7 @@ export function createDeskApp(
       if (model.studio.progress > 0 && model.view === 'workspace') {
         const studioSurface = drawSynthStudioDrawer(activeContext, layout.workspace, rows, {
           ...model.studio,
+          focused: model.focus.active === 'studio',
           light: model.settings.light,
           elapsed: model.starTime,
           ambientActive: model.settings.ambientMusic ?? false,
@@ -1039,11 +1126,31 @@ export function createDeskApp(
       }
       if (rows > 0 && columns > 0) {
         // Keep the top edge on the workspace background as drawers enter and leave.
-        screen.fill({ char: ' ', bg: activeContext.surface('primary').bg }, 0, 0, columns, 1, { bg: true });
+        if (!model.studio.progress) screen.fill({ char: ' ', bg: activeContext.surface('primary').bg }, 0, 0, columns, 1, { bg: true });
       }
       if (layout.history.visible === 0) renderHistory(activeContext, initialHistoryPanel, 0, 0);
       return model.focus.active === 'palette' && model.palette !== undefined
         ? drawDebugPalette(activeContext, screen, model.palette) : screen;
+    },
+  };
+
+  // Keep modal bindings above text entry only while the corresponding view owns focus.
+  let layer: number | undefined;
+  return {
+    ...app,
+    update(msg, model) {
+      const [updated, commands] = app.update(msg, model);
+      let next = updated;
+      if (editor && model.focus.active === 'jim' && next.focus.active !== 'jim') {
+        next = { ...next, focus: focusView(next.focus, 'jim') };
+      }
+      const active = next.focus.active;
+      if (active !== model.focus.active) {
+        if (layer !== undefined) input.remove(layer);
+        layer = active === 'studio' || active === 'jim'
+          ? input.push({ handle: () => active }, { name: active }) : undefined;
+      }
+      return [next, commands];
     },
   };
 }

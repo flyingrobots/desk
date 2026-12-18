@@ -33,5 +33,6 @@ export interface ProjectState {
 }
 export interface ProjectPort {
   read(): Promise<ProjectState>;
+  readAttachment(path: string, revision: number): Promise<string>;
   contribute(change: Collaboration): Promise<ProjectState>;
 }

@@ -1,5 +1,5 @@
-import { boxSurface, createSurface, stringToSurface, type BijouContext, type Surface } from '@flyingrobots/bijou';
-import type { AmbientTelemetry } from '../node-ambient.js';
+import { clipToWidth, sanitizePlainTerminalText, boxSurface, createSurface, stringToSurface, type BijouContext, type Surface } from '@flyingrobots/bijou';
+import type { AmbientSettings, AmbientTelemetry } from '../node-ambient.js';
 import { drawBrailleWaveform } from './braille-waveform.js';
 import { drawerProgress, drawerVisibleWidth } from './drawer-motion.js';
 
@@ -27,6 +27,9 @@ export interface SynthStudioState {
   readonly ambientActive: boolean;
   readonly composing?: boolean | undefined;
   readonly looping?: boolean;
+  readonly focused?: boolean;
+  readonly mixer?: number;
+  readonly mix?: Partial<AmbientSettings>;
   readonly customTrackPlaying?: boolean | undefined;
   readonly patches?: readonly StudioPatchSummary[] | undefined;
   readonly telemetry?: AmbientTelemetry | undefined;
@@ -61,6 +64,24 @@ export function studioVisibleHeight(rows: number, state: SynthStudioState): numb
   return drawerVisibleWidth(target, state.progress);
 }
 
+export const controls = [
+  { field: 'bassWeight', label: 'BASS', initial: 0.85 },
+  { field: 'space', label: 'SPACE', initial: 0.80 },
+  { field: 'brightness', label: 'BRIGHT', initial: 0.35 },
+  { field: 'tension', label: 'TENSION', initial: 0.25 },
+] as const;
+
+export function mixerLayout(width: number) {
+  const span = Math.floor((width - 4) / controls.length);
+  return controls.map(({ label }, index) => {
+    const left = 2 + span * index;
+    const caption = span >= 13 ? label : label.slice(0, 1);
+    const start = left + caption.length + 2;
+    const size = Math.max(1, span - caption.length - 3);
+    return { left, caption, start, size };
+  });
+}
+
 const CHORDS = ['Dm9', 'Fmaj9', 'Gm7/9', 'Am11'] as const;
 const ORBITAL_PHASES = ['◐', '◓', '◑', '◒'] as const;
 
@@ -77,7 +98,7 @@ function stepPatternBar(beatIndex: number, channel: number, width: number): stri
 function meterBar(value: number, width: number): string {
   const clamped = Math.max(0, Math.min(1, value));
   const filled = Math.round(clamped * width);
-  return '█'.repeat(filled) + '░'.repeat(Math.max(0, width - filled));
+  return '━'.repeat(filled) + '─'.repeat(Math.max(0, width - filled));
 }
 
 function fallbackWave(elapsed: number, bpm: number): number[] {
@@ -102,7 +123,7 @@ export function drawSynthStudioDrawer(
   const visibleRows = studioVisibleHeight(maxRows, state);
   if (visibleRows <= 1 || width < 16) return undefined;
 
-  const primary = ctx.surface('primary');
+  const primary = ctx.surface('secondary');
   const bg = primary.bg ?? (state.light ? '#F5F2EB' : '#1E2228');
   const accent = ctx.semantic('accent').hex;
   const muted = ctx.surface('muted').hex;
@@ -124,12 +145,20 @@ export function drawSynthStudioDrawer(
         : 'PAUSED';
 
   const innerW = Math.max(12, width - 2);
-  const innerH = Math.max(2, visibleRows - 2);
+  const innerH = Math.max(1, visibleRows - 2);
   const body = createSurface(innerW, innerH);
-  body.fill({ char: ' ', bg });
-
-  const header = ` ${orb} ${state.spec.activeTrackName}  ·  ${status}  ·  ${bpm.toFixed(0)} BPM  ·  BAR ${String(bar).padStart(2, '0')}:${beat}  ·  ${chord}`;
-  body.blit(stringToSurface(header.slice(0, innerW), innerW, 1), 0, 0);
+  body.fill({ char: ' ', fg: primary.hex, bg });
+  function paint(x: number, y: number, text: string, color = primary.hex, limit = innerW - x) {
+    if (limit <= 0 || x >= innerW || y >= innerH) return;
+    const row = stringToSurface(clipToWidth(sanitizePlainTerminalText(text), limit), limit, 1);
+    row.fill({ char: ' ', fg: color, bg }, 0, 0, limit, 1, { fg: true, bg: true });
+    body.blit(row, x, y);
+  }
+  const transport = state.customTrackPlaying ? '[Stop]' : state.ambientActive ? '[Pause]' : '[Play]';
+  paint(1, 0, transport, accent);
+  paint(10, 0, `${orb} ${state.spec.activeTrackName}  ·  ${status}  ·  ${bpm.toFixed(0)} BPM`
+    + (state.customTrackPlaying ? '' : `  ·  BAR ${bar}:${beat}  ·  ${chord}`), primary.hex, innerW - 15);
+  paint(innerW - 4, 0, '[×]', muted);
 
   const activeAudio = state.ambientActive || Boolean(state.customTrackPlaying);
   let rowCursor = 1;
@@ -152,39 +181,50 @@ export function drawSynthStudioDrawer(
 
   if (state.spec.showTracks && rowCursor + 2 <= innerH) {
     const waveNames = ['Sine', 'Triangle', 'WarmSaw', 'Pulse', 'FmBell', 'SubReese', 'Kick', 'Snare', 'Hat', 'Rim'];
-    const seqW = Math.max(8, Math.min(16, innerW - 42));
-    const tracks = state.patches && state.patches.length > 0
-      ? state.patches.slice(0, 3).map((p, idx) => {
-        const name = waveNames[p.waveform] ?? 'Synth';
-        const level = idx === 0 ? (t?.bassWeight ?? 0.85) : idx === 1 ? (t?.space ?? 0.8) : (t?.intensity ?? 0.65);
-        return `CH ${idx} · ${name.padEnd(8)} ${String(Math.round(p.cutoffHz)).padStart(4)}Hz  ${meterBar(level, 6)}  ${stepPatternBar(stepTick, idx, seqW)}`;
-      })
-      : [
-        `CH 0 · SubReese  280Hz  ${meterBar(t?.bassWeight ?? 0.85, 6)}  ${stepPatternBar(stepTick, 0, seqW)}`,
-        `CH 1 · Triangle 1100Hz  ${meterBar(t?.space ?? 0.80, 6)}  ${stepPatternBar(stepTick, 1, seqW)}`,
-        `CH 2 · FmBell   2800Hz  ${meterBar(t?.intensity ?? 0.65, 6)}  ${stepPatternBar(stepTick, 2, seqW)}`,
-      ];
-    for (const line of tracks) {
+    const seqW = 16;
+    const spacing = ' '.repeat(Math.max(0, Math.min(5, Math.floor((innerW - 50) / seqW))));
+    const pattern = (index: number) => stepPatternBar(stepTick, index, seqW).split('').join(spacing);
+    const tracks = state.customTrackPlaying && state.patches?.length ? state.patches.slice(0, 3) : [
+      { waveform: 5, cutoffHz: 280 }, { waveform: 1, cutoffHz: 1100 }, { waveform: 4, cutoffHz: 2800 },
+    ];
+    const levels = [t?.bassWeight ?? 0.85, t?.space ?? 0.80, t?.intensity ?? 0.65];
+    for (const [index, patch] of tracks.entries()) {
       if (rowCursor >= innerH - (state.spec.showMeters ? 1 : 0)) break;
-      body.blit(stringToSurface(line.slice(0, innerW), innerW, 1), 1, rowCursor);
+      const name = waveNames[patch.waveform] ?? 'Synth';
+      const cutoff = String(Math.round(patch.cutoffHz)).padStart(5);
+      paint(1, rowCursor, `CH ${index} · ${name.padEnd(8)} ${cutoff}Hz`, primary.hex);
+      if (!state.customTrackPlaying) {
+        paint(26, rowCursor, meterBar(levels[index] ?? 0, 6), muted, 6);
+        paint(34, rowCursor, pattern(index), accent);
+      }
       rowCursor += 1;
     }
   }
 
   if (state.spec.showMeters && rowCursor < innerH) {
-    const barW = Math.max(4, Math.min(10, Math.floor((innerW - 44) / 4)));
-    const meters = [
-      `BASS ${meterBar(t?.bassWeight ?? 0.85, barW)}`,
-      `SPACE ${meterBar(t?.space ?? 0.80, barW)}`,
-      `BRIGHT ${meterBar(t?.brightness ?? 0.35, barW)}`,
-      `TENSION ${meterBar(t?.tension ?? 0.25, barW)}`,
-    ].join('  ');
-    body.blit(stringToSurface(meters.slice(0, innerW), innerW, 1), 1, innerH - 1);
+    if (state.customTrackPlaying) {
+      paint(1, innerH - 1, state.looping ? 'Loop active  ·  Space to stop' : 'Space to stop', accent);
+    } else if (width >= 28) {
+      const layout = mixerLayout(width);
+      controls.forEach(({ field, initial }, index) => {
+        const item = layout[index];
+        if (!item) return;
+        const { left, caption, start, size } = item;
+        const selected = state.focused !== false && index === (state.mixer ?? 0);
+        const level = state.mix?.[field] ?? t?.[field] ?? initial;
+        const filled = Math.round(level * size);
+        paint(left - 1, innerH - 1, (selected ? '›' : ' ') + caption, selected ? accent : primary.hex, caption.length + 1);
+        paint(start - 1, innerH - 1, '━'.repeat(filled), selected ? accent : ctx.semantic('success').hex, filled);
+        paint(start - 1 + filled, innerH - 1, '─'.repeat(size - filled), muted, size - filled);
+      });
+    }
   }
 
-  return boxSurface(body, {
+  const panel = boxSurface(body, {
     ctx,
-    title: `${state.spec.title} · Space: ${state.customTrackPlaying ? 'Stop track' : 'Play/Pause'} · F8: Close`,
+    title: state.focused === false ? `${state.spec.title} · F8: Focus` : `${state.spec.title} · Space: ${state.customTrackPlaying ? 'Stop track' : 'Play/Pause'} · F8: Close${!state.customTrackPlaying && width >= 84 ? ' · ← → Select · ↑ ↓ Adjust' : ''}`,
     width,
   });
+  panel.fill({ char: ' ', bg }, 0, 0, width, panel.height, { bg: true });
+  return panel;
 }

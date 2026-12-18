@@ -14,6 +14,14 @@ letter and use up to 32 lowercase letters, digits and hyphens. The tool
 shelf and chat log are shared across projects. Use `DESK_CHAT_LOG` for a
 separate conversation. Changing projects leaves shared history visible.
 
+## Explore files and edit with Jim
+
+Press **F9** to list the latest project attachments. Use **↑** and **↓** to select a file, **r** to refresh and **Enter** to open the selected revision in [Jim](https://github.com/flyingrobots/jim). The editor needs a built Jim checkout at `~/git/jim` or an absolute path in `DESK_JIM_ROOT`. Run `npm ci` and `npm run build` in Jim if its build is missing.
+
+Files owned by a Kitten open read-only. In the explorer, press **f**, enter a new project path and press **Enter** to fork the selected revision. When the prompt supplies the `.ambyte` suffix, enter just the name.
+
+Jim edits one in-memory copy. Press **i** to insert and **Esc** to return to normal mode. **F10** or **Ctrl+S** publishes the draft through Echo against the revision you opened. Jim’s own `:w` cannot publish a Desk revision. A conflicting save keeps the draft open. **F9** returns to the explorer and asks for a second press before discarding changes. Press **F9** again to return to Desk. This integration accepts keyboard input only and does not support bracketed paste.
+
 ## Share a tool
 
 [Prepare the local toolchain](#prepare-the-local-toolchain) and [configure both agents](../kittens/README.md). Ask in ordinary chat. For example, try these in separate turns.
