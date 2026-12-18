@@ -72,6 +72,7 @@ export interface Agents {
   readonly toolShelf?: () => Promise<string>;
   start(profile: AgentProfile, prompt: string, emit: (event: AgentEvent) => void, priorTurn?: string, required?: boolean): { dispose(): void; turnId?: string };
   bid?(profile: AgentProfile, prompt: string, priorTurn?: string): AgentBid;
+  recordUserTurn?(prompt: string, agent?: string): Promise<string>;
 }
 
 export interface AgentRun {

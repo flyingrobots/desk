@@ -227,3 +227,177 @@ test('Full chat history is preserved and DESK_CHAT_SEARCH returns matching entri
   assert.equal(ended.error, undefined);
   assert.equal(ended.response, 'Found: Secret launch code: nebula-42');
 });
+
+test('Bid & call enforces MAX_OPEN_FLOOR_REPLIES even when three agents leave extra raised hands', async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'agy', 'local'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  const spoken = [];
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    bid() {
+      return { promise: Promise.resolve({ hand: true }), dispose() {} };
+    },
+    start(profile, _prompt, emit, priorTurn) {
+      spoken.push(profile.id);
+      emit({ type: 'agent.ended', response: `Reply ${spoken.length}` });
+      return { turnId: priorTurn ?? 'turn-3-agents', dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  for (const key of 'ihello\r') await runtime.press(key);
+  await runtime.settle();
+  for (let i = 0; i < 12; i += 1) {
+    await runtime.pulse(4);
+    await runtime.settle();
+  }
+  assert.equal(spoken.length, 6);
+  assert.deepEqual(runtime.model.raisedHands, []);
+});
+
+test('Switching away from Parallel via F4 clears pending parallelQueue so Turn-taking does not stall', async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  const pending = new Map();
+  const started = [];
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    start(profile, prompt, emit) {
+      started.push({ id: profile.id, prompt });
+      if (prompt === 'first') {
+        pending.set(profile.id, emit);
+      } else {
+        emit({ type: 'agent.ended', response: 'Second turn reply' });
+      }
+      return { turnId: `turn-${started.length}`, dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  await runtime.press('\x1b[14~');
+  assert.equal(runtime.model.floorMode, 'parallel');
+
+  for (const key of 'ifirst\r') await runtime.press(key);
+  await runtime.settle();
+  pending.get('codex')({ type: 'agent.ended', response: 'First ready' });
+  pending.get('agy')({ type: 'agent.ended', response: 'Queued second ready' });
+  await runtime.settle();
+  assert.deepEqual(runtime.model.raisedHands, ['agy']);
+
+  // Cycle F4 twice: parallel -> call -> rotation
+  await runtime.press('\x1b[14~');
+  await runtime.press('\x1b[14~');
+  assert.equal(runtime.model.floorMode, 'rotation');
+  assert.deepEqual(runtime.model.raisedHands, []);
+
+  // Wait for flash to expire, then submit a new prompt in rotation mode
+  await runtime.pulse(6);
+  await runtime.settle();
+  for (const key of 'isecond\r') await runtime.press(key);
+  await runtime.settle();
+  assert.equal(runtime.model.queuedMessages.length, 0);
+  assert.ok(started.some((entry) => entry.prompt === 'second'));
+});
+
+test('Parallel queue mode surfaces agent failures via streams, toast, and error view when all fail', async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  const pending = new Map();
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    start(profile, _prompt, emit) {
+      pending.set(profile.id, emit);
+      return { turnId: 'parallel-err', dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  await runtime.press('\x1b[14~');
+  assert.equal(runtime.model.floorMode, 'parallel');
+
+  for (const key of 'ihello\r') await runtime.press(key);
+  await runtime.settle();
+  pending.get('codex')({ type: 'agent.ended', error: 'codex endpoint unreachable' });
+  pending.get('agy')({ type: 'agent.ended', error: 'agy endpoint unreachable' });
+  await runtime.settle();
+
+  assert.match(runtime.model.project.streams.get('codex') ?? '', /codex endpoint unreachable/u);
+  assert.match(runtime.model.project.streams.get('agy') ?? '', /agy endpoint unreachable/u);
+  assert.equal(runtime.model.view, 'agent-output');
+  assert.equal(runtime.model.agentRun?.error, 'agy endpoint unreachable');
+});
+
+test('Bid & Call modes persist user turn before bidding even if all agents pass', async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  const recorded = [];
+  const bidPriorTurns = [];
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    async recordUserTurn(prompt) {
+      recorded.push(prompt);
+      return 'persisted-turn-1';
+    },
+    bid(_profile, _prompt, priorTurn) {
+      bidPriorTurns.push(priorTurn);
+      return { promise: Promise.resolve({ hand: false }), dispose() {} };
+    },
+    start() {
+      throw new Error('should not start when all agents pass');
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  for (const key of 'iunanswered prompt\r') await runtime.press(key);
+  await runtime.settle();
+  assert.deepEqual(recorded, ['unanswered prompt']);
+  assert.deepEqual(bidPriorTurns, ['persisted-turn-1', 'persisted-turn-1']);
+});
+
+test('Ctrl+X still stops active work while F9 project editor is focused', async (t) => {
+  const ctx = initDefaultContext();
+  let disposed = false;
+  const project = {
+    async read() { return { files: [], history: [], ticks: [] }; },
+    async contribute() { return { files: [], history: [], ticks: [] }; },
+  };
+  const openJim = () => ({
+    key() {},
+    draw() { return []; },
+    resize() {},
+    dispose() {},
+  });
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles: [{ id: 'codex', command: 'codex', args: [], input: 'stdin' }],
+    defaultAgent: 'codex',
+    project,
+    start() {
+      return { turnId: 'run-1', dispose() { disposed = true; } };
+    },
+  }, [], undefined, 0, undefined, undefined, undefined, openJim), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  // Switch to rotation mode and start an agent run that stays running
+  await runtime.press('\x1b[14~');
+  await runtime.press('\x1b[14~');
+  await runtime.press('\x1b[14~');
+  for (const key of 'ihello\r') await runtime.press(key);
+  await runtime.settle();
+  assert.equal(runtime.model.agentRun?.running, true);
+
+  // Open F9 project editor
+  await runtime.press('\x1b[20~');
+  await runtime.settle();
+  assert.equal(runtime.model.focus.active, 'jim');
+
+  // Ctrl+X must cancel the active agent run even while focused in Jim
+  await runtime.press('\x18');
+  await runtime.settle();
+  assert.equal(disposed, true);
+  assert.equal(runtime.model.agentRun?.running, false);
+  assert.equal(runtime.model.agentRun?.error, 'Stopped');
+});

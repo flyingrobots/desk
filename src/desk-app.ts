@@ -171,6 +171,26 @@ export function createDeskApp(
     parallelQueue = [];
   }
 
+  function stopActiveWork(model: Model): [Model, Cmd<Message>[]] {
+    const busy = model.agentRun?.running || model.flash?.speechId !== undefined
+      || followUp !== undefined || model.queuedMessages.length > 0
+      || model.raisedHands.length > 0 || bidHandles.length > 0 || parallelHandles.size > 0 || parallelQueue.length > 0;
+    if (!busy) return [model, []];
+    activeGeneration += 1;
+    clearFloorState();
+    followUp = undefined;
+    exchange = undefined;
+    earthlingNext = false;
+    activeAgent?.dispose();
+    activeAgent = undefined;
+    speechLifetime.abort();
+    speechLifetime = new AbortController();
+    return [{
+      ...model, queuedMessages: [], raisedHands: [], flash: undefined, speechLevel: undefined, reactionAge: 0,
+      agentRun: model.agentRun === undefined ? undefined : { ...model.agentRun, running: false, error: 'Stopped' },
+    }, []];
+  }
+
   function startBidCmd(
     candidates: readonly AgentProfile[],
     settings: SettingsPanel,
@@ -411,7 +431,25 @@ export function createDeskApp(
         const submitted = engine.dispatch({ type: 'prompt.submit', text: prompt });
         if (submitted === undefined) return { type: 'agent.ended', error: 'Rust declined the prompt.' };
         if (clearDraft) engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
-        exchange = { prompt: submitted.text, first: '', replies: 0, spoken: new Set() };
+        const currentExchange: NonNullable<typeof exchange> = { prompt: submitted.text, first: '', replies: 0, spoken: new Set() };
+        exchange = currentExchange;
+        if (agents.recordUserTurn !== undefined) {
+          const round = ++bidRound;
+          let cancelled = false;
+          bidHandles = [{ dispose() { cancelled = true; } }];
+          void agents.recordUserTurn(submitted.text).then(
+            (turnId) => {
+              if (cancelled || round !== bidRound || exchange !== currentExchange) return;
+              currentExchange.priorTurn = turnId;
+              startBidCmd(profiles, model.settings, submitted.text, turnId)(emit, capabilities);
+            },
+            () => {
+              if (cancelled || round !== bidRound || exchange !== currentExchange) return;
+              startBidCmd(profiles, model.settings, submitted.text, undefined)(emit, capabilities);
+            },
+          );
+          return undefined;
+        }
         return startBidCmd(profiles, model.settings, submitted.text, undefined)(emit, capabilities);
       };
       return [baseModel, [bidCmd]];
@@ -626,6 +664,8 @@ export function createDeskApp(
           cursor: Math.min(model.cursor, latestDraft.text.length) };
       }
       if (msg.type === 'jim.changed') return [{ ...model }, []];
+      if (isKeyMsg(msg) && msg.ctrl && msg.key === 'c') return [model, [quit()]];
+      if (isKeyMsg(msg) && msg.ctrl && msg.key === 'x') return stopActiveWork(model);
       if (editor && model.focus.active === 'jim') {
         if (isKeyMsg(msg) && input.dispatch(msg) === 'jim') {
           const result = editor.key(msg, model.columns, model.rows);
@@ -698,9 +738,14 @@ export function createDeskApp(
           next = presented;
           commands.push(...presentCmds);
         } else if (next.floorMode === 'bid' && next.raisedHands.length > 0 && next.flash === undefined && !next.agentRun?.running && bidHandles.length === 0 && exchange !== undefined) {
-          const [called, callCmds] = callOnSpeaker(next, next.raisedHands[0]!, false);
-          next = called;
-          commands.push(...callCmds);
+          if (exchange.replies >= MAX_OPEN_FLOOR_REPLIES) {
+            next = { ...next, raisedHands: [] };
+            exchange = undefined;
+          } else {
+            const [called, callCmds] = callOnSpeaker(next, next.raisedHands[0]!, false);
+            next = called;
+            commands.push(...callCmds);
+          }
         }
         const queued = next.queuedMessages[0];
         if (queued !== undefined && followUp === undefined && next.flash?.speechId === undefined && !next.agentRun?.running
@@ -801,11 +846,11 @@ export function createDeskApp(
       }
       if (msg.type === 'floor.bid.done') {
         if (msg.round !== bidRound || exchange === undefined) return [model, []];
-        const nextModel = { ...model, raisedHands: msg.hands };
-        if (msg.hands.length === 0) {
+        if (msg.hands.length === 0 || exchange.replies >= MAX_OPEN_FLOOR_REPLIES) {
           exchange = undefined;
-          return [nextModel, []];
+          return [{ ...model, raisedHands: [] }, []];
         }
+        const nextModel = { ...model, raisedHands: msg.hands };
         if (model.floorMode === 'bid' && !model.agentRun?.running && model.flash === undefined) {
           return callOnSpeaker(nextModel, msg.hands[0]!, false);
         }
@@ -813,7 +858,24 @@ export function createDeskApp(
       }
       if (msg.type === 'floor.parallel.ended') {
         if (msg.round !== parallelRound) return [model, []];
-        if (msg.event.declined || msg.event.error !== undefined || !msg.event.response?.trim()) {
+        if (msg.event.error !== undefined) {
+          const streams = new Map(model.project.streams);
+          streams.set(msg.id, ((streams.get(msg.id) ?? '') + '\n' + msg.event.error).slice(-AGENT_OUTPUT_LIMIT));
+          const notifications = pushNotification(model.notifications, {
+            title: `${msg.id} failed`,
+            message: msg.event.error,
+            variant: 'TOAST',
+            tone: 'ERROR',
+            durationMs: 5000,
+            placement: 'UPPER_RIGHT',
+          }, model.notificationTime);
+          const nextModel: Model = { ...model, project: { ...model.project, streams }, notifications };
+          if (parallelHandles.size === 0 && parallelQueue.length === 0 && model.flash === undefined && !model.agentRun?.running && (exchange?.replies ?? 0) === 0) {
+            return presentReply(nextModel, msg.id, msg.event);
+          }
+          return [nextModel, []];
+        }
+        if (msg.event.declined || !msg.event.response?.trim()) {
           return [model, []];
         }
         if (exchange !== undefined) {
@@ -994,27 +1056,9 @@ export function createDeskApp(
         }
       }
       if (!isKeyMsg(msg)) return [model, []];
-      if (msg.ctrl && msg.key === 'c') return [model, [quit()]];
-      if (msg.ctrl && msg.key === 'x') {
-        const busy = model.agentRun?.running || model.flash?.speechId !== undefined
-          || followUp !== undefined || model.queuedMessages.length > 0
-          || model.raisedHands.length > 0 || bidHandles.length > 0 || parallelHandles.size > 0 || parallelQueue.length > 0;
-        if (!busy) return [model, []];
-        activeGeneration += 1;
-        clearFloorState();
-        followUp = undefined;
-        exchange = undefined;
-        earthlingNext = false;
-        activeAgent?.dispose();
-        activeAgent = undefined;
-        speechLifetime.abort();
-        speechLifetime = new AbortController();
-        return [{
-          ...model, queuedMessages: [], raisedHands: [], flash: undefined, speechLevel: undefined, reactionAge: 0,
-          agentRun: model.agentRun === undefined ? undefined : { ...model.agentRun, running: false, error: 'Stopped' },
-        }, []];
-      }
       if (!msg.ctrl && !msg.alt && !msg.shift && msg.key === 'f4' && active !== 'palette') {
+        clearFloorState();
+        if (!model.agentRun?.running) exchange = undefined;
         const floorMode = nextFloorMode(model.floorMode);
         const info = FLOOR_MODE_INFO[floorMode];
         const notifications = pushNotification(model.notifications, {
@@ -1025,7 +1069,7 @@ export function createDeskApp(
           durationMs: 3200,
           placement: 'UPPER_RIGHT',
         }, model.notificationTime);
-        return [{ ...model, floorMode, notifications }, []];
+        return [{ ...model, floorMode, raisedHands: [], notifications }, []];
       }
       if (active === 'main' && model.editorLayer === undefined && model.floorMode === 'call'
         && model.raisedHands.length > 0 && !model.agentRun?.running && !msg.ctrl && !msg.alt) {

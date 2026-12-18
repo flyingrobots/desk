@@ -517,6 +517,11 @@ export async function openAgents(capture?: CaptureInvocation, emitTick?: TickArt
   const logPath = chatLogPath();
   const start = startChatAgent(logPath, tools, capture);
   const bid = bidChatAgent(logPath);
+  const recordUserTurn: NonNullable<Agents['recordUserTurn']> = async (prompt, agent = 'floor') => {
+    const turn = randomUUID();
+    await appendChatMessage(logPath, { turn, role: 'user', agent, text: prompt });
+    return turn;
+  };
   const toolShelf = () => tools.shelf();
   const xdg = process.env['XDG_CONFIG_HOME'];
   const root = xdg && isAbsolute(xdg) ? xdg : join(homedir(), '.config');
@@ -529,7 +534,7 @@ export async function openAgents(capture?: CaptureInvocation, emitTick?: TickArt
     if (defaultAgent !== undefined && (typeof defaultAgent !== 'string' || !profiles.some(({ id }) => id === defaultAgent))) {
       throw new Error('defaultAgent must name a configured profile.');
     }
-    const agents = { profiles, start, bid, project: tools.project, toolShelf, ...(defaultAgent ? { defaultAgent } : {}) };
+    const agents = { profiles, start, bid, recordUserTurn, project: tools.project, toolShelf, ...(defaultAgent ? { defaultAgent } : {}) };
     try {
       await syncKittensToWarp(profiles, tools.project, randomUUID());
       return agents;
@@ -537,7 +542,7 @@ export async function openAgents(capture?: CaptureInvocation, emitTick?: TickArt
       return { ...agents, configError: 'Kitten sync failed. ' + (error instanceof Error ? error.message : 'Project unavailable.') };
     }
   } catch (error) {
-    if (configured === undefined && isObject(error) && error['code'] === 'ENOENT') return { profiles: [], start, bid, project: tools.project, toolShelf };
-    return { profiles: [], start, bid, project: tools.project, toolShelf, configError: `Agent configuration: ${error instanceof Error ? error.message : 'unavailable'}` };
+    if (configured === undefined && isObject(error) && error['code'] === 'ENOENT') return { profiles: [], start, bid, recordUserTurn, project: tools.project, toolShelf };
+    return { profiles: [], start, bid, recordUserTurn, project: tools.project, toolShelf, configError: `Agent configuration: ${error instanceof Error ? error.message : 'unavailable'}` };
   }
 }
