@@ -36,7 +36,9 @@ The [Echo draft pilot](experiments/echo-draft/README.md) runs the editor against
 
 ## Agent profiles
 
-Add profiles to `$XDG_CONFIG_HOME/desk/agents.json` (default `~/.config/desk/agents.json`) and restart Desk. Set `DESK_AGENTS_CONFIG` to read a different file. Each profile specifies an executable and a list of arguments. Desk runs it from its current working directory. The profile passes the prompt on stdin by default, or as a single final argument when `input` is `"argument"`.
+Add profiles to `$XDG_CONFIG_HOME/desk/agents.json` (default `~/.config/desk/agents.json`) and restart Desk. Set `DESK_AGENTS_CONFIG` to read a different file. For a CLI profile, set the executable and arguments. Desk starts a process in its working directory for each prompt. It passes the prompt on stdin by default, or as a single final argument when `input` is `"argument"`.
+
+For an OpenAI-compatible server such as LM Studio, set `transport` to `"openai"`. Desk streams replies over HTTP. The default base URL is `http://127.0.0.1:1234/v1`. Choose a server you trust with the prompt and shared chat history. See [Kitten profiles](docs/topics/kittens/README.md) for model and appearance settings.
 
 ```json
 {
@@ -57,8 +59,9 @@ Choose a default under **F2 → Agents**. To override it for one prompt, start w
 Click **Project** above either avatar or press **F7**. The left drawer
 shows that agent’s live output, tool progress and receipts. Choose **Files**
 to inspect any revision. Click a numbered line to comment or choose **Fork**
-and enter a new name. Press Enter to save or Esc to cancel. Only the author
-can edit a file. Your forks use the local human identity and offer **Edit**.
+and enter a new name. Press Enter to save or Esc to cancel. The drawer offers **Edit** when the
+local human owns the file. Fork a revision to create a copy you own.
+The author shown beside a revision is the person or agent who wrote it.
 Comments stay on their original revision.
 
 The default project is `desk`. Set `DESK_PROJECT=planning` before launching
@@ -88,20 +91,26 @@ The compiler receives the agent’s full Ambyte source under the pinned
 `desk.sdk@1` lawpack. The current pure Echo target accepts one intent,
 helper functions and typed inputs and results. The SDK provides text, task
 pages with coverage, tool references, claims, documents and reports over
-supplied data. Live Taskalisk, Think, filesystem and interactive UI effects
-remain unavailable. Desk checks the package, verifier report, runtime and
+supplied data. Pure tools cannot access live Taskalisk, Think, host files
+or interactive UI effects. Project file operations use a separate
+[`std.files@1` lawpack](sdk/files/lawpack.json). Desk checks the package, verifier report, runtime and
 release identity on reuse. Tool verification does not validate an answer.
 
 ### Project history and trust
 
-Desk sends a digest of each proposed source change or comment and the
-acting profile to the pinned [Ambyte project operation](sdk/project.ambyte).
-Echo evaluates the author rule. Desk then commits the event through Echo’s
-trusted text host and checks the receipt and full readback before publishing
-the numbered directory with `tick.json` and any `.ambyte` source. Find these
-under `projects/<project>` in the shelf directory. A failed admission or
-missing tick prevents publication. Cold opening replays the committed events
-and checks the receipts and source files. Each segment of 128 events links
+The editor and agents use the same [project transaction path](src/node-project.ts).
+Desk turns a save into a create or replace operation. A fork names its
+source revision and destination. Echo evaluates the compiled file operations.
+A replacement requires ownership or an explicit grant. A delegated edit
+records the new author and preserves the creator and owner. Comments and
+activity use the [project operation](sdk/project.ambyte).
+
+Desk commits the event through Echo’s trusted text host and checks the
+receipt and readback before publishing a numbered directory under
+`projects/<project>` in the shelf. Its `tick.json` contains the event,
+including attachment data for file writes. On restart, Desk replays the
+events, checks the receipts and restores each revision. Only legacy ticks
+require separate `.ambyte` source copies. Each segment of 128 events links
 to its predecessor by commit ID.
 
 The project records turn and response digests, source revisions, comments,
@@ -132,7 +141,12 @@ npm start
 
 _Listing 3. Prepare a fresh operator-controlled kit._
 
-For a legacy kit, run `node scripts/prepare-desk-sdk.mjs /path/to/kit /path/to/echo-target/debug/deps` once to add the SDK and project operation alongside the existing runtime.
+The setup command installs both the Desk SDK and the file operations. For
+a compatible legacy kit, run `node scripts/prepare-desk-sdk.mjs KIT ECHO_RUST_DEPS`
+if it lacks the SDK and `node scripts/prepare-files.mjs KIT ECHO_RUST_DEPS`
+if it lacks file operations. Use the kit directory and the matching Echo
+`debug/deps` directory for those arguments. See [SDKs and lawpacks](docs/topics/sdk-and-lawpacks/README.md)
+for the optional Studio bundles.
 
 Desk discovers the default folder automatically. Set `DESK_PURE_TOOLCHAIN` to an
 absolute path for a different installation. A runtime-only kit can consume
@@ -144,7 +158,7 @@ compiler, provider and built lawpack. Releases live in
 
 Codex and Agy alternate on unaddressed prompts when both are configured and one is selected. Only one speaks by default. A speaker can request a necessary handoff by putting the other agent’s handle alone on the last line. Address one with `@codex`, `@agy`, or its name followed by a comma. Use `@both` for two replies in sequence. The second agent sees the first reply and can respond to it. Press Enter during work or speech to send your message to the queue. Desk submits queued messages in order after the current exchange.
 
-Desk starts a fresh subprocess for every agent prompt and saves the original prompt and completed reply in `$XDG_STATE_HOME/desk/chat.jsonl` (default `~/.local/state/desk/chat.jsonl`). Use `DESK_CHAT_LOG` to select a different file. Desk includes the previous 15 messages from this log in the next agent request, even when you switch agents or restart Desk.
+Desk saves the original prompt and completed reply in `$XDG_STATE_HOME/desk/chat.jsonl` (default `~/.local/state/desk/chat.jsonl`). Use `DESK_CHAT_LOG` to select a different file. Desk includes the previous 15 messages from this log in the next agent request, even when you switch agents or restart Desk.
 
 Desk reads completed replies aloud using a local speech process. Desk prefers Kokoro when it is installed and otherwise uses the available system voice. Kokoro gives Codex and `agy` separate voices with a light echo. Use **F2 → Display → Read agent replies** to switch engines or turn speech off for the session. Kokoro starts warming up when Desk opens. It synthesizes the reply in sentence-sized chunks, and Desk plays each chunk while the next is prepared. Subtitles begin with speech, advance automatically, and fade after playback. **Download Kokoro** installs and prepares the standalone local engine when `uv` and an audio player are available.
 
