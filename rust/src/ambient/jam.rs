@@ -224,3 +224,26 @@ fn usize_from_f64(val: f64) -> usize {
     }
     usize::try_from(acc).unwrap_or(1).max(1)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_note_sustains_across_the_bar_line() {
+        let mut session = JamSession::default();
+        session.queue(JamCommand::SetNotes {
+            channel: 0,
+            notes: vec![NoteEvent {
+                channel: 0,
+                midi: 60,
+                start_tick: 15,
+                duration_ticks: 8,
+                velocity: 0.8,
+            }],
+        });
+        session.render_next_bar(8000);
+        let second = session.render_next_bar(8000);
+        assert!(second.iter().take(4000).any(|frame| frame.left.abs() > 0.01));
+    }
+}

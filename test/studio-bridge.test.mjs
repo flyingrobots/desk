@@ -46,3 +46,8 @@ test('parseStudioActions ignores malformed or invalid blocks', () => {
   const reply = '```desk-studio\n{not json}\n```\n```desk-studio\n{"op":"synth.play","track":{"bpm":70}}\n```';
   assert.deepEqual(parseStudioActions(reply), []);
 });
+
+test('Studio rejects notes beginning beyond the native render limit', () => {
+  const track = { bpm: 60, ticksPerBeat: 1, patches: [{}], notes: [{ startTick: 400 }] };
+  assert.deepEqual(parseStudioActions('```desk-studio\n' + JSON.stringify({ op: 'synth.play', track }) + '\n```'), []);
+});

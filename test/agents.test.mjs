@@ -358,3 +358,33 @@ test('clicking source anchors a human comment and a failed save keeps the draft 
   assert.equal(runtime.model.text, '');
   assert.deepEqual(attempts[0], attempts[1]);
 });
+
+for (const [outcome, expected] of [
+  [{ error: 'Stopped' }, 0],
+  [{ error: 'Exit 1' }, 0],
+  [{ result: true }, 0],
+  [{}, 1],
+]) {
+  test('Studio only applies completed agent replies ' + JSON.stringify(outcome), async t => {
+    const ctx = initDefaultContext();
+    let send;
+    let stops = 0;
+    const profiles = [{ id: 'local', command: '', args: [], input: 'stdin' }];
+    const agents = {
+      profiles, defaultAgent: 'local',
+      start(_profile, _prompt, emit) { send = emit; return { dispose() {} }; },
+    };
+    const ambient = { available: true, start() {}, stop() { stops++; }, setParams() {} };
+    const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, agents,
+      [], undefined, 0, undefined, undefined, ambient), { ctx, pulseFps: false });
+    t.after(() => runtime.teardown());
+    await runtime.resize(100, 24);
+    for (const key of ['i', 'x', '\r']) await runtime.press(key);
+    const block = '```desk-studio\n{"op":"ambient.stop"}\n```';
+    const before = stops;
+    send({ type: 'agent.output', text: block });
+    send({ type: 'agent.ended', response: block, ...outcome });
+    await runtime.settle();
+    assert.equal(stops - before, expected);
+  });
+}
