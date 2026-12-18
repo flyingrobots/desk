@@ -7,6 +7,7 @@ import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { mousePress, testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from '../dist/desk-app.js';
 import { openAgents, parseAgentProfiles } from '../dist/node-agents.js';
+import { parseWaveLine, selectTelemetrySlice } from '../dist/node-ambient.js';
 import { promptWithContext } from '../dist/node-chat.js';
 
 test('only a partner reply in this exchange invites banter, in either speaking order', () => {
@@ -520,4 +521,233 @@ test('Studio clicks control ambient playback and arrow keys adjust the selected 
   await runtime.press('\x1b');
   await runtime.press('y');
   assert.equal(runtime.model.text, 'xy');
+});
+
+test('Rejected playTrack preserves ambientMusic while replacement failure clears it', async t => {
+  const ctx = initDefaultContext();
+  let send;
+  let rejectNext = true;
+  const agents = {
+    profiles: [{ id: 'local', command: '', args: [], input: 'stdin' }],
+    defaultAgent: 'local',
+    start(_profile, _prompt, emit) { send = emit; return { dispose() {} }; },
+  };
+  const player = {
+    available: true,
+    start() {},
+    stop() {},
+    setParams() {},
+    playTrack(_track, onEnded) {
+      if (rejectNext) {
+        onEnded?.('Studio needs the desk-synth binary.', { ambientStopped: false });
+        return false;
+      }
+      onEnded?.('Audio failed after stopping ambient.', { ambientStopped: true });
+      return true;
+    },
+  };
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, agents,
+    [], undefined, 0, undefined, undefined, player), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  for (let i = 0; i < 3; i += 1) await runtime.press('\x1b[14~');
+  assert.equal(runtime.model.settings.ambientMusic, true);
+
+  for (const key of ['i', 'x', '\r']) await runtime.press(key);
+  send({ type: 'agent.ended', response: 'Try track.', studioActions: [
+    { type: 'synth.play', track: { loop: true, patches: [] } },
+  ] });
+  await runtime.settle();
+  assert.equal(runtime.model.settings.ambientMusic, true);
+  assert.equal(runtime.model.studio.customTrackPlaying, false);
+
+  await runtime.pulse(5);
+  rejectNext = false;
+  for (const key of ['i', 'y', '\r']) await runtime.press(key);
+  send({ type: 'agent.ended', response: 'Replace ambient.', studioActions: [
+    { type: 'synth.play', track: { loop: true, patches: [] } },
+  ] });
+  await runtime.settle();
+  assert.equal(runtime.model.settings.ambientMusic, false);
+  assert.equal(runtime.model.studio.customTrackPlaying, false);
+});
+
+test('Track errors notify via toast without replacing active speech flash', async t => {
+  const ctx = initDefaultContext();
+  let send;
+  let finishSpeech;
+  let sendCaption;
+  const speech = {
+    engines: ['test-engine'],
+    canInstallKokoro: false,
+    speak(_source, _text, _engine, _signal, _level, caption) {
+      sendCaption = caption;
+      return new Promise((resolve) => { finishSpeech = resolve; });
+    },
+  };
+  const agents = {
+    profiles: [{ id: 'local', command: '', args: [], input: 'stdin' }],
+    defaultAgent: 'local',
+    start(_profile, _prompt, emit) { send = emit; return { dispose() {} }; },
+  };
+  const player = {
+    available: true,
+    start() {},
+    stop() {},
+    setParams() {},
+    playTrack(_track, onEnded) {
+      onEnded?.('Studio needs the desk-synth binary.', { ambientStopped: false });
+      return false;
+    },
+  };
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, agents,
+    [], speech, 0, undefined, undefined, player), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  for (let i = 0; i < 3; i += 1) await runtime.press('\x1b[14~');
+
+  for (const key of ['i', 'x', '\r']) await runtime.press(key);
+  send({ type: 'agent.ended', response: 'Spoken reply.', studioActions: [
+    { type: 'synth.play', track: { loop: false, patches: [] } },
+  ] });
+  await runtime.settle();
+
+  // Speech flash and speechId must survive the track error.
+  await runtime.pulse(0.25);
+  assert.notEqual(runtime.model.flash?.speechId, undefined);
+  assert.match(runtime.model.flash?.text ?? '', /Spoken reply\./u);
+  const frameText = Array.from({ length: 24 }, (_, row) => runtime.frame.getRow(row).map(({ char }) => char).join('')).join('\n');
+  assert.match(frameText, /Studio playback failed/u);
+
+  // Captions and speech completion continue normally.
+  sendCaption('Spoken reply.');
+  await runtime.settle();
+  assert.equal(runtime.model.flash?.caption, 'Spoken reply.');
+  finishSpeech();
+  await runtime.settle();
+  assert.equal(runtime.model.flash?.speechId, undefined);
+});
+
+test('Studio waveform clicks at height 7 do not modify hidden mixer controls', async t => {
+  const ctx = initDefaultContext();
+  const paramCalls = [];
+  const player = {
+    available: true,
+    start() {},
+    stop() {},
+    setParams(params) { paramCalls.push(params); },
+  };
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, undefined,
+    [], undefined, 0, undefined, undefined, player), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  // rows=9 yields studioVisibleHeight=7 (innerH=5), where waveform fills body and mixer is omitted.
+  await runtime.resize(100, 9);
+  await runtime.press('\x1b[19~');
+  await runtime.pulse(1);
+  await runtime.step(mousePress('left', 48, 5));
+  await runtime.settle();
+  assert.deepEqual(paramCalls, []);
+  assert.equal(runtime.model.studio.mix, undefined);
+});
+
+test('Enabling Background music in Settings clears custom-track state so Space pauses ambient', async t => {
+  const ctx = initDefaultContext();
+  const calls = [];
+  let send;
+  const agents = {
+    profiles: [{ id: 'local', command: '', args: [], input: 'stdin' }],
+    defaultAgent: 'local',
+    start(_profile, _prompt, emit) { send = emit; return { dispose() {} }; },
+  };
+  const player = {
+    available: true,
+    start() { calls.push('start'); },
+    stop() { calls.push('stop'); },
+    setParams() {},
+    playTrack() { calls.push('playTrack'); return true; },
+    stopTrack() { calls.push('stopTrack'); },
+  };
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, agents,
+    [], undefined, 0, undefined, undefined, player), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  for (let i = 0; i < 3; i += 1) await runtime.press('\x1b[14~');
+
+  for (const key of ['i', 'x', '\r']) await runtime.press(key);
+  send({ type: 'agent.ended', response: 'Loop.', studioActions: [
+    { type: 'synth.play', track: { name: 'Custom Loop', loop: true, patches: [{ waveform: 0, cutoffHz: 400 }] } },
+  ] });
+  await runtime.settle();
+  assert.equal(runtime.model.studio.customTrackPlaying, true);
+  assert.equal(runtime.model.settings.ambientMusic, false);
+
+  // Open F2 Settings, jump to last row (Background music), toggle it on.
+  await runtime.press('\x1bOQ');
+  await runtime.press('\x1b[F');
+  await runtime.press('\r');
+  await runtime.press('\x1b');
+  await runtime.settle();
+  assert.equal(runtime.model.settings.ambientMusic, true);
+  assert.equal(runtime.model.studio.customTrackPlaying, false);
+
+  // Studio is already visible and focused after closing Settings; Space must pause ambient (stop), not stopTrack.
+  assert.equal(runtime.model.focus.active, 'studio');
+  await runtime.press(' ');
+  await runtime.settle();
+  assert.equal(calls.at(-1), 'stop');
+  assert.equal(runtime.model.settings.ambientMusic, false);
+});
+
+test('Unexpected ambient child exit clears ambientMusic and notifies Desk', async t => {
+  const ctx = initDefaultContext();
+  const calls = [];
+  let notifyEnded;
+  const player = {
+    available: true,
+    start() { calls.push('start'); },
+    stop() { calls.push('stop'); },
+    setParams() {},
+    onEnded(listener) {
+      notifyEnded = listener;
+      return { dispose() { notifyEnded = undefined; } };
+    },
+  };
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, undefined,
+    [], undefined, 0, undefined, undefined, player), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  assert.equal(runtime.model.settings.ambientMusic, true);
+  assert.equal(typeof notifyEnded, 'function');
+
+  notifyEnded('Cannot open audio device');
+  await runtime.settle();
+  await runtime.pulse(0.25);
+  assert.equal(runtime.model.settings.ambientMusic, false);
+  const frameText = Array.from({ length: 24 }, (_, row) => runtime.frame.getRow(row).map(({ char }) => char).join('')).join('\n');
+  assert.match(frameText, /Background music stopped/u);
+
+  // Opening Studio and pressing Space immediately retries playback.
+  await runtime.press('\x1b[19~');
+  await runtime.press(' ');
+  await runtime.settle();
+  assert.equal(calls.at(-1), 'start');
+  assert.equal(runtime.model.settings.ambientMusic, true);
+});
+
+test('parseWaveLine and selectTelemetrySlice wrap looping telemetry by loop period', () => {
+  const hex = 'ff'.repeat(16 * 3);
+  const parsed = parseWaveLine(`WAVE bpm=120.0 intensity=0.80 bass=0.85 space=0.65 brightness=0.55 tension=0.35 period=5513 data=${hex}`);
+  assert.equal(parsed?.periodFrames, 5513);
+  assert.equal(parsed?.slices.length, 3);
+
+  // 5513 frames at 44100 Hz = 125.0113... ms (2.5 slices of 50 ms).
+  assert.equal(selectTelemetrySlice(3, 0, true, 5513), 0);
+  assert.equal(selectTelemetrySlice(3, 50, true, 5513), 1);
+  assert.equal(selectTelemetrySlice(3, 100, true, 5513), 2);
+  assert.equal(selectTelemetrySlice(3, 126, true, 5513), 0);
+  assert.equal(selectTelemetrySlice(3, 251, true, 5513), 0);
+
+  // Short loop (< 2205 frames, 1 slice) stays on slice 0 without error.
+  assert.equal(selectTelemetrySlice(1, 0, true, 689), 0);
+  assert.equal(selectTelemetrySlice(1, 100, true, 689), 0);
 });

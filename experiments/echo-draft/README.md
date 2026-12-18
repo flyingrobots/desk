@@ -1,6 +1,6 @@
 # Echo draft pilot
 
-Desk uses Echo’s trusted text host at revision `845b53191fa487233b6e99f51af0c02551cdb06b` by default. Set `DESK_ECHO_PILOT=0` to select the in-memory draft engine. The pilot opens one empty text atom per session and allows Echo to process up to 256 edit attempts and drafts up to 256 KiB. A draft that reaches either boundary continues in Desk’s Rust session for the rest of that run. Local edits do not produce Echo tick artifacts, and submission still goes through Desk’s Rust prompt command.
+Desk uses Echo’s trusted text host at revision `845b53191fa487233b6e99f51af0c02551cdb06b` by default. For the non-interactive `desk status` check (`npm run cli -- status`), set `DESK_ECHO_PILOT=0` to select the in-memory draft engine; interactive sessions (`npm start` / `desk open`) always use Echo to record committed tick artifacts. The pilot opens one empty text atom per session and allows Echo to process up to 256 edit attempts and drafts up to 256 KiB. A draft that reaches either boundary continues in Desk’s Rust session for the rest of that run. Local edits do not produce Echo tick artifacts, and submission still goes through Desk’s Rust prompt command.
 
 ## Run the experiment
 

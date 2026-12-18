@@ -20,13 +20,21 @@ const acceptedC2 = [
   codex('[C2 decision] Let’s reverse that offer. I own audio and Agy owns the speaking spinners.'),
   agy('[C2 confirmation] I accept the spinners. Codex owns audio.'),
 ];
+function padNeutral(entry, targetSize = 7996) {
+  const base = JSON.stringify({ role: entry.role, agent: entry.agent, text: entry.text }).length + 1;
+  const needed = Math.max(0, targetSize - base);
+  if (needed === 0) return entry;
+  const filler = ' ' + 'neutral-context '.repeat(Math.ceil(needed / 16)).slice(0, needed - 1);
+  return { ...entry, text: entry.text + filler };
+}
+
 const neutral = [
   user('Describe the horizon in one word.'), agy('Indigo.'), codex('Distant.'),
   user('Name a constellation.'), codex('Lyra.'), agy('Cygnus.'),
   user('Which way is north on a map?'), agy('Usually up.'), codex('Check the compass rose.'),
   user('Give me a word for a calm sea.'), codex('Still.'), agy('Glasslike.'),
   user('A short greeting for the room?'), agy('Hello, Earthling.'), codex('Good evening.'),
-];
+].map((entry) => padNeutral(entry));
 const early = [...opening, offer];
 const c1 = [...early, ...acceptedC1];
 const c2 = [...early, ...acceptedC2];

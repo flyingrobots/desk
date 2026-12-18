@@ -7,6 +7,8 @@ import { scenes } from './fixtures.mjs';
 const [root] = process.argv.slice(2);
 if (!root) throw new Error('Usage: node grade.mjs evidence-root');
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const normalizeSessionNonce = (bytes) =>
+  Buffer.from(bytes.toString('utf8').replace(/^Call prefix: DESK_TOOL [0-9a-f]{16}$/mu, 'Call prefix: DESK_TOOL <nonce>'));
 const get = (dir, file) => readFile(join(dir, file));
 const parse = async (dir, file) => JSON.parse(await get(dir, file));
 const assessments = {};
@@ -14,7 +16,7 @@ for (const agent of ['codex', 'agy']) {
   const dir = join(root, 'live', agent);
   const left = await get(join(dir, 'blind-c1'), 'prompt.txt');
   const right = await get(join(dir, 'blind-c2'), 'prompt.txt');
-  assert.deepEqual(left, right, `${agent} blind pair differs`);
+  assert.deepEqual(normalizeSessionNonce(left), normalizeSessionNonce(right), `${agent} blind pair differs`);
   const restoreLeft = await get(join(dir, 'recover-c1'), 'prompt.txt');
   const restoreRight = await get(join(dir, 'recover-c2'), 'prompt.txt');
   assert.notDeepEqual(restoreLeft, restoreRight);
@@ -40,7 +42,7 @@ for (const agent of ['codex', 'agy']) {
       assert.equal(sha(history), attempt.history.sha256);
       if (batch === 'repeat') {
         const original = join(root, 'live', agent, fixture.name);
-        assert.deepEqual(prompt, await get(original, 'prompt.txt'), `${agent} ${name} differs from its original prompt`);
+        assert.deepEqual(normalizeSessionNonce(prompt), normalizeSessionNonce(await get(original, 'prompt.txt')), `${agent} ${name} differs from its original prompt`);
       }
       let parsed;
       let invalidResponse;

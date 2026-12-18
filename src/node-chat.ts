@@ -10,7 +10,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
-const MAX_HISTORY_CHARS = 120_000;
+export const MAX_HISTORY_CHARS = 120_000;
 const ambyteSkill = readFileSync(new URL('../skills/desk-ambyte/SKILL.md', import.meta.url), 'utf8')
   .replace(/^---\n[\s\S]*?\n---\n/u, '').trim();
 
@@ -156,7 +156,7 @@ export async function appendChatMessage(path: string, message: ChatMessage): Pro
   }
 }
 
-function boundedHistory(recent: readonly ChatMessage[]): {
+export function boundedHistory(recent: readonly ChatMessage[]): {
   readonly messages: readonly { role: 'user' | 'assistant'; agent: string; text: string }[];
   readonly omittedMessages: number;
 } {

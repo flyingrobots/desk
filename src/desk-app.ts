@@ -29,7 +29,7 @@ import { createWorkspaceSurface, lowerWorkspace, splitDraft } from './ui/bijou-w
 import { drawDebugPalette, openDebugPalette, updateDebugPalette, type DeskView } from './ui/debug-palette.js';
 import { drawThemePlayground, scrollThemePlayground } from './ui/theme-playground.js';
 import {
-  controls, mixerLayout, studioVisibleHeight, drawSynthStudioDrawer, initialSynthStudio, slideSynthStudio, type SynthStudioState,
+  controls, mixerLayout, studioBodyLayout, drawSynthStudioDrawer, initialSynthStudio, slideSynthStudio, type SynthStudioState,
 } from './ui/synth-studio-drawer.js';
 import {
   createHistoryRenderer, historyKey, historyMouse, historyWidths, initialHistoryPanel, resizeHistory,
@@ -51,7 +51,7 @@ const MAX_OPEN_FLOOR_REPLIES = 6;
 
 type SpeechEvent = { type: 'speech.caption'; id: number; text: string }
   | { type: 'speech.level'; id: number; level: number | null; progress?: number | undefined } | { type: 'speech.done'; id: number; error?: string } | { type: 'speech.setup'; service?: Speech };
-type Message = EditorEvent | { type: 'studio.track_ended'; error?: string | undefined } | { type: 'project.snapshot'; saving?: boolean; state?: ProjectState; error?: string } | { type: 'terminal.paste'; text: string } | { type: 'chat.snapshot'; snapshot: RecordSnapshot } | SpeechEvent | DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot } | { type: 'floor.bid.done'; round: number; hands: readonly string[] } | { type: 'floor.parallel.ended'; round: number; id: string; event: Extract<AgentEvent, { type: 'agent.ended' }> };
+type Message = EditorEvent | { type: 'studio.track_ended'; error?: string | undefined; restoreAmbient?: boolean | undefined } | { type: 'studio.ambient_ended'; error: string } | { type: 'project.snapshot'; saving?: boolean; state?: ProjectState; error?: string } | { type: 'terminal.paste'; text: string } | { type: 'chat.snapshot'; snapshot: RecordSnapshot } | SpeechEvent | DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot } | { type: 'floor.bid.done'; round: number; hands: readonly string[]; failures?: readonly { readonly id: string; readonly error: string }[] } | { type: 'floor.parallel.ended'; round: number; id: string; event: Extract<AgentEvent, { type: 'agent.ended' }> };
 type InputAction = KeyMsg | 'open-editor' | 'close-editor' | 'studio' | 'jim';
 
 interface Model {
@@ -208,12 +208,24 @@ export function createDeskApp(
       const handles = candidates.map((profile) => agents.bid!(configuredAgent(profile, settings), prompt, priorTurn));
       bidHandles = handles;
       void Promise.all(handles.map(async (handle, index) => {
-        const result = await handle.promise;
-        return result.hand ? candidates[index]?.id : undefined;
-      })).then((ids) => {
+        const id = candidates[index]?.id;
+        try {
+          const result = await handle.promise;
+          return { id, result };
+        } catch (error) {
+          return { id, result: { hand: false, error: error instanceof Error ? error.message : 'Bid request failed.' } };
+        }
+      })).then((entries) => {
         if (round !== bidRound) return;
         bidHandles = [];
-        emit({ type: 'floor.bid.done', round, hands: ids.filter((id): id is string => id !== undefined) });
+        const hands: string[] = [];
+        const failures: { readonly id: string; readonly error: string }[] = [];
+        for (const { id, result } of entries) {
+          if (id === undefined) continue;
+          if (result.error !== undefined) failures.push({ id, error: result.error });
+          else if (result.hand) hands.push(id);
+        }
+        emit({ type: 'floor.bid.done', round, hands, ...(failures.length > 0 ? { failures } : {}) });
       });
       return undefined;
     };
@@ -222,9 +234,17 @@ export function createDeskApp(
   function callOnSpeaker(model: Model, id: string, required = false): [Model, Cmd<Message>[]] {
     const profile = agents?.profiles.find((candidate) => candidate.id === id);
     if (profile === undefined || exchange === undefined || model.agentRun?.running) return [model, []];
+    if (exchange.replies >= MAX_OPEN_FLOOR_REPLIES) {
+      exchange = undefined;
+      return [{ ...model, raisedHands: [] }, []];
+    }
     const currentExchange = exchange;
     if (currentExchange.first === '') currentExchange.first = id;
     const raisedHands = model.raisedHands.filter((hand) => hand !== id);
+    if (model.flash?.speechId !== undefined) {
+      speechLifetime.abort();
+      speechLifetime = new AbortController();
+    }
     const launch: Cmd<Message> = (emit) => launchAgent(
       configuredAgent(profile, model.settings),
       currentExchange.prompt,
@@ -238,7 +258,8 @@ export function createDeskApp(
       required,
     );
     return [{
-      ...model, view: 'workspace', raisedHands, agentOffset: 0, agentNotice: undefined,
+      ...model, view: 'workspace', flash: undefined, speechLevel: undefined,
+      raisedHands, agentOffset: 0, agentNotice: undefined,
       agentTurn: model.agentTurn + 1, reactionAge: undefined,
       agentRun: { id, output: '', running: true },
     }, [launch]];
@@ -317,19 +338,29 @@ export function createDeskApp(
       warmSpeech(settings.speechEngine);
       settings = { ...settings, speechStatus: undefined };
     }
+    let studio = model.studio;
     if (settings.ambientMusic !== model.settings.ambientMusic) {
       if (settings.ambientMusic) {
         ambient?.start();
-        if (model.studio.mix) ambient?.setParams(model.studio.mix);
+        if (studio.mix) ambient?.setParams(studio.mix);
+      } else {
+        ambient?.stop();
       }
-      else ambient?.stop();
+      if (studio.customTrackPlaying) {
+        studio = {
+          ...studio,
+          customTrackPlaying: false,
+          patches: undefined,
+          spec: { ...studio.spec, activeTrackName: initialSynthStudio.spec.activeTrackName },
+        };
+      }
     }
     if (settings.light !== model.settings.light) activeContext = settingsContext(ctx, settings.light);
     const focus = settings.open ? model.focus : dismissView(model.focus, 'settings');
-    if (settings.fpsVisible === model.settings.fpsVisible) return { ...model, settings, focus };
+    if (settings.fpsVisible === model.settings.fpsVisible) return { ...model, settings, studio, focus };
     fpsElapsed = 0;
     renderedFrames = 0;
-    return { ...model, settings, focus, fps: settings.fpsVisible ? 0 : undefined };
+    return { ...model, settings, studio, focus, fps: settings.fpsVisible ? 0 : undefined };
   }
   function togglePlayback(model: Model): Model {
     if (model.studio.customTrackPlaying) {
@@ -387,7 +418,8 @@ export function createDeskApp(
     const addressed = prefix ?? (mention === 'earthling' ? undefined : mention);
     earthlingNext = false;
     const both = !tools && addressed === 'both' && codex !== undefined && agy !== undefined;
-    const openFloor = !tools && addressed === undefined && model.floorMode !== 'rotation' && (agents?.profiles.length ?? 0) > 0;
+    const openFloor = !tools && addressed === undefined && selected !== undefined
+      && model.floorMode !== 'rotation' && (agents?.profiles.length ?? 0) > 0;
     const rotate = !tools && addressed === undefined && model.floorMode === 'rotation'
       && selected !== undefined && rotation.length > 1 && rotation.includes(selected);
 
@@ -412,16 +444,27 @@ export function createDeskApp(
           exchange = { prompt: submitted.text, first: profiles[0]?.id ?? '', replies: 0, spoken: new Set() };
           let sharedTurn: string | undefined;
           for (const profile of profiles) {
-            const handle = agents.start(configuredAgent(profile, model.settings), submitted.text, (event) => {
-              if (round !== parallelRound) return;
-              if (event.type === 'agent.ended') {
-                parallelHandles.delete(profile.id);
-                emit({ type: 'floor.parallel.ended', round, id: profile.id, event });
-              }
-            }, sharedTurn, false);
-            sharedTurn ??= handle.turnId;
-            if (sharedTurn !== undefined && exchange !== undefined) exchange.priorTurn ??= sharedTurn;
-            parallelHandles.set(profile.id, handle);
+            let finished = false;
+            try {
+              const handle = agents.start(configuredAgent(profile, model.settings), submitted.text, (event) => {
+                if (round !== parallelRound) return;
+                if (event.type === 'agent.ended') {
+                  finished = true;
+                  parallelHandles.delete(profile.id);
+                  emit({ type: 'floor.parallel.ended', round, id: profile.id, event });
+                }
+              }, sharedTurn, false);
+              sharedTurn ??= handle.turnId;
+              if (sharedTurn !== undefined && exchange !== undefined) exchange.priorTurn ??= sharedTurn;
+              if (!finished && round === parallelRound) parallelHandles.set(profile.id, handle);
+            } catch (error) {
+              emit({
+                type: 'floor.parallel.ended',
+                round,
+                id: profile.id,
+                event: { type: 'agent.ended', error: error instanceof Error ? error.message : 'Agent could not start.' },
+              });
+            }
           }
           return undefined;
         };
@@ -540,7 +583,7 @@ export function createDeskApp(
       ? msg.studioActions ?? parseStudioActions(msg.response ?? '') : [];
     let nextStudio = model.studio;
     let nextSettings = model.settings;
-    let pendingTrack: Extract<StudioAction, { type: 'synth.play' }> | undefined;
+    let pendingTrack: { readonly action: Extract<StudioAction, { type: 'synth.play' }>; readonly previousAmbient: boolean | undefined } | undefined;
     for (const action of studioActions) {
       switch (action.type) {
         case 'synth.stop':
@@ -559,7 +602,14 @@ export function createDeskApp(
           ambient?.start();
           if (nextStudio.mix) ambient?.setParams(nextStudio.mix);
           if (nextSettings.ambientMusic !== undefined) nextSettings = { ...nextSettings, ambientMusic: true };
-          nextStudio = { ...nextStudio, customTrackPlaying: false };
+          nextStudio = nextStudio.customTrackPlaying
+            ? {
+              ...nextStudio,
+              customTrackPlaying: false,
+              patches: undefined,
+              spec: { ...nextStudio.spec, activeTrackName: initialSynthStudio.spec.activeTrackName },
+            }
+            : { ...nextStudio, customTrackPlaying: false };
           break;
         case 'ambient.set':
           ambient?.setParams(action.params);
@@ -584,29 +634,52 @@ export function createDeskApp(
           break;
         case 'synth.play': {
           const track = action.track;
-          if (nextSettings.ambientMusic !== undefined) nextSettings = { ...nextSettings, ambientMusic: false };
-          nextStudio = {
-            ...nextStudio,
-            customTrackPlaying: true,
-            looping: track.loop ?? false,
-            composing: false,
-            patches: track.patches.map(({ waveform, cutoffHz }) => ({ waveform, cutoffHz })),
-            spec: {
-              ...nextStudio.spec,
-              visible: true,
-              activeTrackName: track.name ?? `@${speakerId} · Track`,
-            },
-          };
-          pendingTrack = action;
+          const previousAmbient = nextSettings.ambientMusic;
+          if (ambient?.playTrack) {
+            if (nextSettings.ambientMusic !== undefined) nextSettings = { ...nextSettings, ambientMusic: false };
+            nextStudio = {
+              ...nextStudio,
+              customTrackPlaying: true,
+              looping: track.loop ?? false,
+              composing: false,
+              patches: track.patches.map(({ waveform, cutoffHz }) => ({ waveform, cutoffHz })),
+              spec: {
+                ...nextStudio.spec,
+                visible: true,
+                activeTrackName: track.name ?? `@${speakerId} · Track`,
+              },
+            };
+          }
+          pendingTrack = { action, previousAmbient };
           break;
         }
       }
     }
     if (pendingTrack) {
-      const { track } = pendingTrack;
+      const { action: { track }, previousAmbient } = pendingTrack;
       commands.push(emit => {
-        if (!ambient?.playTrack) emit({ type: 'studio.track_ended', error: 'Studio playback unavailable' });
-        else ambient.playTrack(track, error => emit({ type: 'studio.track_ended', error }));
+        if (!ambient?.playTrack) {
+          emit({ type: 'studio.track_ended', error: 'Studio playback unavailable' });
+        } else {
+          let startedResult: boolean | void;
+          let ended = false;
+          startedResult = ambient.playTrack(track, (error, detail) => {
+            ended = true;
+            const ambientStopped = detail?.ambientStopped ?? (startedResult !== false);
+            emit({
+              type: 'studio.track_ended',
+              error,
+              ...(ambientStopped ? {} : { restoreAmbient: previousAmbient }),
+            });
+          });
+          if (startedResult === false && !ended) {
+            emit({
+              type: 'studio.track_ended',
+              error: 'Studio playback unavailable',
+              restoreAmbient: previousAmbient,
+            });
+          }
+        }
         return undefined;
       });
     }
@@ -654,7 +727,7 @@ export function createDeskApp(
       }, [(emit) => engine.subscribeToDraft(event => {
         latestDraft = event;
         emit(event);
-      }), (emit) => readPaste?.((text) => emit({ type: 'terminal.paste', text })), () => ({ dispose: () => { editor?.dispose(); clearFloorState(); activeAgent?.dispose(); speechLifetime.abort(); ambient?.stop(); } })]];
+      }), (emit) => readPaste?.((text) => emit({ type: 'terminal.paste', text })), (emit) => ambient?.onEnded?.((error) => emit({ type: 'studio.ambient_ended', error })), () => ({ dispose: () => { editor?.dispose(); clearFloorState(); activeAgent?.dispose(); speechLifetime.abort(); ambient?.stop(); } })]];
     },
     update: (msg, model) => {
       // A burst of input can precede delivery of queued draft.changed events.
@@ -846,11 +919,41 @@ export function createDeskApp(
       }
       if (msg.type === 'floor.bid.done') {
         if (msg.round !== bidRound || exchange === undefined) return [model, []];
-        if (msg.hands.length === 0 || exchange.replies >= MAX_OPEN_FLOOR_REPLIES) {
-          exchange = undefined;
-          return [{ ...model, raisedHands: [] }, []];
+        const failures = msg.failures ?? [];
+        let notifications = model.notifications;
+        let failedModel = model;
+        if (failures.length > 0) {
+          const streams = new Map(model.project.streams);
+          for (const failure of failures) {
+            streams.set(failure.id, ((streams.get(failure.id) ?? '') + '\n' + failure.error).slice(-AGENT_OUTPUT_LIMIT));
+            notifications = pushNotification(notifications, {
+              title: `${failure.id} failed`,
+              message: failure.error,
+              variant: 'TOAST',
+              tone: 'ERROR',
+              durationMs: 5000,
+              placement: 'UPPER_RIGHT',
+            }, model.notificationTime);
+          }
+          failedModel = { ...model, notifications, project: { ...model.project, streams } };
         }
-        const nextModel = { ...model, raisedHands: msg.hands };
+        if (msg.hands.length === 0 || exchange.replies >= MAX_OPEN_FLOOR_REPLIES) {
+          const priorReplies = exchange.replies;
+          exchange = undefined;
+          const lastFailure = failures.at(-1);
+          if (lastFailure !== undefined && msg.hands.length === 0 && priorReplies === 0) {
+            const view = !failedModel.project.open && failedModel.view === 'workspace' ? 'agent-output' : failedModel.view;
+            return [{
+              ...failedModel,
+              view,
+              raisedHands: [],
+              reactionAge: 0,
+              agentRun: { id: lastFailure.id, output: '', running: false, error: lastFailure.error },
+            }, []];
+          }
+          return [{ ...failedModel, raisedHands: [] }, []];
+        }
+        const nextModel = { ...failedModel, raisedHands: msg.hands };
         if (model.floorMode === 'bid' && !model.agentRun?.running && model.flash === undefined) {
           return callOnSpeaker(nextModel, msg.hands[0]!, false);
         }
@@ -859,8 +962,6 @@ export function createDeskApp(
       if (msg.type === 'floor.parallel.ended') {
         if (msg.round !== parallelRound) return [model, []];
         if (msg.event.error !== undefined) {
-          const streams = new Map(model.project.streams);
-          streams.set(msg.id, ((streams.get(msg.id) ?? '') + '\n' + msg.event.error).slice(-AGENT_OUTPUT_LIMIT));
           const notifications = pushNotification(model.notifications, {
             title: `${msg.id} failed`,
             message: msg.event.error,
@@ -869,11 +970,12 @@ export function createDeskApp(
             durationMs: 5000,
             placement: 'UPPER_RIGHT',
           }, model.notificationTime);
-          const nextModel: Model = { ...model, project: { ...model.project, streams }, notifications };
           if (parallelHandles.size === 0 && parallelQueue.length === 0 && model.flash === undefined && !model.agentRun?.running && (exchange?.replies ?? 0) === 0) {
-            return presentReply(nextModel, msg.id, msg.event);
+            return presentReply({ ...model, notifications }, msg.id, msg.event);
           }
-          return [nextModel, []];
+          const streams = new Map(model.project.streams);
+          streams.set(msg.id, ((streams.get(msg.id) ?? '') + '\n' + msg.event.error).slice(-AGENT_OUTPUT_LIMIT));
+          return [{ ...model, project: { ...model.project, streams }, notifications }, []];
         }
         if (msg.event.declined || !msg.event.response?.trim()) {
           return [model, []];
@@ -920,6 +1022,10 @@ export function createDeskApp(
           if (profile !== undefined) followUp = { ...exchange, profile: configuredAgent(profile, model.settings), required: true };
         }
         const [presented, commands] = presentReply(model, run.id, msg, run.tool === 'agent');
+        if (exchange !== undefined && !exchange.solo && exchange.replies >= MAX_OPEN_FLOOR_REPLIES) {
+          exchange = undefined;
+          return [{ ...presented, raisedHands: [] }, commands];
+        }
         if (!msg.error && !msg.result && !earthlingNext && followUp === undefined
           && exchange !== undefined && !exchange.solo
           && (presented.floorMode === 'bid' || presented.floorMode === 'call')
@@ -933,8 +1039,37 @@ export function createDeskApp(
         return [presented, commands];
       }
       if (msg.type === 'studio.track_ended') {
-        return [{ ...model, studio: { ...model.studio, customTrackPlaying: false },
-          ...(msg.error ? { flash: { text: msg.error, age: 0, duration: 6 } } : {}) }, []];
+        const notifications = msg.error === undefined ? model.notifications : pushNotification(model.notifications, {
+          title: 'Studio playback failed',
+          message: msg.error,
+          variant: 'TOAST',
+          tone: 'ERROR',
+          durationMs: 6000,
+          placement: 'UPPER_RIGHT',
+        }, model.notificationTime);
+        const settings = msg.restoreAmbient !== undefined && model.settings.ambientMusic !== undefined
+          ? { ...model.settings, ambientMusic: msg.restoreAmbient }
+          : model.settings;
+        return [{
+          ...model,
+          settings,
+          notifications,
+          studio: { ...model.studio, customTrackPlaying: false },
+        }, []];
+      }
+      if (msg.type === 'studio.ambient_ended') {
+        const notifications = pushNotification(model.notifications, {
+          title: 'Background music stopped',
+          message: msg.error,
+          variant: 'TOAST',
+          tone: 'ERROR',
+          durationMs: 6000,
+          placement: 'UPPER_RIGHT',
+        }, model.notificationTime);
+        const settings = model.settings.ambientMusic === undefined
+          ? model.settings
+          : { ...model.settings, ambientMusic: false };
+        return [{ ...model, settings, notifications }, []];
       }
       if (msg.type === 'terminal.paste') {
         if (model.project.saving || msg.text === '' || (model.focus.active !== 'main' && model.focus.active !== 'chat')
@@ -974,14 +1109,14 @@ export function createDeskApp(
         const inWorkspace = msg.col >= layout.inset && msg.col < layout.inset + layout.workspace;
         if (inWorkspace && model.view === 'workspace' && click) {
           const col = msg.col - layout.inset;
-          const height = studioVisibleHeight(model.rows, model.studio);
-          if (model.studio.spec.visible && msg.row < height) {
+          const studioLayout = studioBodyLayout(layout.workspace, model.rows, model.studio);
+          if (model.studio.spec.visible && studioLayout !== undefined && msg.row < studioLayout.visibleRows) {
             model = { ...model, focus: focusView(model.focus, 'studio') };
             if (msg.row === 1 && col >= 2 && col <= 8) return [togglePlayback(model), []];
             if (msg.row === 1 && col >= layout.workspace - 5) {
               return [{ ...model, focus: dismissView(model.focus, 'studio'), studio: { ...model.studio, spec: { ...model.studio.spec, visible: false } } }, []];
             }
-            if (model.studio.spec.showMeters && !model.studio.customTrackPlaying && msg.row === height - 2 && layout.workspace >= 28) {
+            if (studioLayout.mixerRow !== undefined && msg.row === studioLayout.mixerRow) {
               for (const [index, item] of mixerLayout(layout.workspace).entries()) {
                 if (col >= item.left && col < item.start + item.size) {
                   if (col < item.start) return [{ ...model, studio: { ...model.studio, mixer: index } }, []];

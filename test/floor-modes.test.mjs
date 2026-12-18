@@ -326,6 +326,8 @@ test('Parallel queue mode surfaces agent failures via streams, toast, and error 
 
   assert.match(runtime.model.project.streams.get('codex') ?? '', /codex endpoint unreachable/u);
   assert.match(runtime.model.project.streams.get('agy') ?? '', /agy endpoint unreachable/u);
+  assert.equal((runtime.model.project.streams.get('codex') ?? '').split('codex endpoint unreachable').length - 1, 1);
+  assert.equal((runtime.model.project.streams.get('agy') ?? '').split('agy endpoint unreachable').length - 1, 1);
   assert.equal(runtime.model.view, 'agent-output');
   assert.equal(runtime.model.agentRun?.error, 'agy endpoint unreachable');
 });
@@ -400,4 +402,345 @@ test('Ctrl+X still stops active work while F9 project editor is focused', async 
   assert.equal(disposed, true);
   assert.equal(runtime.model.agentRun?.running, false);
   assert.equal(runtime.model.agentRun?.error, 'Stopped');
+});
+
+test('DESK_CHAT_SEARCH follow-up invocations are captured with their actual prompt and output', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-search-capture-'));
+  const config = join(root, 'agents.json');
+  const log = join(root, 'chat.jsonl');
+  const previousConfig = process.env.DESK_AGENTS_CONFIG;
+  const previousLog = process.env.DESK_CHAT_LOG;
+  process.env.DESK_AGENTS_CONFIG = config;
+  process.env.DESK_CHAT_LOG = log;
+  t.after(async () => {
+    if (previousConfig === undefined) delete process.env.DESK_AGENTS_CONFIG;
+    else process.env.DESK_AGENTS_CONFIG = previousConfig;
+    if (previousLog === undefined) delete process.env.DESK_CHAT_LOG;
+    else process.env.DESK_CHAT_LOG = previousLog;
+    await rm(root, { recursive: true, force: true });
+  });
+
+  await appendChatMessage(log, { turn: 't-0', role: 'assistant', agent: 'agy', text: 'Signal word: pulsar-7' });
+  const script = [
+    'let input = "";',
+    'process.stdin.on("data", chunk => input += chunk);',
+    'process.stdin.on("end", () => {',
+    '  if (!input.includes("DESK_CHAT_SEARCH_RESULT")) {',
+    '    process.stdout.write("DESK_CHAT_SEARCH " + JSON.stringify({ query: "pulsar" }));',
+    '  } else {',
+    '    process.stdout.write("Answer: pulsar-7");',
+    '  }',
+    '});',
+  ].join('\n');
+  await writeFile(config, JSON.stringify({ agents: [{ id: 'searcher', command: process.execPath, args: ['-e', script] }] }));
+
+  const captured = [];
+  const agents = await openAgents((attempt) => {
+    const record = { id: attempt.id, turn: attempt.turn, prompt: attempt.prompt.toString('utf8'), stdout: '', ended: undefined };
+    captured.push(record);
+    return {
+      stdout(bytes) { record.stdout += bytes.toString('utf8'); },
+      stderr() {},
+      ended(result) { record.ended = result; },
+    };
+  });
+  const profile = agents.profiles.find(({ id }) => id === 'searcher');
+  const ended = await new Promise((resolve) => {
+    agents.start(profile, 'Find pulsar', (event) => {
+      if (event.type === 'agent.ended') resolve(event);
+    });
+  });
+  assert.equal(ended.error, undefined);
+  assert.equal(ended.response, 'Answer: pulsar-7');
+  assert.equal(captured.length, 2);
+  assert.equal(captured[0].turn, captured[1].turn);
+  assert.notEqual(captured[0].id, captured[1].id);
+  assert.match(captured[0].stdout, /^DESK_CHAT_SEARCH /u);
+  assert.match(captured[1].prompt, /DESK_CHAT_SEARCH_RESULT /u);
+  assert.equal(captured[1].stdout, 'Answer: pulsar-7');
+  assert.equal(captured[0].ended?.code, 0);
+  assert.equal(captured[1].ended?.code, 0);
+});
+
+test('DESK_CHAT_SEARCH rejects a third search instead of falling through as a normal reply', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-search-limit-'));
+  const config = join(root, 'agents.json');
+  const log = join(root, 'chat.jsonl');
+  const previousConfig = process.env.DESK_AGENTS_CONFIG;
+  const previousLog = process.env.DESK_CHAT_LOG;
+  process.env.DESK_AGENTS_CONFIG = config;
+  process.env.DESK_CHAT_LOG = log;
+  t.after(async () => {
+    if (previousConfig === undefined) delete process.env.DESK_AGENTS_CONFIG;
+    else process.env.DESK_AGENTS_CONFIG = previousConfig;
+    if (previousLog === undefined) delete process.env.DESK_CHAT_LOG;
+    else process.env.DESK_CHAT_LOG = previousLog;
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const script = 'process.stdin.resume(); process.stdin.on("end", () => process.stdout.write(\'DESK_CHAT_SEARCH {"query":"loop"}\'));';
+  await writeFile(config, JSON.stringify({ agents: [{ id: 'looper', command: process.execPath, args: ['-e', script] }] }));
+
+  let invocations = 0;
+  const agents = await openAgents(() => {
+    invocations += 1;
+    return { stdout() {}, stderr() {}, ended() {} };
+  });
+  const profile = agents.profiles.find(({ id }) => id === 'looper');
+  const ended = await new Promise((resolve) => {
+    agents.start(profile, 'Search forever', (event) => {
+      if (event.type === 'agent.ended') resolve(event);
+    });
+  });
+  assert.match(ended.error ?? '', /2-search/u);
+  assert.equal(invocations, 3);
+  const history = await readChatContext(log);
+  assert.ok(history.every((entry) => !entry.text.startsWith('DESK_CHAT_SEARCH')));
+});
+
+test('Call on hand cancels active speech before starting the next manually called speaker', async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  const speechCalls = [];
+  const speech = {
+    engines: ['test-voice'],
+    canInstallKokoro: false,
+    speak(source, text, _engine, signal, level, caption) {
+      let finish;
+      const entry = { source, text, signal, caption, level, done: () => finish() };
+      speechCalls.push(entry);
+      return new Promise((resolve) => {
+        finish = resolve;
+        signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+    },
+  };
+  let bidOnce = false;
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    bid(profile) {
+      const hand = !bidOnce || profile.id === 'agy';
+      return { promise: Promise.resolve({ hand }), dispose() {} };
+    },
+    start(profile, _prompt, emit) {
+      bidOnce = true;
+      emit({ type: 'agent.ended', response: `Reply from ${profile.id}` });
+      return { turnId: 'call-speech-1', dispose() {} };
+    },
+  }, [], speech), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  await runtime.press('\x1b[14~');
+  await runtime.press('\x1b[14~');
+  assert.equal(runtime.model.floorMode, 'call');
+
+  for (const key of 'ihello\r') await runtime.press(key);
+  await runtime.settle();
+  assert.deepEqual(runtime.model.raisedHands, ['codex', 'agy']);
+
+  // Call on codex (1): codex replies and starts speaking.
+  await runtime.press('1');
+  await runtime.settle();
+  assert.equal(speechCalls.length, 1);
+  assert.equal(speechCalls[0].source, 'desk-codex');
+  assert.equal(speechCalls[0].signal.aborted, false);
+  const firstSpeechId = runtime.model.flash?.speechId;
+  assert.notEqual(firstSpeechId, undefined);
+
+  // While codex is still speaking, call on agy (now slot 1).
+  await runtime.press('1');
+  await runtime.settle();
+  assert.equal(speechCalls[0].signal.aborted, true);
+  assert.equal(speechCalls.length, 2);
+  assert.equal(speechCalls[1].source, 'desk-agy');
+  assert.equal(speechCalls[1].signal.aborted, false);
+  assert.notEqual(runtime.model.flash?.speechId, firstSpeechId);
+
+  // Late caption from codex is ignored; agy caption & completion align.
+  speechCalls[0].caption('stale codex caption');
+  await runtime.settle();
+  assert.equal(runtime.model.flash?.caption, undefined);
+  speechCalls[1].caption('Reply from agy');
+  await runtime.settle();
+  assert.equal(runtime.model.flash?.caption, 'Reply from agy');
+  speechCalls[1].done();
+  await runtime.settle();
+  assert.equal(runtime.model.flash?.speechId, undefined);
+});
+
+test('Call on hand clears remaining raised hands after the 6th reply and rejects a 7th call', async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'agy', 'local'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  const called = [];
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    bid() {
+      return { promise: Promise.resolve({ hand: true }), dispose() {} };
+    },
+    start(profile, _prompt, emit, priorTurn) {
+      called.push(profile.id);
+      emit({ type: 'agent.ended', response: `Reply ${called.length}` });
+      return { turnId: priorTurn ?? 'call-cap-turn', dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  await runtime.press('\x1b[14~');
+  await runtime.press('\x1b[14~');
+  assert.equal(runtime.model.floorMode, 'call');
+
+  for (const key of 'ihello\r') await runtime.press(key);
+  await runtime.settle();
+  for (let i = 0; i < 6; i += 1) {
+    assert.ok(runtime.model.raisedHands.length > 0, `expected raised hands before reply ${i + 1}`);
+    await runtime.press('1');
+    await runtime.settle();
+  }
+  assert.equal(called.length, 6);
+  assert.deepEqual(runtime.model.raisedHands, []);
+
+  // Neither pressing a number key nor clicking a stage slot can launch a 7th reply.
+  await runtime.press('1');
+  const slot = stageSlots(100, 24, 3)[0];
+  await runtime.step(mousePress('left', slot.left + 2, slot.top + 1));
+  await runtime.settle();
+  assert.equal(called.length, 6);
+});
+
+test('Local preview keeps unaddressed prompts inside Desk across open-floor modes', async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = [
+    { id: 'codex', command: 'codex', args: [], input: 'stdin' },
+    { id: 'local', command: '', args: [], input: 'stdin', transport: 'openai', baseUrl: 'http://127.0.0.1:1234/v1' },
+  ];
+  const bids = [];
+  const starts = [];
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    bid(profile) {
+      bids.push(profile.id);
+      return { promise: Promise.resolve({ hand: true }), dispose() {} };
+    },
+    start(profile, prompt, emit) {
+      starts.push({ id: profile.id, prompt });
+      emit({ type: 'agent.ended', response: 'Direct reply' });
+      return { turnId: 'direct-1', dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  assert.equal(runtime.model.settings.agent, undefined);
+
+  for (const mode of ['bid', 'parallel', 'call']) {
+    assert.equal(runtime.model.floorMode, mode);
+    if (runtime.model.editorLayer === undefined) await runtime.press('i');
+    for (const key of 'private note\r') await runtime.press(key);
+    await runtime.settle();
+    assert.equal(runtime.model.flash?.text, 'private note');
+    assert.deepEqual(bids, []);
+    assert.deepEqual(starts, []);
+    await runtime.pulse(5);
+    await runtime.press('\x1b[14~');
+  }
+
+  // Explicit addressing still overrides Local preview for one prompt.
+  if (runtime.model.editorLayer === undefined) await runtime.press('i');
+  for (const key of '@codex hello\r') await runtime.press(key);
+  await runtime.settle();
+  assert.deepEqual(starts, [{ id: 'codex', prompt: 'hello' }]);
+});
+
+test('Parallel queue mode does not stall when Agents.start completes synchronously', async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  const prompts = [];
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    start(profile, prompt, emit) {
+      prompts.push({ id: profile.id, prompt });
+      emit({ type: 'agent.ended', response: `${profile.id}:${prompt}` });
+      return { turnId: `sync-${prompts.length}`, dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  await runtime.press('\x1b[14~');
+  assert.equal(runtime.model.floorMode, 'parallel');
+
+  for (const key of 'ifirst\r') await runtime.press(key);
+  await runtime.settle();
+  await runtime.pulse(6);
+  await runtime.settle();
+  await runtime.pulse(6);
+  await runtime.settle();
+
+  for (const key of 'isecond\r') await runtime.press(key);
+  await runtime.settle();
+  assert.equal(runtime.model.queuedMessages.length, 0);
+  assert.ok(prompts.some((entry) => entry.prompt === 'second'));
+});
+
+test('Bid failures stay distinct from deliberate passes and surface in Desk', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-bid-error-'));
+  const config = join(root, 'agents.json');
+  const log = join(root, 'chat.jsonl');
+  const previousConfig = process.env.DESK_AGENTS_CONFIG;
+  const previousLog = process.env.DESK_CHAT_LOG;
+  process.env.DESK_AGENTS_CONFIG = config;
+  process.env.DESK_CHAT_LOG = log;
+  t.after(async () => {
+    if (previousConfig === undefined) delete process.env.DESK_AGENTS_CONFIG;
+    else process.env.DESK_AGENTS_CONFIG = previousConfig;
+    if (previousLog === undefined) delete process.env.DESK_CHAT_LOG;
+    else process.env.DESK_CHAT_LOG = previousLog;
+    await rm(root, { recursive: true, force: true });
+  });
+
+  await writeFile(config, JSON.stringify({
+    agents: [
+      { id: 'broken', command: '/nonexistent-desk-binary-xyz', args: [] },
+      { id: 'passer', command: process.execPath, args: ['-e', 'process.stdin.resume(); process.stdin.on("end", () => process.stdout.write("[PASS]"))'] },
+      { id: 'slow', command: process.execPath, args: ['-e', 'setTimeout(() => {}, 10000)'] },
+    ],
+  }));
+  const loaded = await openAgents();
+  const brokenRes = await loaded.bid(loaded.profiles[0], 'hello').promise;
+  assert.equal(brokenRes.hand, false);
+  assert.ok(typeof brokenRes.error === 'string' && brokenRes.error.length > 0);
+
+  const passRes = await loaded.bid(loaded.profiles[1], 'hello').promise;
+  assert.deepEqual(passRes, { hand: false });
+
+  const slowBid = loaded.bid(loaded.profiles[2], 'hello');
+  slowBid.dispose();
+  const cancelRes = await slowBid.promise;
+  assert.deepEqual(cancelRes, { hand: false });
+
+  // Desk shows failed bidders when all fail instead of silently clearing the exchange.
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'local'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    bid(profile) {
+      return {
+        promise: Promise.resolve({ hand: false, error: `${profile.id} unavailable` }),
+        dispose() {},
+      };
+    },
+    start() {
+      throw new Error('should not start when all bidders failed');
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  for (const key of 'ihello\r') await runtime.press(key);
+  await runtime.settle();
+  assert.match(runtime.model.project.streams.get('codex') ?? '', /codex unavailable/u);
+  assert.match(runtime.model.project.streams.get('local') ?? '', /local unavailable/u);
+  assert.equal(runtime.model.view, 'agent-output');
+  assert.equal(runtime.model.agentRun?.error, 'local unavailable');
 });

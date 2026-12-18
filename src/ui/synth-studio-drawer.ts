@@ -64,6 +64,43 @@ export function studioVisibleHeight(rows: number, state: SynthStudioState): numb
   return drawerVisibleWidth(target, state.progress);
 }
 
+export interface StudioBodyLayout {
+  readonly visibleRows: number;
+  readonly innerH: number;
+  readonly waveformHeight: number;
+  readonly trackRowStart: number;
+  readonly trackRowLimit: number;
+  readonly metersRow: number | undefined;
+  readonly mixerRow: number | undefined;
+}
+
+export function studioBodyLayout(width: number, maxRows: number, state: SynthStudioState): StudioBodyLayout | undefined {
+  const visibleRows = studioVisibleHeight(maxRows, state);
+  if (visibleRows <= 1 || width < 16) return undefined;
+  const innerH = Math.max(1, visibleRows - 2);
+  let rowCursor = 1;
+  let waveformHeight = 0;
+  if (state.spec.showWaveform && innerH >= 5) {
+    const reserveForTracks = state.spec.showTracks && innerH >= 9 ? 3 : 0;
+    const reserveForMeters = state.spec.showMeters && innerH >= 7 ? 1 : 0;
+    waveformHeight = Math.max(3, innerH - 1 - reserveForTracks - reserveForMeters);
+    rowCursor += waveformHeight;
+  }
+  const trackRowStart = rowCursor;
+  const trackRowLimit = innerH - (state.spec.showMeters ? 1 : 0);
+  if (state.spec.showTracks && rowCursor + 2 <= innerH) {
+    const trackCount = state.customTrackPlaying && state.patches?.length
+      ? Math.min(3, state.patches.length) : 3;
+    const drawnTracks = Math.max(0, Math.min(trackCount, trackRowLimit - rowCursor));
+    rowCursor += drawnTracks;
+  }
+  const metersRow = state.spec.showMeters && rowCursor < innerH ? innerH - 1 : undefined;
+  const mixerRow = metersRow !== undefined && !state.customTrackPlaying && width >= 28
+    ? metersRow + 1
+    : undefined;
+  return { visibleRows, innerH, waveformHeight, trackRowStart, trackRowLimit, metersRow, mixerRow };
+}
+
 export const controls = [
   { field: 'bassWeight', label: 'BASS', initial: 0.85 },
   { field: 'space', label: 'SPACE', initial: 0.80 },
@@ -120,8 +157,8 @@ export function drawSynthStudioDrawer(
   maxRows: number,
   state: SynthStudioState,
 ): Surface | undefined {
-  const visibleRows = studioVisibleHeight(maxRows, state);
-  if (visibleRows <= 1 || width < 16) return undefined;
+  const layout = studioBodyLayout(width, maxRows, state);
+  if (layout === undefined) return undefined;
 
   const primary = ctx.surface('secondary');
   const bg = primary.bg ?? (state.light ? '#F5F2EB' : '#1E2228');
@@ -145,7 +182,7 @@ export function drawSynthStudioDrawer(
         : 'PAUSED';
 
   const innerW = Math.max(12, width - 2);
-  const innerH = Math.max(1, visibleRows - 2);
+  const innerH = layout.innerH;
   const body = createSurface(innerW, innerH);
   body.fill({ char: ' ', fg: primary.hex, bg });
   function paint(x: number, y: number, text: string, color = primary.hex, limit = innerW - x) {
@@ -161,24 +198,20 @@ export function drawSynthStudioDrawer(
   paint(innerW - 4, 0, '[×]', muted);
 
   const activeAudio = state.ambientActive || Boolean(state.customTrackPlaying);
-  let rowCursor = 1;
-  if (state.spec.showWaveform && innerH >= 5) {
-    const reserveForTracks = state.spec.showTracks && innerH >= 9 ? 3 : 0;
-    const reserveForMeters = state.spec.showMeters && innerH >= 7 ? 1 : 0;
-    const waveH = Math.max(3, innerH - 1 - reserveForTracks - reserveForMeters);
+  if (layout.waveformHeight > 0) {
     const samples = activeAudio
       ? (t && t.samples.length > 0 ? t.samples : fallbackWave(state.elapsed, bpm))
       : new Array<number>(16).fill(0);
-    const wave = drawBrailleWaveform(innerW, waveH, samples, {
+    const wave = drawBrailleWaveform(innerW, layout.waveformHeight, samples, {
       fg: accent,
       axisFg: muted,
       bg,
       showAxis: true,
     });
-    body.blit(wave, 0, rowCursor);
-    rowCursor += waveH;
+    body.blit(wave, 0, 1);
   }
 
+  let rowCursor = layout.trackRowStart;
   if (state.spec.showTracks && rowCursor + 2 <= innerH) {
     const waveNames = ['Sine', 'Triangle', 'WarmSaw', 'Pulse', 'FmBell', 'SubReese', 'Kick', 'Snare', 'Hat', 'Rim'];
     const seqW = 16;
@@ -189,7 +222,7 @@ export function drawSynthStudioDrawer(
     ];
     const levels = [t?.bassWeight ?? 0.85, t?.space ?? 0.80, t?.intensity ?? 0.65];
     for (const [index, patch] of tracks.entries()) {
-      if (rowCursor >= innerH - (state.spec.showMeters ? 1 : 0)) break;
+      if (rowCursor >= layout.trackRowLimit) break;
       const name = waveNames[patch.waveform] ?? 'Synth';
       const cutoff = String(Math.round(patch.cutoffHz)).padStart(5);
       paint(1, rowCursor, `CH ${index} · ${name.padEnd(8)} ${cutoff}Hz`, primary.hex);
@@ -201,21 +234,21 @@ export function drawSynthStudioDrawer(
     }
   }
 
-  if (state.spec.showMeters && rowCursor < innerH) {
+  if (layout.metersRow !== undefined) {
     if (state.customTrackPlaying) {
-      paint(1, innerH - 1, state.looping ? 'Loop active  ·  Space to stop' : 'Space to stop', accent);
-    } else if (width >= 28) {
-      const layout = mixerLayout(width);
+      paint(1, layout.metersRow, state.looping ? 'Loop active  ·  Space to stop' : 'Space to stop', accent);
+    } else if (layout.mixerRow !== undefined) {
+      const mixer = mixerLayout(width);
       controls.forEach(({ field, initial }, index) => {
-        const item = layout[index];
+        const item = mixer[index];
         if (!item) return;
         const { left, caption, start, size } = item;
         const selected = state.focused !== false && index === (state.mixer ?? 0);
         const level = state.mix?.[field] ?? t?.[field] ?? initial;
         const filled = Math.round(level * size);
-        paint(left - 1, innerH - 1, (selected ? '›' : ' ') + caption, selected ? accent : primary.hex, caption.length + 1);
-        paint(start - 1, innerH - 1, '━'.repeat(filled), selected ? accent : ctx.semantic('success').hex, filled);
-        paint(start - 1 + filled, innerH - 1, '─'.repeat(size - filled), muted, size - filled);
+        paint(left - 1, layout.metersRow!, (selected ? '›' : ' ') + caption, selected ? accent : primary.hex, caption.length + 1);
+        paint(start - 1, layout.metersRow!, '━'.repeat(filled), selected ? accent : ctx.semantic('success').hex, filled);
+        paint(start - 1 + filled, layout.metersRow!, '─'.repeat(size - filled), muted, size - filled);
       });
     }
   }

@@ -59,8 +59,14 @@ export function parseHandBid(raw: string): { readonly hand: boolean; readonly re
   return body === '' ? { hand: true } : { hand: true, reason: body.slice(0, 80) };
 }
 
+export interface AgentBidResult {
+  readonly hand: boolean;
+  readonly reason?: string | undefined;
+  readonly error?: string | undefined;
+}
+
 export interface AgentBid {
-  readonly promise: Promise<{ readonly hand: boolean; readonly reason?: string }>;
+  readonly promise: Promise<AgentBidResult>;
   dispose(): void;
 }
 

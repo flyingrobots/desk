@@ -18,7 +18,7 @@ const agents = await openAgents(({ id, turn, profile, prompt, context }) => {
     command: profile.command, args: profile.args, transport: profile.input,
     history: { bytes: context.prefix.length, sha256: sha256(context.prefix), totalMessages: context.totalMessages },
     prompt: { bytes: prompt.length, sha256: sha256(prompt) },
-    selectionPolicy: 'last-15-jsonl-messages', selected: context.recent,
+    selectionPolicy: 'bounded-full-history-120k-chars', selected: context.recent,
     providerRequest: 'unobserved', priorProviderSession: 'no resume requested; provider internals unobserved',
   }, null, 2) + '\n');
   write('stdout.bin', Buffer.alloc(0));
