@@ -1,6 +1,6 @@
-# Desk
+<div align="center"><img alt="desk" src="https://github.com/user-attachments/assets/176d6c00-4445-48eb-8476-c3b6c816140a" /></div>
 
-<img width="3188" height="1594" alt="desk-01" src="https://github.com/user-attachments/assets/176d6c00-4445-48eb-8476-c3b6c816140a" />
+# What is desk?
 
 Desk is an experimental agentic workspace for working with multiple AI agents on a group project.
 
