@@ -1,5 +1,7 @@
 import { agentColor } from './agent-colors.js';
 import { agentFace } from './agent-faces.js';
+import type { AgentProfile } from '../agents.js';
+import { defaultKittenColor, defaultKittenShape } from '../kittens.js';
 import { graphemeWidth, mix, stringToSurface, type BijouContext, type Surface } from '@flyingrobots/bijou';
 
 const RINGS = 96;
@@ -96,6 +98,7 @@ export interface BrailleMesh {
 
 const knotMesh = createTorusKnot();
 const cinquefoil = createTorusKnot(5);
+const figure8Mesh = createTorusKnot(7);
 
 export interface MeshViewport {
   readonly left: number;
@@ -289,6 +292,100 @@ interface KnotSpeakerStatus {
 
 function speakerKnot(id: string | undefined): 0 | 1 | undefined {
   return id === undefined ? undefined : id === 'agy' ? 1 : 0;
+}
+
+export function stageSlots(screenWidth: number, screenHeight: number, count: number): MeshViewport[] {
+  const clamped = Math.max(1, Math.min(3, count));
+  const top = knotPairInset(screenHeight);
+  const height = Math.max(4, screenHeight - 2 * top);
+  if (clamped === 1) {
+    const width = Math.min(64, Math.max(8, screenWidth - 4));
+    const left = Math.max(0, Math.floor((screenWidth - width) / 2));
+    return [{ left, top, width, height }];
+  }
+  if (clamped === 2) {
+    const gap = screenWidth >= 24 ? 2 : 0;
+    const width = Math.min(56, Math.floor((screenWidth - gap) / 2));
+    const left = Math.max(0, Math.floor((screenWidth - 2 * width - gap) / 2));
+    return [
+      { left, top, width, height },
+      { left: left + width + gap, top, width, height },
+    ];
+  }
+  const gap = screenWidth >= 36 ? 2 : 0;
+  const width = Math.min(44, Math.floor((screenWidth - 2 * gap) / 3));
+  const left = Math.max(0, Math.floor((screenWidth - 3 * width - 2 * gap) / 2));
+  return [
+    { left, top, width, height },
+    { left: left + width + gap, top, width, height },
+    { left: left + 2 * (width + gap), top, width, height },
+  ];
+}
+
+function meshForShape(shape: AgentProfile['shape'], index: number): BrailleMesh {
+  if (shape === 'trefoil') return knotMesh;
+  if (shape === 'cinquefoil') return cinquefoil;
+  if (shape === 'figure8') return figure8Mesh;
+  return index === 0 ? knotMesh : index === 1 ? cinquefoil : figure8Mesh;
+}
+
+export function drawKittenStage(
+  ctx: BijouContext,
+  screen: Surface,
+  seconds: number,
+  appearance: KnotAppearance,
+  speechRotation: readonly [number, number],
+  status: KnotSpeakerStatus,
+  profiles: readonly AgentProfile[],
+): void {
+  const active = profiles.slice(0, 3);
+  if (active.length === 0) {
+    drawKnotPair(ctx, screen, seconds, appearance, speechRotation, status);
+    return;
+  }
+  const slots = stageSlots(screen.width, screen.height, active.length);
+  const primary = ctx.surface('primary');
+  const spinner = SPEAKER_SPINNER[Math.floor(seconds * 10) % SPEAKER_SPINNER.length] ?? '⠋';
+
+  for (let index = 0; index < active.length; index += 1) {
+    const profile = active[index];
+    const slot = slots[index];
+    if (profile === undefined || slot === undefined) continue;
+    const speaking = status.speaking === profile.id;
+    const color = profile.color ?? defaultKittenColor(profile.id);
+    const accent = ctx.semantic(color).hex;
+    const phase = speechRotation[index === 1 ? 1 : 0];
+    const sign = index % 2 === 0 ? 1 : -1;
+    const time = sign * (seconds * (index === 0 ? 1 : index === 1 ? 0.78 : 0.88) + phase);
+    const pose: KnotAppearance = {
+      ...appearance,
+      yaw: index % 2 === 0 ? appearance.yaw : -appearance.yaw,
+      pitch: (index === 0 ? appearance.pitch : appearance.pitch * 0.75) + 18 * Math.sin(phase * 0.28 + index),
+      tilt: appearance.tilt + 24 * Math.sin(phase * 0.44 + index),
+      meshColor: index === 0 && appearance.meshColor !== 'primary' ? appearance.meshColor : color,
+      lightColor: index === 0 ? appearance.lightColor : 'neutral',
+    };
+    const mesh = meshForShape(profile.shape ?? defaultKittenShape(profile.id), index);
+    drawBrailleMesh(ctx, screen, time, pose, mesh, slot, 0, speaking ? 0.25 + 0.75 * status.level : 0);
+    if (slot.top === 0 || slot.width < 8) continue;
+    if (status.working === profile.id) {
+      const dots = '.'.repeat(1 + Math.floor(seconds * 4) % 3);
+      const text = `Working${dots}`;
+      const line = stringToSurface(text, text.length, 1);
+      line.fill({ char: ' ', fg: accent, bg: primary.bg }, 0, 0, text.length, 1, { fg: true, bg: true });
+      screen.blit(line, slot.left + Math.max(0, Math.floor((slot.width - text.length) / 2)), slot.top + slot.height);
+    }
+    const label = status.preparing === profile.id ? spinner
+      : status.queued === profile.id ? '💬'
+        : status.replying === profile.id
+          ? agentFace(status.queued === undefined ? 'replying' : 'handoff', status.turn, profile.id, status.reactionAge)
+          : `@${profile.id}`;
+    if (!label || graphemeWidth(label) > slot.width) continue;
+    const cells = graphemeWidth(label);
+    const badge = stringToSurface(label, cells, 1);
+    badge.fill({ char: ' ', fg: accent, bg: primary.bg }, 0, 0, cells, 1, { fg: true, bg: true });
+    screen.blit(badge, slot.left + Math.floor((slot.width - cells) / 2), slot.top - 1);
+  }
 }
 
 export function drawKnotPair(
