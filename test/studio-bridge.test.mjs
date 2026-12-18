@@ -65,6 +65,7 @@ test('one trailing Studio block separates conversation from project playback', a
   const block = '```desk-studio\n{"op":"synth.play","path":"cosmic-drift.json","loop":true}\n```';
   const reply = studioReply('Here comes the track.\n' + block);
   assert.equal(reply.display, 'Here comes the track.');
+  assert.equal(studioReply(block).display, 'Sent to Studio.');
   assert.deepEqual(reply.actions, [{ type: 'synth.load', path: 'cosmic-drift.json', loop: true }]);
   for (const text of [block + '\nExample', block + '\n' + block, '> ' + block, '```text\n' + block + '\n```']) {
     assert.deepEqual(studioReply(text).actions, []);

@@ -15,7 +15,7 @@ import {
 } from '@flyingrobots/bijou-tui';
 import { AGENT_OUTPUT_LIMIT, mentionedSpeaker, routePrompt, type AgentEvent, type AgentProfile, type AgentRun, type Agents } from './agents.js';
 import type { AmbientPort } from './node-ambient.js';
-import { parseStudioActions } from './studio-bridge.js';
+import { parseStudioActions, type StudioAction } from './studio-bridge.js';
 import { drawAgentOutput, scrollAgentOutput } from './ui/agent-output.js';
 import { editDraft } from './blocks/text-entry.js';
 import type { HistorySnapshot, ReadHistory } from './parley-history.js';
@@ -45,7 +45,7 @@ const SPEECH_START_IMPULSE = 12;
 
 type SpeechEvent = { type: 'speech.caption'; id: number; text: string }
   | { type: 'speech.level'; id: number; level: number | null; progress?: number | undefined } | { type: 'speech.done'; id: number; error?: string } | { type: 'speech.setup'; service?: Speech };
-type Message = { type: 'studio.track_ended' } | { type: 'project.snapshot'; saving?: boolean; state?: ProjectState; error?: string } | { type: 'terminal.paste'; text: string } | { type: 'chat.snapshot'; snapshot: RecordSnapshot } | SpeechEvent | DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot };
+type Message = { type: 'studio.track_ended'; error?: string | undefined } | { type: 'project.snapshot'; saving?: boolean; state?: ProjectState; error?: string } | { type: 'terminal.paste'; text: string } | { type: 'chat.snapshot'; snapshot: RecordSnapshot } | SpeechEvent | DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot };
 type InputAction = KeyMsg | 'open-editor' | 'close-editor';
 
 interface Model {
@@ -145,6 +145,7 @@ export function createDeskApp(
     title: 'Chat log', list: 'Messages', empty: 'No messages yet', missing: 'No messages yet',
     unavailable: 'Chat log could not be read', loading: 'Reading chat log…',
   });
+  let latestDraft: DraftChanged | undefined;
   let chatPollTime = 0;
   let chatReadPending = false;
 
@@ -329,9 +330,18 @@ export function createDeskApp(
           agentModels: new Map(agents?.profiles.flatMap(({ id, models }) => models === undefined ? [] : [[id, models]])),
         }, agentTurn: -1, agentOffset: 0, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, speechRotation: [0, 0], spinImpulse: [0, 0], queuedMessages: [], knotArrivalTime: 0,
         project: initialProject, history: initialHistoryPanel, chat: initialHistoryPanel, studio: initialSynthStudio, focus: initialViewFocus, cursorTime: 0, composerProgress: 0,
-      }, [(emit) => engine.subscribeToDraft(emit), (emit) => readPaste?.((text) => emit({ type: 'terminal.paste', text })), () => ({ dispose: () => { activeAgent?.dispose(); speechLifetime.abort(); ambient?.stop(); } })]];
+      }, [(emit) => engine.subscribeToDraft(event => {
+        latestDraft = event;
+        emit(event);
+      }), (emit) => readPaste?.((text) => emit({ type: 'terminal.paste', text })), () => ({ dispose: () => { activeAgent?.dispose(); speechLifetime.abort(); ambient?.stop(); } })]];
     },
     update: (msg, model) => {
+      // A burst of input can precede delivery of queued draft.changed events.
+      // Read the engine's accepted text and basis together, even in that gap.
+      if (latestDraft && (model.text !== latestDraft.text || model.basis !== latestDraft.basis)) {
+        model = { ...model, text: latestDraft.text, basis: latestDraft.basis,
+          cursor: Math.min(model.cursor, latestDraft.text.length) };
+      }
       if (isPulseMsg(msg)) {
         const commands: Cmd<Message>[] = [];
         const chat = slideHistory(model.chat, msg.dt);
@@ -515,18 +525,26 @@ export function createDeskApp(
           });
         }
         if (model.project.open) commands.push(refreshProject());
-        const studioActions = !msg.result && !msg.declined && /^\x60{3}desk-studio\s*\n[^\x60]*\x60{3}$/u.test(response)
-          ? parseStudioActions(response) : [];
+        const studioActions = !msg.result && !msg.declined && msg.error === undefined
+          ? msg.studioActions ?? parseStudioActions(msg.response ?? '') : [];
         let nextStudio = model.studio;
         let nextSettings = model.settings;
+        let pendingTrack: Extract<StudioAction, { type: 'synth.play' }> | undefined;
         for (const action of studioActions) {
           switch (action.type) {
+            case 'synth.stop':
+              pendingTrack = undefined;
+              ambient?.stopTrack?.();
+              nextStudio = { ...nextStudio, customTrackPlaying: false };
+              break;
             case 'ambient.stop':
+              pendingTrack = undefined;
               ambient?.stop();
               if (nextSettings.ambientMusic !== undefined) nextSettings = { ...nextSettings, ambientMusic: false };
               nextStudio = { ...nextStudio, customTrackPlaying: false };
               break;
             case 'ambient.start':
+              pendingTrack = undefined;
               ambient?.start();
               if (nextSettings.ambientMusic !== undefined) nextSettings = { ...nextSettings, ambientMusic: true };
               nextStudio = { ...nextStudio, customTrackPlaying: false };
@@ -557,6 +575,7 @@ export function createDeskApp(
               nextStudio = {
                 ...nextStudio,
                 customTrackPlaying: true,
+                looping: track.loop ?? false,
                 composing: false,
                 patches: track.patches.map(({ waveform, cutoffHz }) => ({ waveform, cutoffHz })),
                 spec: {
@@ -565,13 +584,18 @@ export function createDeskApp(
                   activeTrackName: track.name ?? `@${run.id} · Track`,
                 },
               };
-              commands.push((emit) => {
-                ambient?.playTrack?.(track, () => emit({ type: 'studio.track_ended' }));
-                return undefined;
-              });
+              pendingTrack = action;
               break;
             }
           }
+        }
+        if (pendingTrack) {
+          const { track } = pendingTrack;
+          commands.push(emit => {
+            if (!ambient?.playTrack) emit({ type: 'studio.track_ended', error: 'Studio playback unavailable' });
+            else ambient.playTrack(track, error => emit({ type: 'studio.track_ended', error }));
+            return undefined;
+          });
         }
         const streams = new Map(model.project.streams);
         if (msg.error) streams.set(run.id, ((streams.get(run.id) ?? '') + '\n' + msg.error).slice(-AGENT_OUTPUT_LIMIT));
@@ -583,7 +607,8 @@ export function createDeskApp(
         }, commands];
       }
       if (msg.type === 'studio.track_ended') {
-        return [{ ...model, studio: { ...model.studio, customTrackPlaying: false } }, []];
+        return [{ ...model, studio: { ...model.studio, customTrackPlaying: false },
+          ...(msg.error ? { flash: { text: msg.error, age: 0, duration: 6 } } : {}) }, []];
       }
       if (msg.type === 'terminal.paste') {
         if (model.project.saving || msg.text === '' || (model.focus.active !== 'main' && model.focus.active !== 'chat')
@@ -596,7 +621,7 @@ export function createDeskApp(
         }]];
       }
       if (msg.type === 'draft.changed') {
-        return [{ ...model, text: msg.text, basis: msg.basis, cursor: Math.min(model.cursor, msg.text.length) }, []];
+        return [model, []];
       }
       if (msg.type === 'prompt.submitted') {
         if (model.flash?.speechId !== undefined) return [model, []];
@@ -824,7 +849,11 @@ export function createDeskApp(
         if (msg.key === 'escape') {
           return [{ ...model, studio: { ...model.studio, spec: { ...model.studio.spec, visible: false } } }, []];
         }
-        if (msg.key === ' ' && model.settings.ambientMusic !== undefined) {
+        if ((msg.key === 'space' || msg.key === ' ') && model.studio.customTrackPlaying) {
+          ambient?.stopTrack?.();
+          return [{ ...model, studio: { ...model.studio, customTrackPlaying: false } }, []];
+        }
+        if ((msg.key === 'space' || msg.key === ' ') && model.settings.ambientMusic !== undefined) {
           return [applySettings(model, { ...model.settings, ambientMusic: !model.settings.ambientMusic }), []];
         }
       }

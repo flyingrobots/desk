@@ -265,3 +265,33 @@ test('Ctrl+X aborts speech and clears pending turns and queued messages', async 
   assert.equal(runtime.model.flash, undefined);
   assert.equal(starts, 1);
 });
+
+test('burst input uses the latest accepted draft while publications are queued', () => {
+  let publish;
+  let revision = 0n;
+  const engine = {
+    subscribeToDraft(handler) {
+      publish = handler;
+      return { dispose() {} };
+    },
+    dispatch(command) {
+      assert.equal(command.basis, revision ? String(revision) : undefined);
+      revision++;
+      publish({ type: 'draft.changed', text: command.text, revision, basis: String(revision) });
+    },
+  };
+  const app = createDeskApp(initDefaultContext(), engine);
+  const [initial, commands] = app.init();
+  const pending = [];
+  const subscription = commands[0](event => pending.push(event));
+  let model = initial;
+  for (const text of ['i', ' want ', 'music']) {
+    const [next, effects] = app.update({ type: 'terminal.paste', text }, model);
+    model = next;
+    for (const effect of effects) effect(event => pending.push(event));
+  }
+  for (const event of pending) [model] = app.update(event, model);
+  subscription.dispose();
+  assert.equal(model.text, 'i want music');
+  assert.equal(model.cursor, model.text.length);
+});

@@ -388,3 +388,68 @@ for (const [outcome, expected] of [
     assert.equal(stops - before, expected);
   });
 }
+
+test('a Kitten plays a saved project track without putting the action in speech or history', {
+  skip: !process.env.DESK_PURE_TOOLS_TEST,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-agent-studio-'));
+  const config = join(root, 'agents.json');
+  const log = join(root, 'chat.jsonl');
+  const env = {
+    DESK_PURE_TOOLCHAIN: process.env.DESK_PURE_TOOLS_TEST, XDG_STATE_HOME: root,
+    DESK_AGENTS_CONFIG: config, DESK_CHAT_LOG: log,
+  };
+  for (const [key, value] of Object.entries(env)) {
+    const old = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (old === undefined) delete process.env[key];
+      else process.env[key] = old;
+    });
+  }
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const reply = 'Here goes.\n---DESK SPEECH---\nListen.\n```desk-studio\n{"op":"synth.play","path":"music.json","loop":true}\n```';
+  await writeFile(config, JSON.stringify({ agents: [
+    { id: 'ben', command: process.execPath, args: ['-e', 'process.stdin.resume();process.stdout.write(' + JSON.stringify(reply) + ')'] },
+  ] }));
+  const agents = await openAgents();
+  await agents.project.transact('ada', [{ op: 'create', path: 'music.json',
+    text: JSON.stringify({ patches: [{ waveform: 'sine' }], notes: [{ velocity: 58 }] }) }]);
+  const result = await new Promise(resolve => agents.start(agents.profiles[0], 'Loop music.json', event => {
+    if (event.type === 'agent.ended') resolve(event);
+  }));
+  assert.equal(result.error, undefined);
+  assert.equal(result.response, 'Here goes.');
+  assert.equal(result.spoken, 'Listen.');
+  assert.equal(result.studioActions[0].track.loop, true);
+  assert.equal(result.studioActions[0].track.notes[0].velocity, 58 / 127);
+  assert.doesNotMatch(await readFile(log, 'utf8'), /desk-studio|synth\.play/u);
+});
+
+test('Studio starts the resolved loop once and Space stops the custom track', async t => {
+  const ctx = initDefaultContext();
+  const calls = [];
+  let send;
+  const agents = {
+    profiles: [{ id: 'local', command: '', args: [], input: 'stdin' }], defaultAgent: 'local',
+    start(_profile, _prompt, emit) { send = emit; return { dispose() {} }; },
+  };
+  const player = {
+    available: true, start() {}, stop() {}, setParams() {},
+    playTrack(track) { calls.push(track.loop); },
+    stopTrack() { calls.push('stop'); },
+  };
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, agents,
+    [], undefined, 0, undefined, undefined, player), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  for (const key of ['i', 'x', '\r']) await runtime.press(key);
+  send({ type: 'agent.ended', response: 'Listen.', studioActions: [
+    { type: 'synth.play', track: { loop: true, patches: [] } },
+  ] });
+  await runtime.settle();
+  assert.equal(runtime.model.studio.looping, true);
+  await runtime.press(' ');
+  assert.deepEqual(calls, [true, 'stop']);
+  assert.equal(runtime.model.studio.customTrackPlaying, false);
+});

@@ -33,7 +33,7 @@ export interface AmbientPort {
   start(): void;
   stop(): void;
   setParams(params: Partial<AmbientSettings>): void;
-  playTrack?(spec: TrackSpecInput, onEnded?: () => void): void;
+  playTrack?(spec: TrackSpecInput, onEnded?: (error?: string) => void): void;
   stopTrack?(): void;
   telemetry?(): AmbientTelemetry | undefined;
 }
@@ -90,6 +90,7 @@ export async function openAmbient(): Promise<AmbientPort> {
   }
 
   let child: ChildProcess | undefined;
+  let looping = false;
   let synthChild: ChildProcess | undefined;
   let chunkStartedAt = 0;
   let chunkSlices: number[][] = [];
@@ -159,7 +160,7 @@ export async function openAmbient(): Promise<AmbientPort> {
     stdoutBuffer = '';
     if (running === undefined || running.pid === undefined) return;
     try {
-      // Kill the process group so afplay exits immediately alongside desk-ambient.
+      // Stop the entire playback process group.
       process.kill(-running.pid, 'SIGTERM');
     } catch {
       try {
@@ -170,18 +171,20 @@ export async function openAmbient(): Promise<AmbientPort> {
     }
   };
 
-  const playTrack = (spec: TrackSpecInput, onEnded?: () => void): void => {
-    if (synthBinary === undefined) return;
+  const playTrack = (spec: TrackSpecInput, onEnded?: (error?: string) => void): void => {
+    if (synthBinary === undefined) return onEnded?.('Studio needs the desk-synth binary.');
+    looping = spec.loop === true;
     stop();
     chunkSlices = [];
     let synthBuf = '';
-    const spawned = spawn(synthBinary, ['--track-stdin', '--telemetry'], {
+    const spawned = spawn(synthBinary, ['--track-stdin', '--telemetry', ...(looping ? ['--loop'] : [])], {
       cwd: repoRoot,
       detached: true,
       stdio: ['pipe', 'pipe', 'ignore'],
     });
     spawned.stdout?.setEncoding('utf8');
     spawned.stdout?.on('data', (chunk: string) => {
+      if (synthChild !== spawned) return;
       synthBuf += chunk;
       let nl = synthBuf.indexOf('\n');
       while (nl >= 0) {
@@ -190,25 +193,30 @@ export async function openAmbient(): Promise<AmbientPort> {
         nl = synthBuf.indexOf('\n');
       }
     });
-    spawned.on('exit', () => {
+    const ended = (error?: string): void => {
       if (synthChild === spawned) {
         synthChild = undefined;
-        onEnded?.();
+        onEnded?.(error);
       }
-    });
+    };
+    spawned.once('error', error => ended(error.message));
+    spawned.stdin?.once('error', error => ended(error.message));
+    spawned.once('exit', code => ended(code === 0 ? undefined : 'Studio playback failed. Check the audio output.'));
     synthChild = spawned;
     spawned.stdin?.end(serializeTrackSpec(spec));
   };
 
   const start = (): void => {
+    stopTrack();
     if (child !== undefined) return;
-    const spawned = spawn(binary, ['--loop', '--telemetry', '--seconds', '15'], {
+    const spawned = spawn(binary, ['--loop', '--telemetry'], {
       cwd: repoRoot,
       detached: true,
       stdio: ['pipe', 'pipe', 'ignore'],
     });
     spawned.stdout?.setEncoding('utf8');
     spawned.stdout?.on('data', (chunk: string) => {
+      if (child !== spawned) return;
       stdoutBuffer += chunk;
       let nl = stdoutBuffer.indexOf('\n');
       while (nl >= 0) {
@@ -217,8 +225,13 @@ export async function openAmbient(): Promise<AmbientPort> {
         nl = stdoutBuffer.indexOf('\n');
       }
     });
-    spawned.on('exit', () => {
+    const ended = (): void => {
       if (child === spawned) child = undefined;
+    };
+    spawned.once('error', ended);
+    spawned.once('exit', ended);
+    spawned.stdin?.once('error', () => {
+      if (child === spawned) stop();
     });
     child = spawned;
   };
@@ -241,7 +254,8 @@ export async function openAmbient(): Promise<AmbientPort> {
   const telemetry = (): AmbientTelemetry | undefined => {
     if ((child === undefined && synthChild === undefined) || chunkSlices.length === 0) return undefined;
     const elapsedMs = Math.max(0, performance.now() - chunkStartedAt);
-    const sliceIndex = Math.min(chunkSlices.length - 1, Math.floor(elapsedMs / 50));
+    const index = Math.floor(elapsedMs / 50);
+    const sliceIndex = synthChild && looping ? index % chunkSlices.length : Math.min(chunkSlices.length - 1, index);
     const samples = chunkSlices[sliceIndex] ?? [];
     return {
       bpm: chunkBpm,

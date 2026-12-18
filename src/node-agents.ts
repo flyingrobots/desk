@@ -1,3 +1,4 @@
+import { studioReply } from './studio-bridge.js';
 import type { TickArtifactSink } from './echo-draft-engine.js';
 import { StringDecoder } from 'node:string_decoder';
 import type { CaptureInvocation, FrozenContext, InvocationObserver } from './invocation-capture.js';
@@ -394,10 +395,16 @@ function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocat
             .then(() => emit({ type: 'agent.ended', declined: true }), reportError);
           return;
         }
-        const { display, spoken } = splitAgentReply(event.response);
+        const studio = event.result || event.declined || event.error !== undefined
+          ? { display: event.response, actions: [] } : studioReply(event.response);
+        const { display, spoken } = splitAgentReply(studio.display);
         const rendered = spoken ?? plainSpeech(display);
-        void recordTurn('Reply', display).then(() => appendChatMessage(path, { turn, role: 'assistant', agent, text: display, spoken: rendered }))
-          .then(() => emit({ ...event, response: display, spoken: rendered }), reportError);
+        void session.resolveStudio(studio.actions).then(async studioActions => {
+          if (cancelled) return;
+          await recordTurn('Reply', display);
+          await appendChatMessage(path, { turn, role: 'assistant', agent, text: display, spoken: rendered });
+          if (!cancelled) emit({ ...event, response: display, spoken: rendered, studioActions });
+        }).catch(reportError);
       }, observer);
     }
 

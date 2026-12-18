@@ -1,6 +1,7 @@
 //! Native runner for `studio.synth@1` `TrackSpec` compositions.
 #![forbid(unsafe_code)]
 
+mod audio;
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
@@ -14,11 +15,17 @@ use desk_core::ambient::wav::{StereoFrame, encode_stereo_wav};
 
 const SAMPLE_RATE: u32 = 44_100;
 
+enum Playback {
+    Once,
+    Loop,
+}
+
 struct CliOptions {
     out_path: Option<PathBuf>,
     play: bool,
     track_stdin: bool,
     telemetry: bool,
+    playback: Playback,
 }
 
 fn parse_args() -> CliOptions {
@@ -28,6 +35,7 @@ fn parse_args() -> CliOptions {
         play: true,
         track_stdin: false,
         telemetry: false,
+        playback: Playback::Once,
     };
     let mut idx = 0_usize;
     while let Some(flag) = args.get(idx) {
@@ -40,6 +48,7 @@ fn parse_args() -> CliOptions {
                 }
             }
             "--track-stdin" => opts.track_stdin = true,
+            "--loop" => opts.playback = Playback::Loop,
             "--telemetry" => opts.telemetry = true,
             "--play" => opts.play = true,
             _ => {}
@@ -57,7 +66,29 @@ fn main() -> ExitCode {
         demo_track()
     };
 
-    let frames = render_track_frames(&spec, SAMPLE_RATE);
+    let mut frames = render_track_frames(&spec, SAMPLE_RATE);
+    if matches!(opts.playback, Playback::Loop) {
+        let period = loop_length(&spec);
+        if period == 0 || period > frames.len() {
+            eprintln!("Loop exceeds the render limit");
+            return ExitCode::FAILURE;
+        }
+        fold_tail(&mut frames, period);
+        if opts.play && opts.out_path.is_none() {
+            if opts.telemetry {
+                println!("{}", encode_telemetry(&frames, spec.bpm));
+            }
+            let mut position = 0;
+            return audio::play(move || {
+                let sample = frames.get(position).copied().unwrap_or(StereoFrame {
+                    left: 0.0,
+                    right: 0.0,
+                });
+                position = (position + 1) % period;
+                sample
+            });
+        }
+    }
     let wav = encode_stereo_wav(&frames, SAMPLE_RATE);
 
     if let Some(path) = opts.out_path {
@@ -339,4 +370,79 @@ fn demo_notes() -> Vec<NoteEvent> {
             },
         )
         .collect()
+}
+
+fn loop_length(spec: &TrackSpec) -> usize {
+    let ticks = spec
+        .notes
+        .iter()
+        .map(|note| note.start_tick.saturating_add(note.duration_ticks.max(1)))
+        .max()
+        .unwrap_or(0);
+    let ticks = f64::from(u32::try_from(ticks).unwrap_or(u32::MAX));
+    let resolution = f64::from(u32::try_from(spec.ticks_per_beat.max(1)).unwrap_or(4));
+    let seconds = ticks * 60.0 / (spec.bpm.clamp(30.0, 240.0) * resolution);
+    std::time::Duration::try_from_secs_f64(seconds)
+        .ok()
+        .and_then(|time| {
+            usize::try_from(
+                (time.as_nanos() * u128::from(SAMPLE_RATE) + 500_000_000) / 1_000_000_000,
+            )
+            .ok()
+        })
+        .unwrap_or(0)
+}
+
+// Place the previous iteration's release and effects over the new attack.
+fn fold_tail(frames: &mut Vec<StereoFrame>, period: usize) {
+    let (body, tail) = frames.split_at_mut(period);
+    for (index, sample) in tail.iter().enumerate() {
+        if let Some(target) = body.get_mut(index % period) {
+            target.left += sample.left;
+            target.right += sample.right;
+        }
+    }
+    frames.truncate(period);
+    if let (Some(&first), Some(&last)) = (frames.first(), frames.last()) {
+        for (frame, weight) in frames.iter_mut().zip((1..=128).rev()) {
+            frame.left += (last.left - first.left) * f64::from(weight) / 128.0;
+            frame.right += (last.right - first.right) * f64::from(weight) / 128.0;
+        }
+    }
+    let peak = frames
+        .iter()
+        .fold(1.0_f64, |p, f| p.max(f.left.abs()).max(f.right.abs()));
+    for frame in frames {
+        frame.left /= peak;
+        frame.right /= peak;
+    }
+}
+
+#[test]
+fn loop_preserves_tempo_and_carries_release_across_the_seam() {
+    let mut track = demo_track();
+    track.bpm = 120.0;
+    track.ticks_per_beat = 4;
+    for note in &mut track.notes {
+        note.start_tick = 0;
+        note.duration_ticks = 4;
+    }
+    let period = loop_length(&track);
+    assert_eq!(period, 22_050);
+    let mut frames = vec![
+        StereoFrame {
+            left: 0.0,
+            right: 0.0
+        };
+        period
+    ];
+    let tail = StereoFrame {
+        left: 0.25,
+        right: -0.25,
+    };
+    frames.extend([tail; 256]);
+    fold_tail(&mut frames, period);
+    assert_eq!(frames.len(), period);
+    assert_eq!(frames.first(), frames.last());
+    assert_eq!(frames.get(200), Some(&tail));
 }

@@ -35,6 +35,7 @@ export interface SynthReverbInput {
 }
 
 export interface TrackSpecInput {
+  readonly loop?: boolean;
   readonly name?: string | undefined;
   readonly bpm: number;
   readonly ticksPerBeat: number;
@@ -45,6 +46,8 @@ export interface TrackSpecInput {
 }
 
 export type StudioAction =
+  | { readonly type: 'synth.load'; readonly path: string; readonly loop?: boolean }
+  | { readonly type: 'synth.stop' }
   | { readonly type: 'ambient.stop' }
   | { readonly type: 'ambient.start' }
   | { readonly type: 'ambient.set'; readonly params: Partial<AmbientSettings> }
@@ -76,16 +79,30 @@ function normalizeUnit(value: unknown, fallback: number): number {
   return value > 1 ? Math.max(0, Math.min(1, value / 1000)) : Math.max(0, Math.min(1, value));
 }
 
+const waves = ['sine', 'triangle', 'warmsaw', 'pulse', 'fmbell', 'subreese', 'kick', 'snare', 'hat', 'rim'];
+
+function waveform(value: unknown): number {
+  if (typeof value !== 'string') return Math.round(num(value, 1, 0, 9));
+  return waves.indexOf(value.toLowerCase().replace(/[ _-]/gu, ''));
+}
+
+function velocity(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 1 && value <= 127
+    ? value / 127 : normalizeUnit(value, 0.75);
+}
+
 export function validateTrackSpec(raw: unknown): TrackSpecInput | undefined {
   if (!isRecord(raw)) return undefined;
   const rawPatches = Array.isArray(raw['patches']) ? raw['patches'] : [];
   const rawNotes = Array.isArray(raw['notes']) ? raw['notes'] : [];
   if (rawPatches.length === 0 || rawNotes.length === 0) return undefined;
 
+  if (!rawPatches.every(isRecord) || !rawNotes.every(isRecord) || rawPatches.length > 8 || rawNotes.length > 64) return undefined;
+  if (raw['loop'] !== undefined && typeof raw['loop'] !== 'boolean') return undefined;
   const patches: SynthPatchInput[] = rawPatches.slice(0, 8).map((p) => {
     const rec = isRecord(p) ? p : {};
     return {
-      waveform: Math.round(num(rec['waveform'], 1, 0, 9)),
+      waveform: waveform(rec['waveform']),
       detuneCents: num(rec['detuneCents'], 8, 0, 50),
       cutoffHz: num(rec['cutoffHz'], 1200, 40, 12000),
       resonance: normalizeUnit(rec['resonance'], 0.2),
@@ -96,6 +113,7 @@ export function validateTrackSpec(raw: unknown): TrackSpecInput | undefined {
     };
   });
 
+  if (patches.some(p => p.waveform < 0)) return undefined;
   const notes: SynthNoteInput[] = rawNotes.slice(0, 64).map((n) => {
     const rec = isRecord(n) ? n : {};
     return {
@@ -103,7 +121,7 @@ export function validateTrackSpec(raw: unknown): TrackSpecInput | undefined {
       midi: Math.round(num(rec['midi'], 60, 0, 127)),
       startTick: Math.round(num(rec['startTick'], 0, 0, 4096)),
       durationTicks: Math.round(num(rec['durationTicks'], 4, 1, 256)),
-      velocity: normalizeUnit(rec['velocity'], 0.75),
+      velocity: velocity(rec['velocity']),
     };
   });
 
@@ -118,6 +136,7 @@ export function validateTrackSpec(raw: unknown): TrackSpecInput | undefined {
   const rawDelay = isRecord(raw['delay']) ? raw['delay'] : {};
   const rawReverb = isRecord(raw['reverb']) ? raw['reverb'] : {};
   return {
+    ...(typeof raw['loop'] === 'boolean' ? { loop: raw['loop'] } : {}),
     name: strOr(raw['name'], 48),
     bpm, ticksPerBeat,
     patches,
@@ -204,36 +223,39 @@ function parseActionObject(raw: unknown): StudioAction | undefined {
     };
     return { type: 'studio.configure', spec };
   }
+  if (op === 'synth.stop') return { type: 'synth.stop' };
   if (op === 'synth.play') {
+    if (raw['loop'] !== undefined && typeof raw['loop'] !== 'boolean') return undefined;
+    const loop = typeof raw['loop'] === 'boolean' ? { loop: raw['loop'] } : {};
+    if ('path' in raw) {
+      if ('track' in raw || typeof raw['path'] !== 'string' || !raw['path'].endsWith('.json')) return undefined;
+      return { type: 'synth.load', path: raw['path'], ...loop };
+    }
     const track = validateTrackSpec(raw['track'] ?? raw);
-    if (track !== undefined) return { type: 'synth.play', track };
+    if (track !== undefined) return { type: 'synth.play', track: { ...track, ...loop } };
   }
   return undefined;
 }
 
-/**
- * Extracts validated `desk-studio` JSON action blocks from an agent reply.
- */
-export function parseStudioActions(reply: string): StudioAction[] {
-  const actions: StudioAction[] = [];
-  const pattern = /```desk-studio\s*\n([\s\S]*?)```/gu;
-  for (const match of reply.matchAll(pattern)) {
-    const body = match[1]?.trim();
-    if (!body) continue;
-    try {
-      const parsed: unknown = JSON.parse(body);
-      if (Array.isArray(parsed)) {
-        for (const item of parsed) {
-          const action = parseActionObject(item);
-          if (action !== undefined) actions.push(action);
-        }
-      } else {
-        const action = parseActionObject(parsed);
-        if (action !== undefined) actions.push(action);
-      }
-    } catch {
-      // Ignore malformed JSON blocks.
-    }
+// Only a final, unquoted fence may carry controls. Reject the whole batch on error.
+export function studioReply(reply: string): { display: string; actions: StudioAction[] } {
+  const plain = { display: reply, actions: [] };
+  const match = /(?:^|\r?\n)\x60{3}desk-studio[ \t]*\r?\n([^\x60]*)\r?\n\x60{3}$/u.exec(reply.trimEnd());
+  if (!match?.[1]) return plain;
+  const display = reply.slice(0, match.index).trim();
+  if (/\x60{3}|~~~/u.test(display)) return plain;
+  try {
+    const value: unknown = JSON.parse(match[1]);
+    const items: unknown[] = Array.isArray(value) ? value : [value];
+    if (!items.length || items.length > 16) return plain;
+    const actions = items.map(parseActionObject);
+    if (!actions.every((a): a is StudioAction => a !== undefined)) return plain;
+    return { display: display || 'Sent to Studio.', actions };
+  } catch {
+    return plain;
   }
-  return actions;
+}
+
+export function parseStudioActions(reply: string): StudioAction[] {
+  return studioReply(reply).actions;
 }

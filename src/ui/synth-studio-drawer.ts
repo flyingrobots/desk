@@ -26,6 +26,7 @@ export interface SynthStudioState {
   readonly elapsed: number;
   readonly ambientActive: boolean;
   readonly composing?: boolean | undefined;
+  readonly looping?: boolean;
   readonly customTrackPlaying?: boolean | undefined;
   readonly patches?: readonly StudioPatchSummary[] | undefined;
   readonly telemetry?: AmbientTelemetry | undefined;
@@ -115,7 +116,7 @@ export function drawSynthStudioDrawer(
   const orb = ORBITAL_PHASES[Math.floor(beats) % ORBITAL_PHASES.length] ?? '◐';
   const chord = CHORDS[(bar - 1) % CHORDS.length] ?? 'Dm9';
   const status = state.customTrackPlaying
-    ? 'TRACK PLAYING'
+    ? (state.looping ? 'LOOPING' : 'TRACK PLAYING')
     : state.composing
       ? 'COMPOSING'
       : state.ambientActive
@@ -183,7 +184,7 @@ export function drawSynthStudioDrawer(
 
   return boxSurface(body, {
     ctx,
-    title: `${state.spec.title} · Space: Play/Pause · F8: Close`,
+    title: `${state.spec.title} · Space: ${state.customTrackPlaying ? 'Stop track' : 'Play/Pause'} · F8: Close`,
     width,
   });
 }
