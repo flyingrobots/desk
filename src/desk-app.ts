@@ -1,8 +1,12 @@
+import type { Collaboration, ProjectState } from './project.js';
+import { avatarButtons, drawProject, initialProject, paintButtons, projectRows, type ProjectPanel } from './ui/project-drawer.js';
+import { isToolCommand, TOOL_HELP } from './pure-tool-protocol.js';
 import type { ReadPaste } from './ui/terminal-keys.js';
 import { plainSpeech } from './agent-reply.js';
 import { createRecordListBlock, type RecordSnapshot } from './blocks/record-list.js';
 import { chatDrawerSize, paintChatControl } from './ui/chat-drawer.js';
 import { agentColor } from './ui/agent-colors.js';
+import { REACTION_SECONDS } from './ui/agent-faces.js';
 import type { Speech } from './speech.js';
 import { sanitizePlainTerminalText, stringToSurface, type BijouContext } from '@flyingrobots/bijou';
 import {
@@ -27,14 +31,16 @@ import {
   drawSettings, initialSettings, moveSettings, selectSettingsRow, settingsContext,
   selectedSetting, settingsKey, settingsWidths, slideSettings, type SettingsPanel,
 } from './ui/settings.js';
-import { drawerProgress } from './ui/drawer-motion.js';
+import { drawerProgress, drawerVisibleWidth } from './ui/drawer-motion.js';
 import { arrivingKnotDistance, drawKnotPair, KNOT_ARRIVAL_SECONDS, knotPairInset, type BrailleMesh } from './ui/torus-knot.js';
 import { paintStarfield, STARFIELD_FRAME_SECONDS } from './ui/starfield.js';
 import { cycleView, dismissView, focusView, initialViewFocus, type ViewFocus } from './ui/view-focus.js';
 
+const SPEECH_START_IMPULSE = 12;
+
 type SpeechEvent = { type: 'speech.caption'; id: number; text: string }
   | { type: 'speech.level'; id: number; level: number | null; progress?: number | undefined } | { type: 'speech.done'; id: number; error?: string } | { type: 'speech.setup'; service?: Speech };
-type Message = { type: 'terminal.paste'; text: string } | { type: 'chat.snapshot'; snapshot: RecordSnapshot } | SpeechEvent | DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot };
+type Message = { type: 'project.snapshot'; saving?: boolean; state?: ProjectState; error?: string } | { type: 'terminal.paste'; text: string } | { type: 'chat.snapshot'; snapshot: RecordSnapshot } | SpeechEvent | DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot };
 type InputAction = KeyMsg | 'open-editor' | 'close-editor';
 
 interface Model {
@@ -45,9 +51,12 @@ interface Model {
   cursor: number;
   editorLayer: number | undefined;
   settings: SettingsPanel;
+  project: ProjectPanel;
   fps?: number | undefined;
   agentRun?: AgentRun | undefined;
   agentOffset: number;
+  agentTurn: number;
+  reactionAge?: number | undefined;
   agentNotice?: string | undefined;
   view: DeskView;
   palette: CommandPaletteState | undefined;
@@ -63,18 +72,21 @@ interface Model {
   focus: ViewFocus;
   cursorTime: number;
   composerProgress: number;
-  flash?: { text: string; age: number; reply?: true; speechId?: number; caption?: string; progress?: number | undefined; duration?: number } | undefined;
+  flash?: { text: string; age: number; reply?: true; speechId?: number; voice?: string; caption?: string; progress?: number | undefined; duration?: number } | undefined;
 }
 
-function drawerLayout(columns: number, settings: SettingsPanel, history: HistoryPanel) {
+function drawerLayout(columns: number, settings: SettingsPanel, history: HistoryPanel, project: ProjectPanel) {
   const left = settingsWidths(columns, settings.progress);
+  const full = Math.min(78, Math.floor(columns * 0.46));
+  const visible = drawerVisibleWidth(full, project.progress);
+  const inset = left.visible + visible;
   const right = historyWidths(columns, history.progress);
-  const rightLimit = Math.max(0, columns - left.visible - Math.max(1, Math.floor(columns / 4)));
+  const rightLimit = Math.max(0, columns - inset - Math.max(1, Math.floor(columns / 4)));
   const historyWidth = Math.min(right.visible, rightLimit);
   return {
     settings: left,
     history: { full: Math.min(right.full, rightLimit), visible: historyWidth },
-    workspace: columns - left.visible - historyWidth,
+    workspace: columns - inset - historyWidth, inset, project: { full, visible },
   };
 }
 
@@ -92,7 +104,6 @@ export function createDeskApp(
   let activeGeneration = 0;
   let nextSpeechId = 0;
   let activeAgent: ReturnType<Agents['start']> | undefined;
-  let captionCount = 0;
   let nextSpeaker: string | undefined;
   let followUp: { profile: AgentProfile; prompt: string; priorTurn?: string; required?: boolean } | undefined;
   let exchange: { prompt: string; first: string; priorTurn?: string } | undefined;
@@ -149,6 +160,25 @@ export function createDeskApp(
     return [{ ...model, view: 'workspace', focus, chat: { ...model.chat, open } }, commands];
   }
 
+  function refreshProject(change?: Collaboration): Cmd<Message> {
+    return async () => {
+      try {
+        const project = agents?.project;
+        if (!project) return { type: 'project.snapshot', saving: !!change, error: 'No project connected.' };
+        const state = await (change ? project.contribute(change) : project.read());
+        return { type: 'project.snapshot', saving: !!change, state };
+      } catch (error) {
+        return { type: 'project.snapshot', saving: !!change, error: error instanceof Error ? error.message : 'Project unavailable' };
+      }
+    };
+  }
+
+  function toggleProject(model: Model, agent: string): [Model, Cmd<Message>[]] {
+    const open = !model.project.open || model.project.agent !== agent;
+    const project = { ...model.project, open, agent, tab: 'live' as const, offset: 0 };
+    return [{ ...model, project }, open ? [refreshProject()] : []];
+  }
+
   function openEditor(model: Model): Model {
     const editorLayer = model.editorLayer ?? input.push({
       handle: (key) => key.key === 'escape' && !key.ctrl && !key.alt ? 'close-editor' : key,
@@ -172,7 +202,10 @@ export function createDeskApp(
   function applySettings(model: Model, settings: SettingsPanel): Model {
     if (settings === model.settings) return model;
     if (settings.agent !== model.settings.agent) nextSpeaker = undefined;
-    if (settings.speechEngine !== model.settings.speechEngine) warmSpeech(settings.speechEngine);
+    if (settings.speechEngine !== model.settings.speechEngine) {
+      warmSpeech(settings.speechEngine);
+      settings = { ...settings, speechStatus: undefined };
+    }
     if (settings.light !== model.settings.light) activeContext = settingsContext(ctx, settings.light);
     const focus = settings.open ? model.focus : dismissView(model.focus, 'settings');
     if (settings.fpsVisible === model.settings.fpsVisible) return { ...model, settings, focus };
@@ -189,15 +222,38 @@ export function createDeskApp(
     },
   }, { name: 'workspace' });
 
+  function openTools(model: Model, clearDraft = false): [Model, Cmd<Message>[]] {
+    if (model.agentRun?.running) return [model, []];
+    if (clearDraft && model.editorLayer !== undefined) input.remove(model.editorLayer);
+    const commands: Cmd<Message>[] = [(emit) => {
+      if (clearDraft) engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
+      void (agents?.toolShelf?.() ?? Promise.resolve(TOOL_HELP)).then((output) => {
+        emit({ type: 'agent.output', text: output, replace: true });
+        emit({ type: 'agent.ended' });
+      }, (error: unknown) => emit({ type: 'agent.ended', error: error instanceof Error ? error.message : 'Tool shelf unavailable.' }));
+      return undefined;
+    }];
+    return [{
+      ...model, view: 'agent-output', agentOffset: 0, agentNotice: undefined,
+      editorLayer: clearDraft ? undefined : model.editorLayer, focus: focusView(model.focus, 'main'),
+      agentRun: { id: 'Desk tools', output: '', running: true, tool: 'shelf' },
+    }, commands];
+  }
+
   function submitPrompt(model: Model, text: string, selected: string | undefined, clearDraft: boolean): [Model, Cmd<Message>[]] {
     const { id: prefix, prompt } = routePrompt(text, undefined);
-    const mention = mentionedSpeaker(text);
+    if (prefix === undefined && prompt.trim() === '/tools') return openTools(model, clearDraft);
+    const tools = isToolCommand(prompt);
+    const mention = tools ? undefined : mentionedSpeaker(text);
     const addressed = prefix ?? (mention === 'earthling' ? undefined : mention);
     earthlingNext = false;
-    const alternate = addressed === undefined && codex !== undefined && agy !== undefined
+    const alternate = !tools && addressed === undefined && codex !== undefined && agy !== undefined
       && (selected === codex.id || selected === agy.id);
-    const both = (addressed === 'both' || alternate) && codex !== undefined && agy !== undefined;
+    const both = !tools && addressed === 'both' && codex !== undefined && agy !== undefined;
     const id = alternate ? nextSpeaker ?? selected : both ? (selected === agy.id ? agy.id : codex.id) : addressed ?? selected;
+    if (id === undefined && tools) {
+      return [{ ...model, view: 'agent-output', agentNotice: `Choose a configured agent. ${TOOL_HELP}` }, []];
+    }
     if (id === undefined) {
       return [{ ...model, view: 'workspace' }, [() => {
         const submitted = engine.dispatch({ type: 'prompt.submit', text: prompt });
@@ -217,7 +273,7 @@ export function createDeskApp(
         const submitted = engine.dispatch({ type: 'prompt.submit', text: prompt });
         if (submitted === undefined) return { type: 'agent.ended', error: 'Rust declined the prompt.' };
         if (clearDraft) engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
-        const required = addressed !== undefined && addressed !== 'both';
+        const required = addressed !== undefined;
         const result = launchAgent(configuredAgent(profile, model.settings), submitted.text, emit, undefined, required);
         const priorTurn = activeAgent?.turnId;
         exchange = { prompt: submitted.text, first: id, ...(priorTurn === undefined ? {} : { priorTurn }) };
@@ -225,7 +281,7 @@ export function createDeskApp(
         if (alternate) nextSpeaker = other?.id;
         if (both && other !== undefined && activeAgent !== undefined) {
           followUp = {
-            profile: configuredAgent(other, model.settings), prompt: submitted.text,
+            profile: configuredAgent(other, model.settings), prompt: submitted.text, required,
             ...(priorTurn === undefined ? {} : { priorTurn }),
           };
         }
@@ -235,10 +291,11 @@ export function createDeskApp(
       }
     };
     return [{
-      ...model, view: 'workspace', flash: undefined, editorLayer: clearDraft ? undefined : model.editorLayer,
-      focus: clearDraft && model.chat.open ? focusView(model.focus, 'chat') : model.focus,
+      ...model, view: tools ? 'agent-output' : 'workspace', flash: undefined, editorLayer: clearDraft ? undefined : model.editorLayer,
+      focus: tools ? focusView(model.focus, 'main') : clearDraft && model.chat.open ? focusView(model.focus, 'chat') : model.focus,
       agentOffset: 0, agentNotice: undefined,
-      agentRun: { id, output: '', running: true },
+      agentTurn: model.agentTurn + 1, reactionAge: undefined,
+      agentRun: { id, output: '', running: true, ...(tools ? { tool: 'agent' as const } : {}) },
     }, [launch]];
   }
 
@@ -256,8 +313,8 @@ export function createDeskApp(
           agentNames: agents?.profiles.map(({ id }) => id) ?? [], agentConfigError: agents?.configError,
           agent: agents?.defaultAgent,
           agentModels: new Map(agents?.profiles.flatMap(({ id, models }) => models === undefined ? [] : [[id, models]])),
-        }, agentOffset: 0, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, speechRotation: [0, 0], spinImpulse: [0, 0], queuedMessages: [], knotArrivalTime: 0,
-        history: initialHistoryPanel, chat: initialHistoryPanel, focus: initialViewFocus, cursorTime: 0, composerProgress: 0,
+        }, agentTurn: -1, agentOffset: 0, view: 'workspace', palette: undefined, themeScroll: 0, starTime: 0, speechRotation: [0, 0], spinImpulse: [0, 0], queuedMessages: [], knotArrivalTime: 0,
+        project: initialProject, history: initialHistoryPanel, chat: initialHistoryPanel, focus: initialViewFocus, cursorTime: 0, composerProgress: 0,
       }, [(emit) => engine.subscribeToDraft(emit), (emit) => readPaste?.((text) => emit({ type: 'terminal.paste', text })), () => ({ dispose: () => { activeAgent?.dispose(); speechLifetime.abort(); } })]];
     },
     update: (msg, model) => {
@@ -283,6 +340,10 @@ export function createDeskApp(
             renderedFrames = 0;
           }
         }
+        if (model.reactionAge !== undefined) {
+          const age = model.reactionAge + msg.dt;
+          next = { ...next, reactionAge: age < REACTION_SECONDS ? age : undefined };
+        }
         if (model.flash !== undefined) {
           const age = model.flash.age + msg.dt;
           const expires = model.flash.speechId === undefined && age >= (model.flash.duration ?? PROMPT_FLASH_SECONDS);
@@ -292,7 +353,8 @@ export function createDeskApp(
           const { profile, prompt, priorTurn, required } = followUp;
           followUp = undefined;
           commands.push((emit) => launchAgent(profile, prompt, emit, priorTurn, required));
-          next = { ...next, view: 'workspace', agentRun: { id: profile.id, output: '', running: true } };
+          next = { ...next, view: 'workspace', agentTurn: next.agentTurn + 1, reactionAge: undefined,
+            agentRun: { id: profile.id, output: '', running: true } };
         }
         const queued = next.queuedMessages[0];
         if (queued !== undefined && followUp === undefined && next.flash?.speechId === undefined && !next.agentRun?.running) {
@@ -301,6 +363,8 @@ export function createDeskApp(
           next = updated;
           commands.push(...launches);
         }
+        const progress = drawerProgress(next.project.open, next.project.progress, msg.dt);
+        if (progress !== next.project.progress) next = { ...next, project: { ...next.project, progress } };
         const composerProgress = drawerProgress(model.editorLayer !== undefined, model.composerProgress, msg.dt);
         if (composerProgress !== model.composerProgress) next = { ...next, composerProgress };
         const appearance = model.settings.cursor;
@@ -330,7 +394,7 @@ export function createDeskApp(
         }, commands];
       }
       if (isResizeMsg(msg)) {
-        const { workspace } = drawerLayout(msg.columns, model.settings, model.history);
+        const { workspace } = drawerLayout(msg.columns, model.settings, model.history, model.project);
         const themeScroll = scrollThemePlayground(activeContext, workspace, msg.rows, model.themeScroll);
         return [{
           ...model, columns: msg.columns, rows: msg.rows, themeScroll,
@@ -342,11 +406,11 @@ export function createDeskApp(
         const flash = model.flash;
         if (flash === undefined || flash.speechId !== msg.id) return [model, []];
         if (msg.type === 'speech.caption') {
-          const sample = (Math.imul(bunnySeed ^ ++captionCount, 0x9e3779b1) >>> 0) / 0x100000000;
-          const impulse = (sample < 0.5 ? -1 : 1) * (2 + 5 * Math.abs(sample - 0.5));
+          const impulse = flash.caption === undefined ? SPEECH_START_IMPULSE : 0;
           const [left, right] = model.spinImpulse;
           return [{
             ...model, spinImpulse: model.agentRun?.id === 'agy' ? [left, right + impulse] : [left + impulse, right],
+            reactionAge: flash.caption === undefined && !model.agentRun?.tool ? 0 : model.reactionAge,
             flash: { ...flash, caption: msg.text, progress: undefined, age: 0 },
           }, []];
         }
@@ -371,18 +435,42 @@ export function createDeskApp(
           speechStatus: msg.service === undefined ? 'Kokoro setup incomplete.' : undefined,
         }), []];
       }
+      if (msg.type === 'project.snapshot') {
+        if (msg.saving) {
+          const project = { ...model.project, saving: false, notice: msg.error };
+          if (!msg.state) return [{ ...model, project }, []];
+          if (model.editorLayer !== undefined) input.remove(model.editorLayer);
+          const tab = project.compose?.action === 'comment' ? 'source' : 'files';
+          return [{ ...model, editorLayer: undefined,
+            project: { ...project, state: msg.state, open: true, compose: undefined, tab, offset: tab === 'files' ? 0 : project.offset },
+          }, [() => {
+            engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
+            return undefined;
+          }]];
+        }
+        if (msg.state && msg.state.ticks.length < (model.project.state?.ticks.length ?? 0)) return [model, []];
+        const project = { ...model.project, notice: msg.error ?? (model.project.compose ? model.project.notice : undefined), ...(msg.state ? { state: msg.state } : {}) };
+        return [{ ...model, project }, []];
+      }
       if (msg.type === 'agent.output' || msg.type === 'agent.ended') {
         const run = model.agentRun;
         if (!run?.running) return [model, []];
         if (msg.type === 'agent.output') {
-          return [{ ...model, agentRun: { ...run, output: (run.output + msg.text).slice(-AGENT_OUTPUT_LIMIT) } }, []];
+          const output = (msg.replace ? msg.text : run.output + msg.text).slice(-AGENT_OUTPUT_LIMIT);
+          const streams = new Map(model.project.streams);
+          const prior = streams.get(run.id) ?? '';
+          streams.set(run.id, (prior + (msg.replace ? '\n' : '') + (msg.live ?? msg.text)).slice(-AGENT_OUTPUT_LIMIT));
+          const project = { ...model.project, streams };
+          return [{ ...model, project, agentRun: { ...run, output, toolProgress: msg.toolProgress ? msg.text : undefined } },
+            project.open && msg.toolProgress ? [refreshProject()] : []];
         }
         activeAgent = undefined;
         if (msg.error === 'Stopped') {
           followUp = undefined;
           exchange = undefined;
         }
-        const invited = msg.response === undefined ? undefined : mentionedSpeaker(msg.response);
+        const last = msg.response?.trim().split('\n').at(-1)?.trim();
+        const invited = !msg.result && last && /^@(codex|agy|earthling)$/iu.test(last) ? mentionedSpeaker(last) : undefined;
         if (invited === 'earthling') {
           earthlingNext = true;
           followUp = undefined;
@@ -405,19 +493,23 @@ export function createDeskApp(
               (text) => emit({ type: 'speech.caption', id: speechId, text }),
             ).then(
               () => emit({ type: 'speech.done', id: speechId }),
-              () => emit({ type: 'speech.done', id: speechId, error: 'Local speech playback unavailable.' }),
+              () => emit({ type: 'speech.done', id: speechId, error: `${engine} playback failed · F2 to change voice` }),
             );
             return undefined;
           });
         }
-        const view = msg.error !== undefined && model.view === 'workspace' ? 'agent-output' : model.view;
+        if (model.project.open) commands.push(refreshProject());
+        const streams = new Map(model.project.streams);
+        if (msg.error) streams.set(run.id, ((streams.get(run.id) ?? '') + '\n' + msg.error).slice(-AGENT_OUTPUT_LIMIT));
+        const view = msg.error !== undefined && !model.project.open && model.view === 'workspace' ? 'agent-output' : model.view;
         return [{
-          ...model, view, flash: flash === undefined ? model.flash : { ...flash, ...(commands.length ? { speechId } : {}) },
+          ...model, view, project: { ...model.project, streams }, flash: flash === undefined ? model.flash : { ...flash, ...(commands.length && engine ? { speechId, voice: engine } : {}) },
+          reactionAge: run.tool === 'agent' || msg.error !== undefined || (flash && !commands.length) ? 0 : undefined,
           agentRun: { ...run, running: false, error: msg.error },
         }, commands];
       }
       if (msg.type === 'terminal.paste') {
-        if (msg.text === '' || (model.focus.active !== 'main' && model.focus.active !== 'chat')
+        if (model.project.saving || msg.text === '' || (model.focus.active !== 'main' && model.focus.active !== 'chat')
           || model.view === 'theme-playground') return [model, []];
         const text = model.text.slice(0, model.cursor) + msg.text + model.text.slice(model.cursor);
         const next = { ...openEditor(model), cursor: model.cursor + msg.text.length };
@@ -444,18 +536,55 @@ export function createDeskApp(
       }
       const active = model.focus.active;
       if (isMouseMsg(msg) && active !== 'palette') {
-        const layout = drawerLayout(model.columns, model.settings, model.history);
+        const layout = drawerLayout(model.columns, model.settings, model.history, model.project);
         const inSettings = model.settings.open && msg.col < layout.settings.visible;
         const inHistory = model.history.open && layout.history.visible > 0
           && msg.col >= model.columns - layout.history.visible;
         const click = msg.action === 'press' && msg.button === 'left';
         const wheel = msg.action === 'scroll-up' || msg.action === 'scroll-down';
         const chatSize = chatDrawerSize(model.rows, model.chat.progress);
-        const inWorkspace = msg.col >= layout.settings.visible && msg.col < layout.settings.visible + layout.workspace;
+        const inWorkspace = msg.col >= layout.inset && msg.col < layout.inset + layout.workspace;
+        if (inWorkspace && model.view === 'workspace' && click) {
+          const col = msg.col - layout.inset;
+          const button = avatarButtons(layout.workspace, model.rows).find(b =>
+            b.top === msg.row && col >= b.left && col < b.left + b.label.length);
+          if (button) return toggleProject(model, button.agent);
+        }
+        if (model.project.open && msg.col >= layout.settings.visible && msg.col < layout.inset) {
+          const panel = model.project;
+          const col = msg.col - layout.settings.visible + layout.project.full - layout.project.visible;
+          const { rows, max, file } = projectRows(panel, layout.project.full, model.rows);
+          const change = (patch: Partial<ProjectPanel>): [Model, Cmd<Message>[]] =>
+            [{ ...model, project: { ...panel, ...patch } }, []];
+          if (wheel) {
+            const delta = (msg.action === 'scroll-up' ? 3 : -3) * (panel.tab === 'live' ? 1 : -1);
+            return change({ offset: Math.max(0, Math.min(max, panel.offset + delta)) });
+          }
+          if (!click) return [model, []];
+          const row = rows[msg.row - 4];
+          if (msg.row === 2 && col < 15) return [{ ...model, project: {
+            ...panel, tab: col < 8 ? 'live' : 'files', offset: 0,
+          } }, [refreshProject()]];
+          if (row?.selection !== undefined) return change({ tab: 'source', selection: row.selection, offset: 0 });
+          if (msg.row === 2 || row?.line) {
+            const action = row?.line ? 'comment' : col >= 16 && col < 22 ? 'fork'
+              : col >= 23 && col < 29 && file?.owner === 'human:local' ? 'edit' : undefined;
+            if (!file || panel.tab !== 'source' || !action) return change({ open: false });
+            if (model.text || panel.compose) return change({ notice: 'Finish the current draft first.' });
+            const text = action === 'edit' ? file.source : '';
+            const compose = { selection: panel.state?.history.indexOf(file) ?? -1, action, ...(row?.line ? { line: row.line } : {}) } as const;
+            const notice = action === 'fork' ? 'Enter a new file name' : action === 'edit' ? 'Edit source · Enter to save' : 'Comment on line ' + row?.line;
+            return [{ ...openEditor(model), cursor: text.length, project: { ...panel, notice, compose } }, [() => {
+              engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
+              return undefined;
+            }]];
+          }
+          return [model, []];
+        }
         if (inWorkspace && model.view === 'workspace' && click && msg.row === model.rows - 1) return toggleChat(model);
         if (inWorkspace && model.chat.open && chatSize.visible > 0 && msg.row >= chatSize.top && (click || wheel)) {
           if (msg.row < chatSize.top + chatSize.composer) return [click ? openEditor(model) : model, []];
-          const local = { ...msg, col: msg.col - layout.settings.visible, row: msg.row - chatSize.top - chatSize.composer };
+          const local = { ...msg, col: msg.col - layout.inset, row: msg.row - chatSize.top - chatSize.composer };
           const chat = historyMouse(model.chat, local, chatSize.list, { ctx: activeContext, width: layout.workspace }) ?? model.chat;
           return [{ ...model, chat, focus: click ? focusView(model.focus, 'chat') : model.focus }, []];
         }
@@ -490,9 +619,13 @@ export function createDeskApp(
         speechLifetime.abort();
         speechLifetime = new AbortController();
         return [{
-          ...model, queuedMessages: [], flash: undefined, speechLevel: undefined,
+          ...model, queuedMessages: [], flash: undefined, speechLevel: undefined, reactionAge: 0,
           agentRun: model.agentRun === undefined ? undefined : { ...model.agentRun, running: false, error: 'Stopped' },
         }, []];
+      }
+      if (msg.key === 'f7') return toggleProject(model, model.agentRun?.id ?? model.settings.agent ?? 'codex');
+      if (msg.key === 'escape' && model.editorLayer === undefined && model.project.open && active === 'main') {
+        return [{ ...model, project: { ...model.project, open: false } }, []];
       }
       if (!msg.ctrl && !msg.alt && msg.key === '~') {
         return [applySettings(model, { ...model.settings, fpsVisible: !model.settings.fpsVisible }), []];
@@ -522,6 +655,8 @@ export function createDeskApp(
         const focus = open ? focusView(model.focus, 'history') : dismissView(model.focus, 'history');
         return [{ ...model, focus, history: { ...model.history, open } }, commands];
       }
+
+      if (!msg.ctrl && !msg.alt && msg.key === 'f6' && model.editorLayer === undefined) return openTools(model);
 
       if (active === 'settings') {
         const service = speechService;
@@ -558,7 +693,7 @@ export function createDeskApp(
       if (active === 'chat') {
         if (!msg.ctrl && !msg.alt && msg.key === 'i') return [openEditor(model), []];
         const chat = historyKey(model.chat, msg, chatDrawerSize(model.rows, 1).list, {
-          ctx: activeContext, width: drawerLayout(model.columns, model.settings, model.history).workspace,
+          ctx: activeContext, width: drawerLayout(model.columns, model.settings, model.history, model.project).workspace,
         });
         if (chat !== undefined) return [{ ...model, chat }, []];
         if (!msg.ctrl && !msg.alt && msg.key === 'escape') return toggleChat(model);
@@ -591,7 +726,7 @@ export function createDeskApp(
         if (offset === undefined) return [model, []];
         return [{
           ...model, themeScroll: scrollThemePlayground(
-            activeContext, drawerLayout(model.columns, model.settings, model.history).workspace, model.rows, offset,
+            activeContext, drawerLayout(model.columns, model.settings, model.history, model.project).workspace, model.rows, offset,
           ),
         }, []];
       }
@@ -600,21 +735,37 @@ export function createDeskApp(
         if (msg.key === 'escape' && model.editorLayer === undefined) return [{ ...model, view: 'workspace' }, []];
         if (msg.key === 'pageup' || msg.key === 'pagedown') {
           const delta = (msg.key === 'pageup' ? 1 : -1) * Math.max(1, model.rows - 2);
-          const width = drawerLayout(model.columns, model.settings, model.history).workspace;
+          const width = drawerLayout(model.columns, model.settings, model.history, model.project).workspace;
           return [{ ...model, agentOffset: scrollAgentOutput(model.agentRun, width, model.rows, model.agentOffset + delta) }, []];
         }
       }
 
+      if (model.project.saving) return [model, []];
       const action = input.dispatch(msg);
       if (action === 'open-editor') return [openEditor(model), []];
       if (action === 'close-editor' && model.editorLayer !== undefined) {
         input.remove(model.editorLayer);
+        if (model.project.compose) return [{ ...model, editorLayer: undefined,
+          project: { ...model.project, compose: undefined, notice: undefined } }, [() => {
+          engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
+          return undefined;
+        }]];
         return [{ ...model, editorLayer: undefined, focus: model.chat.open ? focusView(model.focus, 'chat') : model.focus }, []];
       }
       if (typeof action !== 'object') return [model, []];
 
       if (action.key === 'enter' && !action.ctrl && !action.alt && !action.shift) {
         if (model.text.trim() === '') return [model, []];
+        const compose = model.project.compose;
+        if (compose) {
+          const file = model.project.state?.history[compose.selection];
+          if (!file) return [model, []];
+          const base = { name: file.name, revision: file.revision };
+          const change: Collaboration = compose.action === 'fork' ? { ...base, action: 'fork', target: model.text.trim() }
+            : compose.action === 'edit' ? { ...base, action: 'edit', source: model.text }
+            : { ...base, action: 'comment', line: compose.line ?? 0, text: model.text };
+          return [{ ...model, project: { ...model.project, saving: true, notice: 'Saving through Echo…' } }, [refreshProject(change)]];
+        }
         if (model.agentRun?.running || model.flash?.speechId !== undefined || followUp !== undefined || model.queuedMessages.length > 0) {
           if (model.editorLayer !== undefined) input.remove(model.editorLayer);
           return [{
@@ -642,11 +793,17 @@ export function createDeskApp(
     view: (model) => {
       if (model.fps !== undefined) renderedFrames += 1;
       const { columns, rows, text, cursor, editorLayer } = model;
-      const layout = drawerLayout(columns, model.settings, model.history);
+      const layout = drawerLayout(columns, model.settings, model.history, model.project);
+      const voice = model.flash?.voice;
+      const idleAudio = model.settings.speechEngine || !model.settings.speechEngines ? undefined
+        : model.settings.speechEngines.length ? 'Speech off · F2' : 'Speech unavailable · F2';
+      const audio = voice === undefined ? model.settings.speechStatus ?? idleAudio
+        : `${voice} · ${model.flash?.caption === undefined ? 'Preparing' : 'Speaking'}`;
       const workspace = model.view === 'theme-playground'
         ? drawThemePlayground(activeContext, layout.workspace, rows, model.themeScroll)
         : model.view === 'agent-output'
-          ? drawAgentOutput(activeContext, layout.workspace, rows, model.agentRun, model.agentOffset, model.agentNotice)
+          ? drawAgentOutput(activeContext, layout.workspace, rows, model.agentRun, model.agentOffset,
+            model.agentNotice ?? audio, model.agentTurn, model.reactionAge)
           : createWorkspaceSurface(activeContext, layout.workspace, rows);
       if (model.view === 'workspace') {
         paintStarfield(activeContext, workspace, model.starTime, bunnySeed);
@@ -658,15 +815,19 @@ export function createDeskApp(
         drawKnotPair(activeContext, workspace, model.starTime, {
           ...knot, distance: arrivingKnotDistance(knot.distance, model.knotArrivalTime),
         }, model.speechRotation, {
+          turn: model.agentTurn,
+          reactionAge: model.reactionAge,
+          replying: flash?.reply ? agent?.id : undefined,
           preparing: preparing ? agent?.id : undefined,
           working: agent?.running ? agent.id : undefined,
           speaking: model.speechLevel === undefined ? undefined : agent?.id,
           queued: followUp?.profile.id,
           level: model.speechLevel === null ? 0.58 + 0.34 * Math.sin(model.starTime * 13) : model.speechLevel ?? 0,
         });
+        paintButtons(activeContext, workspace, model.project);
       }
       const chatSize = chatDrawerSize(rows, model.chat.progress);
-      if (model.flash !== undefined && (model.view === 'workspace' || model.flash.speechId !== undefined)) {
+      if (model.flash !== undefined && (model.view === 'workspace' || (model.flash.speechId !== undefined && !model.agentRun?.tool))) {
         const inset = knotPairInset(rows);
         const replyTop = model.view === 'workspace' && model.flash.reply && inset > 0
           ? (chatSize.visible > 0 ? Math.max(0, chatSize.top - 4) : rows - inset) : 0;
@@ -710,13 +871,18 @@ export function createDeskApp(
           renderChat(activeContext, initialHistoryPanel, 0, 0);
         }
         const active = model.agentRun?.running || model.flash?.speechId !== undefined ? model.agentRun?.id : undefined;
-        paintChatControl(activeContext, workspace, model.chat.open, active, earthlingNext ? 'Earthling' : followUp?.profile.id, model.queuedMessages.length);
+        const activity = model.agentRun?.running ? model.agentRun.toolProgress ?? audio : audio;
+        paintChatControl(activeContext, workspace, model.chat.open, active, earthlingNext ? 'Earthling' : followUp?.profile.id, model.queuedMessages.length, activity);
       }
 
       let screen = workspace;
-      if (layout.settings.visible > 0 || layout.history.visible > 0) {
+      if (layout.inset > 0 || layout.history.visible > 0) {
         screen = createWorkspaceSurface(activeContext, columns, rows);
-        screen.blit(workspace, layout.settings.visible, 0);
+        screen.blit(workspace, layout.inset, 0);
+        if (layout.project.visible > 0) {
+          const drawer = drawProject(activeContext, model.project, layout.project.full, rows);
+          screen.blit(drawer, layout.settings.visible, 0, layout.project.full - layout.project.visible, 0, layout.project.visible, rows);
+        }
         if (layout.settings.visible > 0) {
           const drawer = drawSettings(activeContext, model.settings, layout.settings.full, rows, model.focus.active === 'settings');
           screen.blit(drawer, 0, 0, layout.settings.full - layout.settings.visible, 0, layout.settings.visible, rows);

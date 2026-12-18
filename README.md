@@ -8,7 +8,7 @@ the application state. The terminal keeps cursor position and layout local.
 
 ## Run locally
 
-Use Node.js, npm, rustup, and `wasm-bindgen` CLI 0.2.130 on your PATH.
+Use Node.js, npm, Bun, a local Parley-vous checkout, rustup, and `wasm-bindgen` CLI 0.2.130 on your PATH.
 The project’s Rust toolchain file selects the compiler and WebAssembly target.
 
 ```sh
@@ -30,7 +30,7 @@ Under **Torus Knot** in Settings, use `↑`/`↓` to pick a control and `←`/`�
 
 Press `Tab` to move focus to the previous open view and `Shift+Tab` to cycle the other way. This preserves open panels and drafts. Opening a panel gives it keyboard focus.
 
-Press `Ctrl+P` to toggle the Parley-vous Records panel next to the workspace. You can also open it from the debug palette. Click a card to select it, or move the selection with `J`/`K`, Up/Down, or Page Up/Page Down. The mouse wheel scrolls the viewport while preserving the selected card. Use `H`/`L` or Left/Right to pan across the selected payload. Press `Enter` to expand the selected record into a scrollable JSON view. Press `Esc` to return to the list at the same position, or press it again to close the panel. It follows the newest complete entries in the shared history directory selected by `PARLEY_VOUS_HISTORY` or by the Parley-vous state directory. Desk reads up to 512 KiB of recent history and keeps up to 256 records in the panel.
+Press `Ctrl+P` to toggle the Parley-vous Records panel next to the workspace. You can also open it from the debug palette. Click a card to select it, or move the selection with `J`/`K`, Up/Down, or Page Up/Page Down. The mouse wheel scrolls the viewport while preserving the selected card. Use `H`/`L` or Left/Right to pan across the selected payload. Press `Enter` to expand the selected record into a scrollable JSON view. Press `Esc` to return to the list at the same position, or press it again to close the panel. Opening and closing this panel only changes its visibility. Desk records history throughout the session. Desk reads up to 512 KiB of recent history and keeps up to 256 records in the panel.
 
 The [Echo draft pilot](experiments/echo-draft/README.md) runs the editor against a pinned Echo host through Node/Wasm.
 
@@ -52,9 +52,97 @@ _Listing 1. Example profiles for locally installed Codex and Claude CLIs, plus a
 
 Choose a default under **F2 → Agents**. To override it for one prompt, start with the profile ID, such as `@codex Explain this test`. **Local preview** keeps ordinary prompts inside Desk. Agent Output streams the current run’s output. Press `Ctrl+X` to stop the current agent and speech and clear queued turns. Reopen process output from **F5 → Agent Output**. Pasting multiline text adds it to the editor as one draft. Press Enter when you want to send it. Desk runs one prompt at a time and keeps the most recent output in memory.
 
+## Projects and shared tools
+
+Click **Project** above either avatar or press **F7**. The left drawer
+shows that agent’s live output, tool progress and receipts. Choose **Files**
+to inspect any revision. Click a numbered line to comment or choose **Fork**
+and enter a new name. Press Enter to save or Esc to cancel. Only the author
+can edit a file. Your forks use the local human identity and offer **Edit**.
+Comments stay on their original revision.
+
+The default project is `desk`. Set `DESK_PROJECT=planning` before launching
+to select or start another project. Project names start with a lowercase
+letter and use up to 32 lowercase letters, digits and hyphens. The tool
+shelf and chat log are shared across projects. Use `DESK_CHAT_LOG` for a
+separate conversation. Project names provide organization, not isolation.
+
+Ask in ordinary chat. For example, try these in separate turns.
+
+```text
+@codex Build a reusable tool called focus-time. I have four hours and 75 minutes of meetings. How much time is free? Am I overbooked?
+@agy Use focus-time for 90 available minutes and two hours of meetings.
+```
+
+_Listing 2. The first agent can write and test a program. The second can run the same release without recompiling._
+
+Desk provides the catalog, a fresh call prefix and the Desk Ambyte skill.
+Each agent can request one action per reply. Name a file in your request to
+include its current source and comments. Agents can fork, comment, edit their
+own files or publish a revision under a fresh release name. Desk saves the
+source before compilation so even a rejected program is available to inspect.
+Edits leave existing releases unchanged. **F6** opens the shelf. Direct
+`/tool create <name> <goal>` and `/tool use <request>` prompts omit chat history.
+
+The compiler receives the agent’s full Ambyte source under the pinned
+`desk.sdk@1` lawpack. The current pure Echo target accepts one intent,
+helper functions and typed inputs and results. The SDK provides text, task
+pages with coverage, tool references, claims, documents and reports over
+supplied data. Live Taskalisk, Think, filesystem and interactive UI effects
+remain unavailable. Desk checks the package, verifier report, runtime and
+release identity on reuse. Tool verification does not validate an answer.
+
+### Project history and trust
+
+Desk sends a digest of each proposed source change or comment and the
+acting profile to the pinned [Ambyte project operation](sdk/project.ambyte).
+Echo evaluates the author rule. Desk then commits the event through Echo’s
+trusted text host and checks the receipt and full readback before publishing
+the numbered directory with `tick.json` and any `.ambyte` source. Find these
+under `projects/<project>` in the shelf directory. A failed admission or
+missing tick prevents publication. Cold opening replays the committed events
+and checks the receipts and source files. Each segment of 128 events links
+to its predecessor by commit ID.
+
+The project records turn and response digests, source revisions, comments,
+verification, run requests and results. Live terminal chunks, drawer motion
+and audio are local views. The text host commits event records. It does not
+atomically transact with the filesystem or run the compiler. The application
+trusts the installed tools, local storage and configured profiles. Profile
+IDs enforce Desk’s editing rules within the application. Processes with
+direct filesystem access can bypass them. The ticks do not authenticate
+invocations or independently attest to host behavior.
+
+### Prepare the local toolchain
+
+Use the pinned [Ambyte compiler and Echo runtime revisions](experiments/ambyte-echo/README.md).
+Build Ambyte with its locked `amblicit-cli` package. Build `warp-core` from
+the pinned Echo checkout with `--locked --features trusted_runtime`, using
+a clean Cargo target directory. Use the same Rust compiler to build the Desk
+native evaluator. The setup command installs a compatible provider and built
+lawpack alongside the compiler and evaluator in an operator-controlled folder.
+
+```sh
+install -d "${XDG_DATA_HOME:-$HOME/.local/share}/desk"
+node scripts/prepare-pure-tools.mjs \
+  "${XDG_DATA_HOME:-$HOME/.local/share}/desk/pure-toolchain" \
+  /path/to/amblicit /path/to/echo /path/to/echo-target/debug/deps
+npm start
+```
+
+_Listing 3. Prepare a fresh operator-controlled kit._
+
+For a legacy kit, run `node scripts/prepare-desk-sdk.mjs /path/to/kit /path/to/echo-target/debug/deps` once to add the SDK and project operation alongside the existing runtime.
+
+Desk discovers the default folder automatically. Set `DESK_PURE_TOOLCHAIN` to an
+absolute path for a different installation. A runtime-only kit can consume
+retained tools verified with the same runtime. Authoring also requires the
+compiler, provider and built lawpack. Releases live in
+`$XDG_STATE_HOME/desk/pure-tools` or `~/.local/state/desk/pure-tools`.
+
 ## Shared chat and speech
 
-When Codex and `agy` are both configured and one is selected in Settings, both get a turn on unaddressed prompts and alternate who goes first. The second agent can pass when it has nothing to add. Address one with `@codex`, `@agy`, or its name followed by a comma. Use `@both` for two replies in sequence. The second agent sees the first reply and can respond to it. Press Enter during work or speech to send your message to the queue. Desk submits queued messages in order after the current exchange.
+Codex and Agy alternate on unaddressed prompts when both are configured and one is selected. Only one speaks by default. A speaker can request a necessary handoff by putting the other agent’s handle alone on the last line. Address one with `@codex`, `@agy`, or its name followed by a comma. Use `@both` for two replies in sequence. The second agent sees the first reply and can respond to it. Press Enter during work or speech to send your message to the queue. Desk submits queued messages in order after the current exchange.
 
 Desk starts a fresh subprocess for every agent prompt and saves the original prompt and completed reply in `$XDG_STATE_HOME/desk/chat.jsonl` (default `~/.local/state/desk/chat.jsonl`). Use `DESK_CHAT_LOG` to select a different file. Desk includes the previous 15 messages from this log in the next agent request, even when you switch agents or restart Desk.
 
@@ -62,7 +150,7 @@ Desk reads completed replies aloud using a local speech process. Desk prefers Ko
 
 ## Parley-vous command-line output
 
-Build the writer from the local Parley-vous checkout with Bun after building Desk. The build uses `~/git/parley-vous` by default. Set `PARLEY_VOUS_ROOT` to select a different checkout. The integration was verified with Parley-vous at `7007ee0f`.
+The normal build bundles the Parley-vous writer from the local checkout with Bun. The build uses `~/git/parley-vous` by default. Set `PARLEY_VOUS_ROOT` to select a different checkout. The integration was verified with Parley-vous at `7007ee0f`.
 
 ```sh
 npm run build:parley
@@ -71,16 +159,25 @@ npm run --silent cli -- status --help
 npm run --silent cli -- --schema
 ```
 
-The status command opens the same engine as the terminal app and checks that it supplies an initial draft. Its JSON Lines output identifies the engine and points to the Parley-vous receipt. Draft content stays out of the output and receipt. Use `DESK_ECHO_PILOT=1` to check the opt-in Echo build, or pass `--human` for prose. The terminal workspace still launches with `npm start`.
+Desk opens a shared history stream whenever it starts, including `npm start`,
+`npm run dev` and the CLI. It creates `$XDG_STATE_HOME/parley-vous/history`
+or `~/.local/state/parley-vous/history` on first use. An absolute directory
+in `PARLEY_VOUS_HISTORY` relocates the stream. Values like `off` select
+the default directory. The writer applies Parley-vous retention.
 
-Launch the terminal workspace through Parley-vous to capture the Echo pilot’s committed tick artifacts.
+The workspace records new Echo draft and project commits in both the live
+receipt under `.parley-vous/receipts/` and shared history. Each
+[`desk.echo.tick@1.0.0`](schemas/desk.echo.tick.v1.json) record carries the
+commit ID, state roots, basis digests, worldline ticks and byte counts.
+Draft and project text stay out of these records. Replaying a project or
+recovering a missed notification does not publish duplicate ticks.
 
-```sh
-npm run build:echo-pilot
-DESK_ECHO_PILOT=1 npm run --silent cli -- open
-```
+The editor starts fresh Echo sessions as each edit budget fills. Tick
+numbers are session-local. Drafts larger than 256 KiB stay editable locally.
+Recording resumes with the next nonempty edit that fits the budget.
 
-In this mode, each committed edit appends one [`desk.echo.tick@1.0.0`](schemas/desk.echo.tick.v1.json) record to the live Parley-vous receipt under `.parley-vous/receipts/` and to the Parley-vous history stream when configured. The record carries Echo’s commit ID, state roots, basis digests, worldline ticks and edit byte counts. Draft text stays out of the record. Recovering a missed UI notification does not emit another artifact.
+The status command checks engine initialization. Its JSON Lines output
+points to the receipt and history segment. Pass `--human` for prose.
 
 Run `npm run test:parley` after building both the writer and the standard Desk engine. The tests also exercise Echo when its Wasm build is present, including a live terminal run when Expect is available.
 

@@ -1,0 +1,26 @@
+{
+  "synthetic": true,
+  "writer_exit": -9,
+  "originals_absent": true,
+  "expected_length_and_sha256": {
+    "instructions": [
+      28,
+      "ad4304155dfd9eb835f4dede7e11eea3db4c3ddea531ca6cbf6b2a43f0fc99bd"
+    ],
+    "attachment": [
+      6,
+      "16d44f1cb917309fca5eabdb84362bba81ab02e651b82b761b02c30dda981104"
+    ]
+  },
+  "submission_coordinates": {
+    "applied": "80db3e6f37e604ece72a4c9bd2025d00bce1adb4480d1927a7ee30fdbf925e94",
+    "pending": "30d0f8fa7f7dca7318ba85fc7ac2ca9eced8b5da0ef8bcedb46eb2cb0007a155",
+    "receipt": "8a5507ea2b18afc2207f61c8f6ea68fa4b04e75b41f563e00f85d4b331e84da2"
+  },
+  "recovered_dispositions": [
+    "applied",
+    "pending",
+    "unknown"
+  ],
+  "size_control": "refused=fixture-member-limit before_echo_ingress=true"
+}

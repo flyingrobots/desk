@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import resultSchema from '../schemas/desk.engine.status.v1.json' with { type: 'json' };
 import tickSchema from '../schemas/desk.echo.tick.v1.json' with { type: 'json' };
+import { openDraftEngine } from '../dist/open-draft-engine.js';
 import { SCHEMAS, checkRecord } from '../target/desk-parley/writer.mjs';
 
 const entry = fileURLToPath(new URL('../scripts/desk-cli.mjs', import.meta.url));
@@ -48,6 +49,8 @@ function verifyStatus(t, engine, echoPilot) {
   assert.equal(bootstrap.event, 'run');
   assert.equal(result.engine, engine);
   assert.equal(end.status, 0);
+  assert.ok(bootstrap.paths.history, 'create the shared history even on first launch');
+  assert.deepEqual(records(readFileSync(bootstrap.paths.history, 'utf8')), records(readFileSync(bootstrap.paths.receipt, 'utf8')));
   const receipt = records(readFileSync(bootstrap.paths.receipt, 'utf8'));
   assert.deepEqual(receipt.find((record) => record.event === 'result'), result);
   assert.deepEqual(receipt.at(-1), end);
@@ -58,7 +61,7 @@ test('status emits a schema-valid Rust/Wasm result and receipt', (t) => {
 });
 
 const echoBuild = new URL('../target/desk-echo/index.cjs', import.meta.url);
-test('status checks the opt-in Echo/Wasm engine', { skip: !existsSync(echoBuild) }, (t) => {
+test('status checks the Echo/Wasm engine', { skip: !existsSync(echoBuild) }, (t) => {
   verifyStatus(t, 'echo-wasm', '1');
 });
 
@@ -87,15 +90,16 @@ test('live Desk writes one Parley-vous artifact per Echo commit even after a pub
 }, (t) => {
   const cwd = scratch(t);
   const env = {
-    ...process.env, DESK_ECHO_PILOT: '1', DESK_ECHO_DROP_FIRST: '1',
-    DESK_TEST_NODE: process.execPath, DESK_TEST_ENTRY: entry, TERM: 'xterm-256color',
+    ...process.env, DESK_ECHO_DROP_FIRST: '1',
+    DESK_TEST_NODE: process.execPath, DESK_TEST_ENTRY: fileURLToPath(new URL('../dist/main.js', import.meta.url)), TERM: 'xterm-256color',
     XDG_STATE_HOME: join(cwd, 'state'),
   };
-  delete env.PARLEY_VOUS_HISTORY;
+  delete env.DESK_ECHO_PILOT;
+  env.PARLEY_VOUS_HISTORY = 'off';
   const child = spawnSync('expect', ['-c', String.raw`
     set timeout 5
     set stty_init "rows 24 columns 80"
-    spawn -noecho $env(DESK_TEST_NODE) $env(DESK_TEST_ENTRY) open
+    spawn -noecho $env(DESK_TEST_NODE) $env(DESK_TEST_ENTRY)
     expect {
       -exact "\033\[?1049h" {}
       timeout { exit 90 }
@@ -139,6 +143,9 @@ test('live Desk writes one Parley-vous artifact per Echo commit even after a pub
   const names = readdirSync(receipts);
   assert.equal(names.length, 1);
   const receipt = records(readFileSync(join(receipts, names[0]), 'utf8'));
+  const dir = join(cwd, 'state', 'parley-vous', 'history');
+  const history = readdirSync(dir).sort().flatMap(file => records(readFileSync(join(dir, file), 'utf8')));
+  assert.deepEqual(history, receipt);
   const ticks = receipt.filter((record) => record._schema.id === 'desk.echo.tick');
   assert.deepEqual(ticks.map((tick) => tick.worldlineTickAfter), ['1', '2']);
   assert.deepEqual(ticks.map((tick) => tick.insertedBytes), [1, 2]);
@@ -147,4 +154,51 @@ test('live Desk writes one Parley-vous artifact per Echo commit even after a pub
   assert.equal(ticks[1].basisTickBefore, ticks[0].worldlineTickAfter);
   assert.notEqual(ticks[0].commitId, ticks[1].commitId);
   assert.equal(receipt.at(-1).status, 0);
+});
+
+test('new Desk processes append in the same directory without an opt-in', t => {
+  const cwd = scratch(t);
+  const env = { ...process.env, XDG_STATE_HOME: join(cwd, 'state') };
+  delete env.PARLEY_VOUS_HISTORY;
+  for (const value of [undefined, 'off']) {
+    if (value) env.PARLEY_VOUS_HISTORY = value;
+    const child = spawnSync(process.execPath, [entry, 'status'], { cwd, env, encoding: 'utf8' });
+    assert.equal(child.status, 0, child.stderr);
+  }
+  const dir = join(env.XDG_STATE_HOME, 'parley-vous', 'history');
+  const entries = readdirSync(dir).flatMap(file => records(readFileSync(join(dir, file), 'utf8')));
+  assert.equal(new Set(entries.filter(e => e.event === 'result').map(e => e.run)).size, 2);
+});
+
+test('interactive history keeps recording after the first Echo session fills', () => {
+  const ticks = [];
+  const engine = openDraftEngine(tick => ticks.push(tick));
+  let draft;
+  const subscription = engine.subscribeToDraft(value => { draft = value; });
+  try {
+    for (let i = 0; i < 260; i++) engine.dispatch({ type: 'draft.replace', text: String(i), basis: draft.basis });
+    assert.equal(ticks.length, 260);
+    assert.equal(draft.text, '259');
+    assert.equal(draft.commitId, ticks.at(-1).commitId);
+  } finally {
+    subscription.dispose();
+    engine.dispose();
+  }
+});
+
+test('interactive recording resumes when an oversized draft is cleared', () => {
+  const ticks = [];
+  const engine = openDraftEngine(tick => ticks.push(tick));
+  let draft;
+  const subscription = engine.subscribeToDraft(value => { draft = value; });
+  try {
+    for (const text of ['x'.repeat(256 * 1024 + 1), '', 'next']) {
+      engine.dispatch({ type: 'draft.replace', text, basis: draft.basis });
+    }
+    assert.equal(ticks.length, 1);
+    assert.equal(ticks[0].insertedBytes, 4);
+  } finally {
+    subscription.dispose();
+    engine.dispose();
+  }
 });

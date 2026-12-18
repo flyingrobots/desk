@@ -53,3 +53,26 @@ The original commission, acknowledgment and trial stores are retained
 locally for owner review.
 
 [rfc]: ../../docs/rfcs/0008-witnessed-delegation-and-handoff.md
+
+## Independent review and acknowledgment finding
+
+James independently reproduced the nine controls, the Remit transcript and
+all 720 arrival orders across 63 recorded evidence cuts in normal and optimized
+Python. RFC 0008 synthetic feasibility is accepted with a reviewer trust
+limitation.
+
+The reference reviewer assumes its inputs came from trusted fixture emitters.
+It recognizes an acknowledgment by its event ID, attempt, actor and kind,
+without establishing the verifier judgment or inspecting its details. The
+host-path verification checks still apply to the original fixture. A caller
+able to supply raw review records can omit the entire acknowledgment detail
+and still obtain `supported`.
+
+Run `python3 -B reproduce_acknowledgment_gap.py` from this directory to
+reproduce the counterexample against the frozen successful run in the review
+archive. This reproducer preserves the reference behavior and is a negative
+case for future certification. A hardened reviewer must refuse or leave the
+dependent result inconclusive unless it can verify the acknowledgment itself
+or authenticate a trusted verifier judgment binding the exact invocation,
+participant, handoff digest and required attachments. The Echo-only restart
+probe supplies no such judgment.

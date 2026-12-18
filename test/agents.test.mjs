@@ -4,9 +4,30 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
-import { testRuntime } from '@flyingrobots/bijou-tui';
+import { mousePress, testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from '../dist/desk-app.js';
 import { openAgents, parseAgentProfiles } from '../dist/node-agents.js';
+import { promptWithContext } from '../dist/node-chat.js';
+
+test('only a partner reply in this exchange invites banter, in either speaking order', () => {
+  for (const [agent, partner, title] of [
+    ['codex', 'agy', 'Cosmic Stoic.'], ['agy', 'codex', 'Cosmic Stoic of Immaculate Vibes.'],
+  ]) {
+    const history = [{ turn: 'first', role: 'assistant', agent: partner, text: 'Test the null case.' }];
+    const assemble = turn => promptWithContext('Review', history, agent, turn, false, 'Authoring unavailable');
+    assert.ok(assemble('first').includes(title));
+    assert.ok(assemble(undefined).includes(title));
+    for (const turn of [undefined, 'first']) {
+      const payload = JSON.parse(assemble(turn).split('\n\n').at(-1));
+      assert.equal(payload.replyAs, agent);
+    }
+    assert.equal(assemble('first').includes('The Stoke'), agent === 'agy');
+    assert.match(assemble('first'), /banter/u);
+    assert.doesNotMatch(assemble('later'), /banter/u);
+    assert.doesNotMatch(assemble(undefined), /banter/u);
+    assert.doesNotMatch(promptWithContext('Review', history, 'other', 'first', false, ''), /Cosmic Stoic/u);
+  }
+});
 
 function fakeDraftEngine() {
   let onDraft;
@@ -33,6 +54,12 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   const root = await mkdtemp(join(tmpdir(), 'desk-agent-test-'));
   const config = join(root, 'agents.json');
   const log = join(root, 'chat.jsonl');
+  const previousState = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = root;
+  t.after(() => {
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previousState;
+  });
   const previousLog = process.env.DESK_CHAT_LOG;
   const previous = process.env.DESK_AGENTS_CONFIG;
   t.after(async () => {
@@ -103,9 +130,11 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   const readFrame = () => Array.from({ length: 24 }, (_, row) => runtime.frame.getRow(row).map(({ char }) => char).join(''));
   assert.doesNotMatch(readFrame().join('\n'), /Reply: hello/u);
   assert.match(readFrame()[Math.floor(24 * 0.27) - 1], /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/u);
+  assert.match(readFrame()[23], /test-engine · Preparing/u);
   beginSpeaking();
   await runtime.settle();
   const frame = readFrame();
+  assert.match(frame[23], /test-engine · Speaking/u);
   const knotEnd = 24 - Math.floor(24 * 0.27);
   assert.doesNotMatch(frame.slice(0, knotEnd).join('\n'), /Reply: hello/u);
   assert.match(frame.slice(knotEnd).join('\n'), /Reply: hello \$\(date\)/u);
@@ -140,7 +169,9 @@ test('Desk routes a per-message override to a real local subprocess and streams 
     });
   });
   assert.equal(result.error, undefined);
-  const payload = JSON.parse(echoed.split('\n\n')[1]);
+  assert.match(echoed, /sdk\.compute/u);
+  assert.match(echoed, /DESK_TOOL/u);
+  const payload = JSON.parse(echoed.split('\n\n').at(-1));
   assert.equal(payload.current.text, 'line one\nline two');
   assert.equal(payload.history.length, 15);
   assert.equal(payload.history[0].text, 'Earlier 2');
@@ -150,15 +181,17 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   assert.equal(entries.at(-1).text, echoed);
 });
 
-test('Desk queues messages during speech and gives both room agents a turn', async (t) => {
+test('Desk queues messages during speech and respects a deliberate handoff', async (t) => {
   const ctx = initDefaultContext();
   const calls = [];
   const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
   let finishSpeech;
+  let nextCaption;
   const speech = {
     engines: ['test'],
     canInstallKokoro: false,
     speak(_source, text, _engine, _signal, level, caption) {
+      nextCaption = caption;
       caption(text);
       level(0.5);
       return new Promise((resolve) => { finishSpeech = resolve; });
@@ -184,20 +217,27 @@ test('Desk queues messages during speech and gives both room agents a turn', asy
   const rowText = (row) => runtime.frame.getRow(row).map(({ char }) => char).join('');
   await submit('first');
   await runtime.pulse(0.1);
-  assert.match(rowText(23), /Chat.*codex → agy/u);
-  assert.match(rowText(Math.floor(24 * 0.27) - 1), /☝/u);
+  assert.doesNotMatch(rowText(23), /→ agy/u);
+  assert.doesNotMatch(rowText(Math.floor(24 * 0.27) - 1), /💬/u);
   assert.match(rowText(24 - Math.floor(24 * 0.27)), /Working\./u);
 
-  calls[0].emit({ type: 'agent.ended', response: 'The stars are out. @agy, your turn.' });
+  calls[0].emit({ type: 'agent.ended', response: 'The stars are out.\n@agy' });
   await runtime.settle();
-  const impulse = Math.abs(runtime.model.spinImpulse[0]);
+  const impulse = runtime.model.spinImpulse[0];
   assert.ok(impulse > 0);
   await submit('Codex, direct');
   await submit('second');
   await runtime.pulse(0.1);
   assert.match(rowText(23), /2 messages queued/u);
   assert.equal(calls.length, 1);
-  assert.ok(Math.abs(runtime.model.spinImpulse[0]) < impulse);
+  // The first 100 ms should add at least one second of idle rotation to the speaker alone.
+  assert.ok(runtime.model.speechRotation[0] >= 1);
+  assert.equal(runtime.model.speechRotation[1], 0);
+  const remaining = runtime.model.spinImpulse[0];
+  assert.ok(remaining > 0 && remaining < impulse);
+  nextCaption('Your turn.');
+  await runtime.settle();
+  assert.equal(runtime.model.spinImpulse[0], remaining);
   finishSpeech();
   await runtime.settle();
   await runtime.pulse(3);
@@ -214,4 +254,107 @@ test('Desk queues messages during speech and gives both room agents a turn', asy
   await runtime.pulse(0.1);
   assert.equal(calls[3].prompt, 'second');
   assert.equal(calls[3].id, 'agy');
+});
+
+test('F6 opens the shared tool shelf through the workspace without starting an agent', async (t) => {
+  const ctx = initDefaultContext();
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles: [],
+    start() { assert.fail('The tool shelf must not launch an agent'); },
+    async toolShelf() { return 'utf8-check · retained Echo release'; },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  await runtime.press('\x1b[17~');
+  await runtime.settle();
+  assert.equal(runtime.model.view, 'agent-output');
+  assert.equal(runtime.model.agentRun.tool, 'shelf');
+  assert.equal(runtime.model.agentRun.output, 'utf8-check · retained Echo release');
+  assert.equal(runtime.model.agentRun.running, false);
+});
+
+test('@both requests one reply from each agent even without an explicit handoff', async (t) => {
+  const ctx = initDefaultContext();
+  const calls = [];
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles: ['codex', 'agy'].map(id => ({ id, command: id, args: [], input: 'stdin' })),
+    defaultAgent: 'codex',
+    start(profile, _prompt, emit, priorTurn, required) {
+      calls.push({ id: profile.id, required });
+      emit({ type: 'agent.ended', response: 'A short answer.' });
+      return { turnId: priorTurn ?? 'pair', dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  for (const key of 'i@both hello\r') await runtime.press(key);
+  await runtime.settle();
+  await runtime.pulse(4);
+  await runtime.settle();
+  await runtime.pulse(4);
+  assert.deepEqual(calls, [{ id: 'codex', required: true }, { id: 'agy', required: true }]);
+});
+
+test('ordinary turns stay solo and the avatar button opens a live project drawer', async t => {
+  const ctx = initDefaultContext();
+  const calls = [];
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles: ['codex','agy'].map(id => ({ id, command: id, args: [], input: 'stdin' })),
+    defaultAgent: 'codex',
+    start(profile, prompt, emit) {
+      calls.push(emit);
+      return { dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  for (const key of 'ihello\r') await runtime.press(key);
+  await runtime.step(mousePress('left', 24, 4));
+  await runtime.pulse(0.3);
+  calls[0]({ type: 'agent.output', text: 'Compiling schedule', toolProgress: true, replace: true });
+  await runtime.settle();
+  const screen = () => Array.from({length:24}, (_,i) => runtime.frame.getRow(i).map(c => c.char).join('')).join('\n');
+  assert.match(screen(), /Project/u);
+  assert.match(screen(), /Compiling schedule/u);
+  calls[0]({ type: 'agent.ended', response: 'Done. The file is by @agy.' });
+  await runtime.settle();
+  await runtime.pulse(30);
+  assert.equal(calls.length, 1);
+});
+
+test('clicking source anchors a human comment and a failed save keeps the draft out of chat', async t => {
+  const ctx = initDefaultContext();
+  const file = { name: 'focus', source: 'one\ntwo', author: 'codex', tick: 1, revision: 1, comments: [] };
+  const state = { name: 'planning', files: [file], history: [file], ticks: [], activity: [] };
+  const attempts = [];
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles: [],
+    project: {
+      async read() { return state; },
+      async contribute(change) {
+        attempts.push(change);
+        if (attempts.length === 1) throw new Error('Busy');
+        return state;
+      },
+    },
+    start() { assert.fail('A local comment must not start an agent'); },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  async function click(x, y) {
+    await runtime.step(mousePress('left', x, y));
+    await runtime.settle();
+  }
+  await click(24, 4);
+  await runtime.pulse(0.3);
+  await click(10, 2);
+  await click(5, 4);
+  await click(5, 6);
+  for (const key of 'why?\r') await runtime.press(key);
+  await runtime.settle();
+  assert.deepEqual(attempts[0], { name: 'focus', revision: 1, action: 'comment', line: 2, text: 'why?' });
+  assert.equal(runtime.model.text, 'why?');
+  await runtime.press('\r');
+  await runtime.settle();
+  assert.equal(runtime.model.text, '');
+  assert.deepEqual(attempts[0], attempts[1]);
 });

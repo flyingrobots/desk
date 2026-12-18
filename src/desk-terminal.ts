@@ -14,7 +14,7 @@ import type { TickArtifactSink } from './echo-draft-engine.js';
 const RESET_MOUSE_TRACKING = '\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l';
 const ENABLE_SGR_BUTTON_TRACKING = '\x1b[?1006h\x1b[?1002h';
 
-export async function runDesk(emitTick?: TickArtifactSink): Promise<void> {
+export async function runDesk(emitTick: TickArtifactSink): Promise<void> {
   const engine = openDraftEngine(emitTick);
   try {
     const base = initDefaultContext();
@@ -37,7 +37,7 @@ export async function runDesk(emitTick?: TickArtifactSink): Promise<void> {
         },
       },
     };
-    const [agents, flybys, speech] = await Promise.all([openAgents(), openFlybyMeshes(), openSpeech()]);
+    const [agents, flybys, speech] = await Promise.all([openAgents(undefined, emitTick), openFlybyMeshes(), openSpeech()]);
     const interactive = base.mode === 'interactive';
     if (interactive) base.io.write('\x1b[>1u\x1b[>4;1m');
     try {

@@ -1,5 +1,6 @@
 import { agentColor } from './agent-colors.js';
-import { mix, stringToSurface, type BijouContext, type Surface } from '@flyingrobots/bijou';
+import { agentFace } from './agent-faces.js';
+import { graphemeWidth, mix, stringToSurface, type BijouContext, type Surface } from '@flyingrobots/bijou';
 
 const RINGS = 96;
 const SIDES = 12;
@@ -276,6 +277,9 @@ export function knotPairInset(height: number): number {
 const SPEAKER_SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
 interface KnotSpeakerStatus {
+  readonly replying?: string | undefined;
+  readonly turn: number;
+  readonly reactionAge?: number | undefined;
   readonly preparing?: string | undefined;
   readonly speaking?: string | undefined;
   readonly working?: string | undefined;
@@ -328,12 +332,15 @@ export function drawKnotPair(
       screen.blit(line, left + index * (width + gap) + Math.max(0, Math.floor((width - text.length) / 2)), top + height);
     }
     const spinner = SPEAKER_SPINNER[Math.floor(seconds * 10) % SPEAKER_SPINNER.length] ?? '⠋';
-    const marker = index === preparing ? spinner : index === queued ? '☝' : undefined;
-    if (marker !== undefined) {
-      const badge = stringToSurface(marker, 2, 1);
-      badge.fill({ char: ' ', fg: accent, bg: primary.bg }, 0, 0, 2, 1, { fg: true, bg: true });
-      screen.blit(badge, left + index * (width + gap) + Math.floor((width - 2) / 2), top - 1);
-    }
+    const label = index === preparing ? spinner : index === queued ? '💬'
+      : index === speakerKnot(status.replying)
+        ? agentFace(queued === undefined ? 'replying' : 'handoff', status.turn, status.replying ?? '', status.reactionAge)
+        : '';
+    if (!label || graphemeWidth(label) > width) return;
+    const cells = graphemeWidth(label);
+    const badge = stringToSurface(label, cells, 1);
+    badge.fill({ char: ' ', fg: accent, bg: primary.bg }, 0, 0, cells, 1, { fg: true, bg: true });
+    screen.blit(badge, left + index * (width + gap) + Math.floor((width - cells) / 2), top - 1);
   }
   draw(0);
   draw(1);

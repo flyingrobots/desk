@@ -1,0 +1,10 @@
+package std.files.program@1;
+use lawpack std.files@1 digest "sha256:1531161dc5fc6faac2cadc9c7c491775bd0ac2a6750f1e6eacf1d2cda59a8327" as files;
+type Input = { anchor: Bytes<exact=32>, destination: files.File, ancestry: files.Ancestry };
+intent create(input: Input) returns files.Text
+  profile files.graphEffects basis input.anchor budget <= files.budget
+{
+  let saved: files.Written = files.create(input.destination);
+  let linked: files.Written = files.link(input.ancestry);
+  return input.destination.atomBytes;
+}

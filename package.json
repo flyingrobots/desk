@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx src/main.ts",
-    "build": "npm run build:wasm && npm run build:ui",
+    "build": "npm run build:parley && npm run build:wasm && npm run build:echo-pilot",
     "build:wasm": "sh scripts/build-wasm.sh",
     "build:ui": "tsc -p tsconfig.json",
     "compile:ui": "node scripts/compile-ui.mjs",

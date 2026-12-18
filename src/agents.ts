@@ -1,3 +1,4 @@
+import type { ProjectPort } from './project.js';
 export interface AgentProfile {
   readonly id: string;
   readonly command: string;
@@ -7,13 +8,15 @@ export interface AgentProfile {
 }
 
 export type AgentEvent =
-  | { readonly type: 'agent.output'; readonly text: string }
-  | { readonly type: 'agent.ended'; readonly response?: string; readonly spoken?: string; readonly declined?: true; readonly error?: string | undefined };
+  | { readonly type: 'agent.output'; readonly text: string; readonly live?: string; readonly replace?: true; readonly toolProgress?: true }
+  | { readonly type: 'agent.ended'; readonly response?: string; readonly spoken?: string; readonly result?: true; readonly declined?: true; readonly error?: string | undefined };
 
 export interface Agents {
   readonly profiles: readonly AgentProfile[];
   readonly defaultAgent?: string;
   readonly configError?: string | undefined;
+  readonly project?: ProjectPort;
+  readonly toolShelf?: () => Promise<string>;
   start(profile: AgentProfile, prompt: string, emit: (event: AgentEvent) => void, priorTurn?: string, required?: boolean): { dispose(): void; turnId?: string };
 }
 
@@ -21,6 +24,8 @@ export interface AgentRun {
   readonly id: string;
   readonly output: string;
   readonly running: boolean;
+  readonly toolProgress?: string | undefined;
+  readonly tool?: 'shelf' | 'agent';
   readonly error?: string | undefined;
 }
 
