@@ -245,7 +245,7 @@ dependencies = [
 [[package]]
 name = "echo-collections-slot"
 version = "0.1.0"
-source = "git+https://github.com/flyingrobots/echo.git?rev=139823a1baf0e9f4604cc4c4dcc1466fc1a98bef#139823a1baf0e9f4604cc4c4dcc1466fc1a98bef"
+source = "git+https://github.com/flyingrobots/echo.git?rev=845b53191fa487233b6e99f51af0c02551cdb06b#845b53191fa487233b6e99f51af0c02551cdb06b"
 dependencies = [
  "echo-edict-canonical",
 ]
@@ -253,7 +253,7 @@ dependencies = [
 [[package]]
 name = "echo-edict-canonical"
 version = "0.1.0"
-source = "git+https://github.com/flyingrobots/echo.git?rev=139823a1baf0e9f4604cc4c4dcc1466fc1a98bef#139823a1baf0e9f4604cc4c4dcc1466fc1a98bef"
+source = "git+https://github.com/flyingrobots/echo.git?rev=845b53191fa487233b6e99f51af0c02551cdb06b#845b53191fa487233b6e99f51af0c02551cdb06b"
 dependencies = [
  "hex",
  "sha2",
@@ -262,7 +262,7 @@ dependencies = [
 [[package]]
 name = "echo-edict-pure"
 version = "0.1.0"
-source = "git+https://github.com/flyingrobots/echo.git?rev=139823a1baf0e9f4604cc4c4dcc1466fc1a98bef#139823a1baf0e9f4604cc4c4dcc1466fc1a98bef"
+source = "git+https://github.com/flyingrobots/echo.git?rev=845b53191fa487233b6e99f51af0c02551cdb06b#845b53191fa487233b6e99f51af0c02551cdb06b"
 dependencies = [
  "blake3",
  "echo-edict-canonical",
@@ -271,7 +271,7 @@ dependencies = [
 [[package]]
 name = "echo-edict-semantic-bound"
 version = "0.1.0"
-source = "git+https://github.com/flyingrobots/echo.git?rev=139823a1baf0e9f4604cc4c4dcc1466fc1a98bef#139823a1baf0e9f4604cc4c4dcc1466fc1a98bef"
+source = "git+https://github.com/flyingrobots/echo.git?rev=845b53191fa487233b6e99f51af0c02551cdb06b#845b53191fa487233b6e99f51af0c02551cdb06b"
 dependencies = [
  "echo-edict-canonical",
 ]
@@ -279,17 +279,17 @@ dependencies = [
 [[package]]
 name = "echo-registry-api"
 version = "0.1.0"
-source = "git+https://github.com/flyingrobots/echo.git?rev=139823a1baf0e9f4604cc4c4dcc1466fc1a98bef#139823a1baf0e9f4604cc4c4dcc1466fc1a98bef"
+source = "git+https://github.com/flyingrobots/echo.git?rev=845b53191fa487233b6e99f51af0c02551cdb06b#845b53191fa487233b6e99f51af0c02551cdb06b"
 
 [[package]]
 name = "echo-runtime-schema"
 version = "0.1.0"
-source = "git+https://github.com/flyingrobots/echo.git?rev=139823a1baf0e9f4604cc4c4dcc1466fc1a98bef#139823a1baf0e9f4604cc4c4dcc1466fc1a98bef"
+source = "git+https://github.com/flyingrobots/echo.git?rev=845b53191fa487233b6e99f51af0c02551cdb06b#845b53191fa487233b6e99f51af0c02551cdb06b"
 
 [[package]]
 name = "echo-wasm-abi"
 version = "0.1.0"
-source = "git+https://github.com/flyingrobots/echo.git?rev=139823a1baf0e9f4604cc4c4dcc1466fc1a98bef#139823a1baf0e9f4604cc4c4dcc1466fc1a98bef"
+source = "git+https://github.com/flyingrobots/echo.git?rev=845b53191fa487233b6e99f51af0c02551cdb06b#845b53191fa487233b6e99f51af0c02551cdb06b"
 dependencies = [
  "blake3",
  "ciborium",
@@ -675,7 +675,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "warp-core"
 version = "0.1.1"
-source = "git+https://github.com/flyingrobots/echo.git?rev=139823a1baf0e9f4604cc4c4dcc1466fc1a98bef#139823a1baf0e9f4604cc4c4dcc1466fc1a98bef"
+source = "git+https://github.com/flyingrobots/echo.git?rev=845b53191fa487233b6e99f51af0c02551cdb06b#845b53191fa487233b6e99f51af0c02551cdb06b"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -699,7 +699,7 @@ dependencies = [
 [[package]]
 name = "warp-math"
 version = "0.1.0"
-source = "git+https://github.com/flyingrobots/echo.git?rev=139823a1baf0e9f4604cc4c4dcc1466fc1a98bef#139823a1baf0e9f4604cc4c4dcc1466fc1a98bef"
+source = "git+https://github.com/flyingrobots/echo.git?rev=845b53191fa487233b6e99f51af0c02551cdb06b#845b53191fa487233b6e99f51af0c02551cdb06b"
 dependencies = [
  "bunny-num",
  "libm",
@@ -708,7 +708,7 @@ dependencies = [
 [[package]]
 name = "warp-wasm"
 version = "0.1.0"
-source = "git+https://github.com/flyingrobots/echo.git?rev=139823a1baf0e9f4604cc4c4dcc1466fc1a98bef#139823a1baf0e9f4604cc4c4dcc1466fc1a98bef"
+source = "git+https://github.com/flyingrobots/echo.git?rev=845b53191fa487233b6e99f51af0c02551cdb06b#845b53191fa487233b6e99f51af0c02551cdb06b"
 dependencies = [
  "blake3",
  "echo-registry-api",

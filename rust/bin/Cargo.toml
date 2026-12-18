@@ -1,0 +1,28 @@
+[package]
+name = "desk-echo-tools"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+license = "Apache-2.0"
+
+[[bin]]
+name = "desk-pure-tool"
+path = "desk-pure-tool.rs"
+
+[[bin]]
+name = "std-files"
+path = "std-files.rs"
+
+[dependencies]
+warp-core = { git = "https://github.com/flyingrobots/echo.git", rev = "845b53191fa487233b6e99f51af0c02551cdb06b", features = ["trusted_runtime"] }
+echo-edict-canonical = { git = "https://github.com/flyingrobots/echo.git", rev = "845b53191fa487233b6e99f51af0c02551cdb06b" }
+blake3 = "1"
+hex = "0.4"
+serde_json = "1"
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[workspace]

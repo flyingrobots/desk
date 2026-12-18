@@ -6,7 +6,7 @@ With the project toolchain installed, you can open a program’s history, commen
 
 ## Run locally
 
-Start in the Desk checkout with Git, Node.js, npm, Bun and rustup on your path. Desk pins Rust 1.97.1 and the WebAssembly target in [rust-toolchain.toml](rust-toolchain.toml). The build also needs the matching `wasm-bindgen` CLI and a local [Parley-vous](https://github.com/flyingrobots/parley-vous) checkout.
+Start in the Desk checkout with Git, Node.js, npm, Bun and rustup on your path. Desk pins Rust 1.100.1 and the WebAssembly target in [rust-toolchain.toml](rust-toolchain.toml). The build also needs the matching `wasm-bindgen` CLI and a local [Parley-vous](https://github.com/flyingrobots/parley-vous) checkout.
 
 If you already have Parley-vous, set `PARLEY_VOUS_ROOT` to its absolute path and skip the clone. Skip the Cargo install if `wasm-bindgen --version` already reports 0.2.130.
 

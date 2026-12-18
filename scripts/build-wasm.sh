@@ -17,9 +17,9 @@ main() {
   fi
 
   cd "$(dirname "$0")/.."
-  rustc_path=$(command rustup which --toolchain 1.97.1 rustc)
+  rustc_path=$(command rustup which --toolchain 1.100.1 rustc)
   if [ "${1-}" = "--echo-pilot" ]; then
-    RUSTC="$rustc_path" CARGO_INCREMENTAL=0 command rustup run 1.97.1 cargo build --locked --release \
+    RUSTC="$rustc_path" CARGO_INCREMENTAL=0 command rustup run 1.100.1 cargo build --locked --release \
       --manifest-path experiments/echo-draft/Cargo.toml --target wasm32-unknown-unknown \
       --target-dir target/echo-pilot-build -j 4
     command wasm-bindgen --target nodejs --out-dir target/echo-pilot-build/bindings \
@@ -32,7 +32,7 @@ main() {
     return
   fi
   RUSTC="$rustc_path" \
-  command rustup run 1.97.1 cargo build --locked --release --target wasm32-unknown-unknown --target-dir target
+  command rustup run 1.100.1 cargo build --locked --release --target wasm32-unknown-unknown --target-dir target
   command wasm-bindgen --target nodejs --out-dir target/desk-wasm \
     target/wasm32-unknown-unknown/release/desk_core.wasm
   printf '%s\n' '{"type":"commonjs"}' > target/desk-wasm/package.json
