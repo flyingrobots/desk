@@ -218,6 +218,7 @@ dependencies = [
 name = "desk-core"
 version = "0.1.0"
 dependencies = [
+ "studio-dsp",
  "wasm-bindgen",
 ]
 
@@ -585,6 +586,11 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+
+[[package]]
+name = "studio-dsp"
+version = "0.1.0"
+source = "git+https://github.com/flyingrobots/studio?rev=a400deeb57a8e39b369f0f6afc2163c09d8bb2cb#a400deeb57a8e39b369f0f6afc2163c09d8bb2cb"
 
 [[package]]
 name = "syn"
