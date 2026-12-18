@@ -677,6 +677,42 @@ test('Local preview keeps unaddressed prompts inside Desk across open-floor mode
   assert.deepEqual(starts, [{ id: 'codex', prompt: 'hello' }]);
 });
 
+test('Bid & call mode clears @agent invitations when reaching the 6-reply safety cap', async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'agy', 'local'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  const spoken = [];
+  const nextSpeaker = ['codex', 'agy', 'local', 'codex', 'agy', 'codex'];
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    bid(profile) {
+      const wantHand = profile.id === nextSpeaker[spoken.length];
+      return {
+        promise: Promise.resolve(wantHand ? { hand: true, reason: 'Chime in' } : { hand: false }),
+        dispose() {},
+      };
+    },
+    start(profile, _prompt, emit, priorTurn) {
+      const turnId = priorTurn ?? 'turn-1';
+      spoken.push(profile.id);
+      const isSixthByFirst = spoken.length === 6 && profile.id === 'codex';
+      const response = isSixthByFirst ? 'Final point\n@agy' : `Reply ${spoken.length} from ${profile.id}`;
+      emit({ type: 'agent.ended', response });
+      return { turnId, dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  for (const key of 'ihello\r') await runtime.press(key);
+  await runtime.settle();
+  for (let i = 0; i < 12; i += 1) {
+    await runtime.pulse(4);
+    await runtime.settle();
+  }
+  assert.equal(spoken.length, 6);
+  assert.equal(spoken[5], 'codex');
+});
+
 test('Parallel queue mode does not stall when Agents.start completes synchronously', async (t) => {
   const ctx = initDefaultContext();
   const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));

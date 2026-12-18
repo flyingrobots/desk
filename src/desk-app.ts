@@ -1014,12 +1014,13 @@ export function createDeskApp(
         }
         const last = msg.response?.trim().split('\n').at(-1)?.trim();
         const invited = !msg.result && msg.error === undefined && last && /^@(codex|agy|earthling)$/iu.test(last) ? mentionedSpeaker(last) : undefined;
+        const capReached = exchange !== undefined && !exchange.solo && exchange.replies >= MAX_OPEN_FLOOR_REPLIES;
         if (invited === 'earthling') {
           earthlingNext = true;
           followUp = undefined;
           exchange = undefined;
           clearFloorState();
-        } else if (invited !== undefined && exchange?.first === run.id && invited !== run.id) {
+        } else if (invited !== undefined && !capReached && exchange?.first === run.id && invited !== run.id) {
           const profile = agents?.profiles.find(({ id }) => id === invited);
           if (profile !== undefined) followUp = { ...exchange, profile: configuredAgent(profile, model.settings), required: true };
         }
@@ -1027,7 +1028,8 @@ export function createDeskApp(
         if (invited === 'earthling') {
           return [{ ...presented, raisedHands: [] }, commands];
         }
-        if (exchange !== undefined && !exchange.solo && exchange.replies >= MAX_OPEN_FLOOR_REPLIES) {
+        if (capReached) {
+          followUp = undefined;
           exchange = undefined;
           return [{ ...presented, raisedHands: [] }, commands];
         }
