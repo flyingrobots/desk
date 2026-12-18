@@ -19,6 +19,51 @@ export type AgentEvent =
   | { readonly type: 'agent.output'; readonly text: string; readonly live?: string; readonly replace?: true; readonly toolProgress?: true }
   | { readonly type: 'agent.ended'; readonly studioActions?: readonly StudioAction[]; readonly response?: string; readonly spoken?: string; readonly result?: true; readonly declined?: true; readonly error?: string | undefined };
 
+export type FloorMode = 'bid' | 'parallel' | 'call' | 'rotation';
+
+export const FLOOR_MODES: readonly FloorMode[] = ['bid', 'parallel', 'call', 'rotation'];
+
+export const FLOOR_MODE_INFO: Record<FloorMode, { readonly label: string; readonly shortLabel: string; readonly description: string }> = {
+  bid: {
+    label: 'Bid & call',
+    shortLabel: 'Bid',
+    description: 'Agents raise hands first, then Desk calls on them one at a time.',
+  },
+  parallel: {
+    label: 'Parallel queue',
+    shortLabel: 'Parallel',
+    description: 'All agents draft at once; non-passing replies queue to speak.',
+  },
+  call: {
+    label: 'Call on hand',
+    shortLabel: 'Call',
+    description: 'Agents raise hands and wait for you to click or pick who speaks.',
+  },
+  rotation: {
+    label: 'Turn-taking',
+    shortLabel: 'Rotate',
+    description: 'Agents take turns responding one per prompt.',
+  },
+};
+
+export function nextFloorMode(current: FloorMode): FloorMode {
+  const index = FLOOR_MODES.indexOf(current);
+  return FLOOR_MODES[(index + 1) % FLOOR_MODES.length] ?? 'bid';
+}
+
+export function parseHandBid(raw: string): { readonly hand: boolean; readonly reason?: string } {
+  const trimmed = raw.trim();
+  if (trimmed === '' || /^\[?PASS\]?(?:\s|$)/iu.test(trimmed)) return { hand: false };
+  const handMatch = /^\[?HAND\]?[:\s-]*(.*)$/isu.exec(trimmed);
+  const body = (handMatch?.[1] ?? trimmed).split('\n')[0]?.trim() ?? '';
+  return body === '' ? { hand: true } : { hand: true, reason: body.slice(0, 80) };
+}
+
+export interface AgentBid {
+  readonly promise: Promise<{ readonly hand: boolean; readonly reason?: string }>;
+  dispose(): void;
+}
+
 export interface Agents {
   readonly profiles: readonly AgentProfile[];
   readonly defaultAgent?: string;
@@ -26,6 +71,7 @@ export interface Agents {
   readonly project?: ProjectPort;
   readonly toolShelf?: () => Promise<string>;
   start(profile: AgentProfile, prompt: string, emit: (event: AgentEvent) => void, priorTurn?: string, required?: boolean): { dispose(): void; turnId?: string };
+  bid?(profile: AgentProfile, prompt: string, priorTurn?: string): AgentBid;
 }
 
 export interface AgentRun {

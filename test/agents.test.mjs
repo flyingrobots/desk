@@ -107,6 +107,7 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   }, undefined, speech), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
+  for (let i = 0; i < 3; i += 1) await runtime.press('\x1b[14~');
   await runtime.press('\x1bOQ');
   await runtime.press('\x1b[F');
   await runtime.press('\x1b[A');
@@ -173,8 +174,8 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   assert.match(echoed, /DESK_TOOL/u);
   const payload = JSON.parse(echoed.split('\n\n').at(-1));
   assert.equal(payload.current.text, 'line one\nline two');
-  assert.equal(payload.history.length, 15);
-  assert.equal(payload.history[0].text, 'Earlier 2');
+  assert.equal(payload.history.length, 17);
+  assert.equal(payload.history[0].text, 'Earlier 0');
   assert.equal(payload.history.at(-1).text, 'Reply: hello $(date)');
   const entries = await readLog();
   assert.equal(entries.at(-2).text, 'line one\nline two');
@@ -207,6 +208,7 @@ test('Desk queues messages during speech and respects a deliberate handoff', asy
   }, undefined, speech), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
+  for (let i = 0; i < 3; i += 1) await runtime.press('\x1b[14~');
 
   async function submit(prompt) {
     await runtime.press('i');
@@ -307,6 +309,7 @@ test('ordinary turns stay solo and the avatar button opens a live project drawer
   }), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
+  for (let i = 0; i < 3; i += 1) await runtime.press('\x1b[14~');
   for (const key of 'ihello\r') await runtime.press(key);
   await runtime.step(mousePress('left', 24, 4));
   await runtime.pulse(0.3);
@@ -469,6 +472,7 @@ test('LM Studio takes every third ordinary turn and direct requests preserve the
     },
   }), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
+  for (let i = 0; i < 3; i += 1) await runtime.press('\x1b[14~');
   for (const text of ['one', '@local direct', 'two', 'three', 'four']) {
     for (const key of 'i' + text + '\r') await runtime.press(key);
     await runtime.settle();

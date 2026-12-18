@@ -8,10 +8,10 @@ import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
-import { appendChatMessage, chatLogPath, promptWithContext, readChatContext } from './node-chat.js';
+import { appendChatMessage, bidPromptWithContext, chatLogPath, promptWithContext, readChatContext, searchChatHistory } from './node-chat.js';
 import { openPureTools, type PureTools } from './node-pure-tools.js';
-import { isToolCommand, toolRequest, TOOL_HELP } from './pure-tool-protocol.js';
-import { AGENT_OUTPUT_LIMIT, type AgentEvent, type AgentProfile, type Agents } from './agents.js';
+import { isToolCommand, object, toolRequest, TOOL_HELP } from './pure-tool-protocol.js';
+import { AGENT_OUTPUT_LIMIT, parseHandBid, type AgentBid, type AgentEvent, type AgentProfile, type Agents } from './agents.js';
 import { syncKittensToWarp } from './kittens.js';
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -374,38 +374,64 @@ function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocat
         id: invocation, turn, profile, prompt: Buffer.from(assembled),
         context: { ...context, recent: context.recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn) },
       });
-      child = startAgent(profile, assembled, (event) => {
-        if (cancelled) return;
-        if (event.type === 'agent.ended' && event.error) { reportError(new Error(event.error)); return; }
-        if (event.type !== 'agent.ended' || !event.response?.trim()) {
-          emit(event);
-          return;
-        }
-        const reply = event.response.trim();
-        if (reply.startsWith('DESK_TOOL ')) {
-          void session.finish(reply, { agent, invocation }, progress, cancellation.signal).then(publish).catch(reportError);
-          return;
-        }
-        if (reply === '[PASS]') {
-          if (required) {
-            emit({ type: 'agent.ended', error: 'The mentioned agent returned [PASS] instead of a reply.' });
+
+      const runWithPrompt = (currentPrompt: string, searchRemaining: number, activeObserver?: InvocationObserver): void => {
+        child = startAgent(profile, currentPrompt, (event) => {
+          if (cancelled) return;
+          if (event.type === 'agent.ended' && event.error) { reportError(new Error(event.error)); return; }
+          if (event.type !== 'agent.ended' || !event.response?.trim()) {
+            emit(event);
             return;
           }
-          void recordTurn('Pass', reply).then(() => appendChatMessage(path, { turn, role: 'assistant', agent, text: 'Declined to speak.', disposition: 'declined' }))
-            .then(() => emit({ type: 'agent.ended', declined: true }), reportError);
-          return;
-        }
-        const studio = event.result || event.declined || event.error !== undefined
-          ? { display: event.response, actions: [] } : studioReply(event.response);
-        const { display, spoken } = splitAgentReply(studio.display);
-        const rendered = spoken ?? plainSpeech(display);
-        void session.resolveStudio(studio.actions).then(async studioActions => {
-          if (cancelled) return;
-          await recordTurn('Reply', display);
-          await appendChatMessage(path, { turn, role: 'assistant', agent, text: display, spoken: rendered });
-          if (!cancelled) emit({ ...event, response: display, spoken: rendered, studioActions });
-        }).catch(reportError);
-      }, observer);
+          const reply = event.response.trim();
+          if (reply.startsWith('DESK_CHAT_SEARCH ') && searchRemaining > 0) {
+            void (async () => {
+              let args: Record<string, unknown> | undefined;
+              try { args = object(JSON.parse(reply.slice('DESK_CHAT_SEARCH '.length).trim())); } catch { args = undefined; }
+              const query = typeof args?.['query'] === 'string' ? args['query'] : '';
+              const agentFilter = typeof args?.['agent'] === 'string' ? args['agent'] : undefined;
+              const limit = typeof args?.['limit'] === 'number' ? args['limit'] : undefined;
+              const matches = await searchChatHistory(path, {
+                query,
+                ...(agentFilter ? { agent: agentFilter } : {}),
+                ...(limit !== undefined ? { limit } : {}),
+              });
+              if (cancelled) return;
+              progress(`Searched chat log (${matches.length} ${matches.length === 1 ? 'match' : 'matches'})…`);
+              const followUpPrompt = currentPrompt + '\n\nDESK_CHAT_SEARCH_RESULT '
+                + JSON.stringify({ query, matches })
+                + '\nNow answer the conversation normally without calling DESK_CHAT_SEARCH again unless needed.';
+              runWithPrompt(followUpPrompt, searchRemaining - 1);
+            })().catch(reportError);
+            return;
+          }
+          if (reply.startsWith('DESK_TOOL ')) {
+            void session.finish(reply, { agent, invocation }, progress, cancellation.signal).then(publish).catch(reportError);
+            return;
+          }
+          if (reply === '[PASS]') {
+            if (required) {
+              emit({ type: 'agent.ended', error: 'The mentioned agent returned [PASS] instead of a reply.' });
+              return;
+            }
+            void recordTurn('Pass', reply).then(() => appendChatMessage(path, { turn, role: 'assistant', agent, text: 'Declined to speak.', disposition: 'declined' }))
+              .then(() => emit({ type: 'agent.ended', declined: true }), reportError);
+            return;
+          }
+          const studio = event.result || event.declined || event.error !== undefined
+            ? { display: event.response, actions: [] } : studioReply(event.response);
+          const { display, spoken } = splitAgentReply(studio.display);
+          const rendered = spoken ?? plainSpeech(display);
+          void session.resolveStudio(studio.actions).then(async studioActions => {
+            if (cancelled) return;
+            await recordTurn('Reply', display);
+            await appendChatMessage(path, { turn, role: 'assistant', agent, text: display, spoken: rendered });
+            if (!cancelled) emit({ ...event, response: display, spoken: rendered, studioActions });
+          }).catch(reportError);
+        }, activeObserver);
+      };
+
+      runWithPrompt(assembled, 2, observer);
     }
 
     function reportError(error: unknown): void {
@@ -455,9 +481,42 @@ async function discoverOpenAiModels(profile: AgentProfile): Promise<AgentProfile
   }
 }
 
+function bidChatAgent(path: string): NonNullable<Agents['bid']> {
+  return (profile, prompt, priorTurn): AgentBid => {
+    let cancelled = false;
+    let child: ReturnType<typeof startAgent> | undefined;
+    const promise = (async () => {
+      const recent = await readChatContext(path);
+      if (cancelled) return { hand: false };
+      const selected = recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn);
+      const assembled = bidPromptWithContext(prompt, selected, profile.id);
+      return await new Promise<{ readonly hand: boolean; readonly reason?: string }>((resolve) => {
+        child = startAgent(profile, assembled, (event) => {
+          if (event.type !== 'agent.ended') return;
+          if (cancelled || event.error !== undefined) {
+            resolve({ hand: false });
+            return;
+          }
+          resolve(parseHandBid(event.response ?? ''));
+        });
+      });
+    })().catch(() => ({ hand: false }));
+    return {
+      promise,
+      dispose() {
+        if (cancelled) return;
+        cancelled = true;
+        child?.dispose();
+      },
+    };
+  };
+}
+
 export async function openAgents(capture?: CaptureInvocation, emitTick?: TickArtifactSink): Promise<Agents> {
   const tools = openPureTools(emitTick);
-  const start = startChatAgent(chatLogPath(), tools, capture);
+  const logPath = chatLogPath();
+  const start = startChatAgent(logPath, tools, capture);
+  const bid = bidChatAgent(logPath);
   const toolShelf = () => tools.shelf();
   const xdg = process.env['XDG_CONFIG_HOME'];
   const root = xdg && isAbsolute(xdg) ? xdg : join(homedir(), '.config');
@@ -470,7 +529,7 @@ export async function openAgents(capture?: CaptureInvocation, emitTick?: TickArt
     if (defaultAgent !== undefined && (typeof defaultAgent !== 'string' || !profiles.some(({ id }) => id === defaultAgent))) {
       throw new Error('defaultAgent must name a configured profile.');
     }
-    const agents = { profiles, start, project: tools.project, toolShelf, ...(defaultAgent ? { defaultAgent } : {}) };
+    const agents = { profiles, start, bid, project: tools.project, toolShelf, ...(defaultAgent ? { defaultAgent } : {}) };
     try {
       await syncKittensToWarp(profiles, tools.project, randomUUID());
       return agents;
@@ -478,7 +537,7 @@ export async function openAgents(capture?: CaptureInvocation, emitTick?: TickArt
       return { ...agents, configError: 'Kitten sync failed. ' + (error instanceof Error ? error.message : 'Project unavailable.') };
     }
   } catch (error) {
-    if (configured === undefined && isObject(error) && error['code'] === 'ENOENT') return { profiles: [], start, project: tools.project, toolShelf };
-    return { profiles: [], start, project: tools.project, toolShelf, configError: `Agent configuration: ${error instanceof Error ? error.message : 'unavailable'}` };
+    if (configured === undefined && isObject(error) && error['code'] === 'ENOENT') return { profiles: [], start, bid, project: tools.project, toolShelf };
+    return { profiles: [], start, bid, project: tools.project, toolShelf, configError: `Agent configuration: ${error instanceof Error ? error.message : 'unavailable'}` };
   }
 }

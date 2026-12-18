@@ -1,0 +1,229 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { initDefaultContext } from '@flyingrobots/bijou-node';
+import { mousePress, testRuntime } from '@flyingrobots/bijou-tui';
+import { createDeskApp } from '../dist/desk-app.js';
+import { parseHandBid } from '../dist/agents.js';
+import { openAgents } from '../dist/node-agents.js';
+import { appendChatMessage, readChatContext, searchChatHistory } from '../dist/node-chat.js';
+import { stageSlots } from '../dist/ui/torus-knot.js';
+
+function fakeDraftEngine() {
+  let onDraft;
+  return {
+    subscribeToDraft(handler) {
+      onDraft = handler;
+      return { dispose() {} };
+    },
+    dispatch(command) {
+      if (command.type === 'prompt.submit') return { type: 'prompt.submitted', text: command.text };
+      onDraft({ type: 'draft.changed', text: command.text, revision: 1n });
+    },
+  };
+}
+
+function screenText(runtime, rows = 24) {
+  return Array.from({ length: rows }, (_, row) => runtime.frame.getRow(row).map(({ char }) => char).join('')).join('\n');
+}
+
+test('parseHandBid distinguishes [HAND] with optional reason from [PASS]', () => {
+  assert.deepEqual(parseHandBid('[PASS]'), { hand: false });
+  assert.deepEqual(parseHandBid('  [pass] nothing to add '), { hand: false });
+  assert.deepEqual(parseHandBid('[HAND] I can check the parser'), { hand: true, reason: 'I can check the parser' });
+  assert.deepEqual(parseHandBid('[HAND]'), { hand: true });
+});
+
+test('F4 cycles floor modes, shows a Bijou notification, and updates the bottom HUD', async (t) => {
+  const ctx = initDefaultContext();
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine()), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(120, 24);
+  const bottom = () => runtime.frame.getRow(23).map(({ char }) => char).join('');
+  assert.equal(runtime.model.floorMode, 'bid');
+  assert.match(bottom(), /F4 Bid/u);
+
+  const expected = [
+    ['parallel', /F4 Parallel/u, /Floor: Parallel queue/u],
+    ['call', /F4 Call/u, /Floor: Call on hand/u],
+    ['rotation', /F4 Rotate/u, /Floor: Turn-taking/u],
+    ['bid', /F4 Bid/u, /Floor: Bid & call/u],
+  ];
+  for (const [mode, hudPattern, toastPattern] of expected) {
+    await runtime.press('\x1b[14~');
+    await runtime.pulse(0.25);
+    assert.equal(runtime.model.floorMode, mode);
+    assert.match(bottom(), hudPattern);
+    assert.match(screenText(runtime), toastPattern);
+  }
+});
+
+test('Bid & call mode lets agents raise hands, speak sequentially, chime in, and stop at the safety cap', async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  const spoken = [];
+  const bidRounds = [];
+  let roundCount = 0;
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    bid(profile) {
+      const round = ++roundCount;
+      bidRounds.push({ id: profile.id, round });
+      return {
+        promise: Promise.resolve({ hand: true, reason: 'Chime in' }),
+        dispose() {},
+      };
+    },
+    start(profile, _prompt, emit, priorTurn) {
+      const turnId = priorTurn ?? 'turn-1';
+      spoken.push({ id: profile.id, priorTurn });
+      emit({ type: 'agent.ended', response: `Reply from ${profile.id}` });
+      return { turnId, dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  for (const key of 'ihello\r') await runtime.press(key);
+  await runtime.settle();
+  for (let i = 0; i < 10; i += 1) {
+    await runtime.pulse(4);
+    await runtime.settle();
+  }
+  // Open-floor safety cap bounds agent-to-agent follow-ups to 6 replies per user prompt.
+  assert.equal(spoken.length, 6);
+  assert.ok(bidRounds.length >= 2);
+});
+
+test('Parallel queue mode drafts all agents at once and skips [PASS] replies', async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'agy', 'local'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  const started = [];
+  const pending = new Map();
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    start(profile, _prompt, emit) {
+      started.push(profile.id);
+      pending.set(profile.id, emit);
+      return { turnId: 'parallel-1', dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  await runtime.press('\x1b[14~');
+  assert.equal(runtime.model.floorMode, 'parallel');
+
+  for (const key of 'ihello\r') await runtime.press(key);
+  await runtime.settle();
+  assert.deepEqual(started, ['codex', 'agy', 'local']);
+
+  pending.get('agy')({ type: 'agent.ended', declined: true });
+  pending.get('codex')({ type: 'agent.ended', response: 'First ready.' });
+  pending.get('local')({ type: 'agent.ended', response: 'Second ready.' });
+  await runtime.settle();
+  assert.match(screenText(runtime), /\[AI\] codex/u);
+  assert.deepEqual(runtime.model.raisedHands, ['local']);
+
+  await runtime.pulse(6);
+  await runtime.settle();
+  assert.match(screenText(runtime), /\[AI\] local/u);
+  assert.deepEqual(runtime.model.raisedHands, []);
+});
+
+test('Call on hand mode shows raised hands on stage and lets the user click a slot to call on an agent', async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  const called = [];
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    bid(profile) {
+      return {
+        promise: Promise.resolve({ hand: profile.id === 'agy' }),
+        dispose() {},
+      };
+    },
+    start(profile, _prompt, emit) {
+      called.push(profile.id);
+      emit({ type: 'agent.ended', response: 'Called on!' });
+      return { turnId: 'call-1', dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  await runtime.press('\x1b[14~');
+  await runtime.press('\x1b[14~');
+  assert.equal(runtime.model.floorMode, 'call');
+
+  for (const key of 'ihello\r') await runtime.press(key);
+  await runtime.settle();
+  assert.deepEqual(runtime.model.raisedHands, ['agy']);
+  assert.deepEqual(called, []);
+  assert.match(screenText(runtime), /✋/u);
+
+  const agySlot = stageSlots(100, 24, 2)[1];
+  await runtime.step(mousePress('left', agySlot.left + 2, agySlot.top + 1));
+  await runtime.settle();
+  assert.deepEqual(called, ['agy']);
+  assert.match(screenText(runtime), /Called on!/u);
+});
+
+test('Full chat history is preserved and DESK_CHAT_SEARCH returns matching entries to the agent', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-chat-search-'));
+  const config = join(root, 'agents.json');
+  const log = join(root, 'chat.jsonl');
+  const previousConfig = process.env.DESK_AGENTS_CONFIG;
+  const previousLog = process.env.DESK_CHAT_LOG;
+  process.env.DESK_AGENTS_CONFIG = config;
+  process.env.DESK_CHAT_LOG = log;
+  t.after(async () => {
+    if (previousConfig === undefined) delete process.env.DESK_AGENTS_CONFIG;
+    else process.env.DESK_AGENTS_CONFIG = previousConfig;
+    if (previousLog === undefined) delete process.env.DESK_CHAT_LOG;
+    else process.env.DESK_CHAT_LOG = previousLog;
+    await rm(root, { recursive: true, force: true });
+  });
+
+  for (let i = 0; i < 25; i += 1) {
+    await appendChatMessage(log, {
+      turn: `t-${i}`,
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      agent: i % 2 === 0 ? 'codex' : 'agy',
+      text: i === 3 ? 'Secret launch code: nebula-42' : `Message ${i}`,
+    });
+  }
+  const all = await readChatContext(log);
+  assert.equal(all.length, 25);
+  const hits = await searchChatHistory(log, { query: 'nebula', agent: 'agy' });
+  assert.equal(hits.length, 1);
+  assert.match(hits[0].text, /nebula-42/u);
+
+  const script = [
+    'let input = "";',
+    'process.stdin.on("data", chunk => input += chunk);',
+    'process.stdin.on("end", () => {',
+    '  if (!input.includes("DESK_CHAT_SEARCH_RESULT")) {',
+    '    process.stdout.write("DESK_CHAT_SEARCH " + JSON.stringify({ query: "nebula" }));',
+    '  } else {',
+    '    const marker = "DESK_CHAT_SEARCH_RESULT ";',
+    '    const idx = input.indexOf(marker);',
+    '    const jsonLine = input.slice(idx + marker.length).split("\\n")[0];',
+    '    const data = JSON.parse(jsonLine);',
+    '    process.stdout.write("Found: " + data.matches[0].text);',
+    '  }',
+    '});',
+  ].join('\n');
+  await writeFile(config, JSON.stringify({ agents: [{ id: 'searcher', command: process.execPath, args: ['-e', script] }] }));
+  const agents = await openAgents();
+  const profile = agents.profiles.find(({ id }) => id === 'searcher');
+  const ended = await new Promise((resolve) => {
+    agents.start(profile, 'Find the nebula code', (event) => {
+      if (event.type === 'agent.ended') resolve(event);
+    });
+  });
+  assert.equal(ended.error, undefined);
+  assert.equal(ended.response, 'Found: Secret launch code: nebula-42');
+});
