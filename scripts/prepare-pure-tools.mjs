@@ -22,13 +22,13 @@ try {
   renameSync(join(stage, fixture), join(stage, basename(fixture)));
   rmSync(join(stage, 'crates'), { recursive: true });
   rmSync(join(stage, 'schemas'), { recursive: true });
-  cpSync(compiler, join(stage, 'amblicit'));
+  cpSync(compiler, join(stage, 'ambyte'));
   cpSync(join(root, 'experiments/ambyte-echo/edict.application.json'), join(stage, 'edict.application.json'));
   prepareDeskSdk(stage);
   prepareFiles(stage);
   cpSync(join(stage, 'sdk/desk-pure-tool'), join(stage, 'desk-pure-tool'));
   const settings = { schema: 'edict.compiler.settings/v1', type: 'compilerSettings', operation: 'build', lawpack: basename(fixture) };
-  execFileSync(join(stage, 'amblicit'), [], {
+  execFileSync(join(stage, 'ambyte'), [], {
     cwd: stage, input: `${JSON.stringify(settings)}\n`, timeout: 120_000, maxBuffer: 128 * 1024,
   });
   renameSync(stage, output);

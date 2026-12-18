@@ -20,8 +20,8 @@ test('all five installed bundles share a generation and survive a failed upgrade
     const { symlinkSync, unlinkSync } = await import('node:fs');
     const kit = mkdtempSync(join(tmpdir(), 'desk-audio-'));
     t.after(() => rmSync(kit, { recursive: true, force: true }));
-    const compiler = join(kit, 'amblicit');
-    symlinkSync(join(process.env.DESK_SDK_TEST, 'amblicit'), compiler);
+    const compiler = join(kit, 'ambyte');
+    symlinkSync(join(process.env.DESK_SDK_TEST, 'ambyte'), compiler);
     prepareAudioSdks(kit);
     const current = () => readFileSync(join(kit, 'desk-audio.current'), 'utf8');
     const generation = current();

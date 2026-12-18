@@ -451,7 +451,7 @@ export class PureTools {
     try {
       await Promise.any([RUNTIME, 'sdk/' + RUNTIME].map(file => access(join(directory, file), constants.X_OK)));
       if (authoring) await Promise.all([
-        access(join(directory, 'amblicit'), constants.X_OK),
+        access(join(directory, 'ambyte'), constants.X_OK),
         access(join(directory, 'files/std-files'), constants.X_OK),
         access(join(directory, 'provider', 'provider-manifest.echo.json'), constants.R_OK),
         access(join(directory, 'sdk/project/executable-operation-package.cbor'), constants.R_OK),
@@ -480,7 +480,7 @@ export class PureTools {
   ): Promise<Retained> {
     const workspace = await mkdtemp(join(tmpdir(), 'desk-ambyte-'));
     try {
-      const compiler = join(directory, 'amblicit');
+      const compiler = join(directory, 'ambyte');
       // Select the compiler context only. Authority comes from verified effects in the package.
       const files = !!sdk && /\bprofile\s+files\.graphEffects\b/u.test(source);
       const profile = sdk ? join(directory, files ? 'files' : 'sdk') : directory;

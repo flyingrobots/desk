@@ -80,7 +80,7 @@ invocations or independently attest to host behavior.
 
 ## Prepare the local toolchain
 
-Build Ambyte’s `amblicit-cli` with Rust 1.100.1 and its lockfile.
+Build Ambyte’s `ambyte-cli` with Rust 1.100.1 and its lockfile.
 Use an Echo checkout containing commit `845b53191fa487233b6e99f51af0c02551cdb06b`.
 The [installer](../../../scripts/prepare-pure-tools.mjs) takes the provider
 from the same commit that Cargo locks for the draft host and native tools.
@@ -91,7 +91,7 @@ transaction before publishing the kit.
 install -d "${XDG_DATA_HOME:-$HOME/.local/share}/desk"
 node scripts/prepare-pure-tools.mjs \
   "${XDG_DATA_HOME:-$HOME/.local/share}/desk/pure-toolchain" \
-  /path/to/amblicit /path/to/echo
+  /path/to/ambyte /path/to/echo
 npm start
 ```
 

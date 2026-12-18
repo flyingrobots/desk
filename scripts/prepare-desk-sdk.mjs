@@ -17,7 +17,7 @@ export function prepareDeskSdk(kit) {
       cpSync(join(root, 'sdk', file), join(stage, file));
     }
     const settings = { schema: 'edict.compiler.settings/v1', type: 'compilerSettings', operation: 'build', lawpack: 'desk.lawpack.json' };
-    execFileSync(join(kit, 'amblicit'), [], {
+    execFileSync(join(kit, 'ambyte'), [], {
       cwd: stage, input: JSON.stringify(settings) + '\n', timeout: 120_000, maxBuffer: 128 * 1024,
     });
     const pin = readFileSync(join(stage, 'vendor/desk/manifest.sha256'), 'utf8').trim();

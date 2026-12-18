@@ -9,7 +9,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 export function prepareFiles(kit) {
   if (existsSync(join(kit, 'files'))) throw new Error('This kit already contains std.files.');
   const stage = mkdtempSync(join(kit, '.files-'));
-  const build = settings => execFileSync(join(kit, 'amblicit'), [], {
+  const build = settings => execFileSync(join(kit, 'ambyte'), [], {
     cwd: stage, timeout: 120_000,
     input: JSON.stringify({ schema: 'edict.compiler.settings/v1', type: 'compilerSettings', operation: 'build', ...settings }) + '\n',
   });
