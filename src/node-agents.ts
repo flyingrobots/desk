@@ -11,6 +11,7 @@ import { appendChatMessage, chatLogPath, promptWithContext, readChatContext } fr
 import { openPureTools, type PureTools } from './node-pure-tools.js';
 import { isToolCommand, toolRequest, TOOL_HELP } from './pure-tool-protocol.js';
 import { AGENT_OUTPUT_LIMIT, type AgentEvent, type AgentProfile, type Agents } from './agents.js';
+import { syncKittensToWarp } from './kittens.js';
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -21,9 +22,54 @@ export function parseAgentProfiles(value: unknown): AgentProfile[] {
   const names = new Set<string>();
   return value['agents'].map((entry: unknown, index: number) => {
     if (!isObject(entry)) throw new Error(`Agent profile ${index + 1} must be an object.`);
-    const { id, command, args = [], input = 'stdin', models } = entry;
+    const { id, command, args = [], input = 'stdin', models, transport = 'cli', baseUrl, model, voice, color, shape, mesh } = entry;
+    const colorValue: 'accent' | 'success' | undefined = color === 'accent' || color === 'success' ? color : undefined;
+    const shapeValue: 'trefoil' | 'cinquefoil' | 'figure8' | undefined =
+      shape === 'trefoil' || shape === 'cinquefoil' || shape === 'figure8' ? shape : undefined;
+    const appearance = {
+      ...(typeof voice === 'string' && voice.trim() !== '' ? { voice: voice.trim() } : {}),
+      ...(colorValue !== undefined ? { color: colorValue } : {}),
+      ...(shapeValue !== undefined ? { shape: shapeValue } : {}),
+      ...(typeof mesh === 'string' && mesh.trim() !== '' ? { mesh: mesh.trim() } : {}),
+    };
     if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_-]*$/u.test(id) || names.has(id)) {
       throw new Error(`Agent profile ${index + 1} needs a unique lowercase id.`);
+    }
+    if (transport === 'openai') {
+      const resolvedUrl = typeof baseUrl === 'string' && baseUrl.trim() !== ''
+        ? baseUrl.trim().replace(/\/+$/u, '')
+        : 'http://127.0.0.1:1234/v1';
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(resolvedUrl);
+      } catch {
+        throw new Error(`Agent ${id} needs a valid http(s) baseUrl.`);
+      }
+      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+        throw new Error(`Agent ${id} needs an http or https baseUrl.`);
+      }
+      if (models !== undefined && (!Array.isArray(models) || models.length === 0
+        || !models.every((item: unknown) => typeof item === 'string' && item.trim() !== '' && !item.includes('\0')))) {
+        throw new Error(`Agent ${id} models must be non-empty model strings.`);
+      }
+      if (model !== undefined && (typeof model !== 'string' || model.trim() === '')) {
+        throw new Error(`Agent ${id} model must be a non-empty string.`);
+      }
+      names.add(id);
+      return {
+        id,
+        command: '',
+        args: [],
+        input: 'stdin',
+        transport: 'openai',
+        baseUrl: resolvedUrl,
+        ...appearance,
+        ...(model !== undefined ? { model: model.trim() } : {}),
+        ...(models !== undefined ? { models: models.map((m) => String(m).trim()) } : {}),
+      };
+    }
+    if (transport !== 'cli') {
+      throw new Error(`Agent ${id} has unsupported transport.`);
     }
     if (typeof command !== 'string' || command.trim() === '' || command.includes('\0')
       || !Array.isArray(args) || !args.every((arg: unknown) => typeof arg === 'string' && !arg.includes('\0'))
@@ -32,19 +78,128 @@ export function parseAgentProfiles(value: unknown): AgentProfile[] {
     }
     if (models !== undefined) {
       if (!Array.isArray(models) || models.length === 0
-        || !models.every((model: unknown) => typeof model === 'string' && /^[a-z0-9][a-z0-9._-]*$/iu.test(model))
+        || !models.every((item: unknown) => typeof item === 'string' && /^[a-z0-9][a-z0-9._-]*$/iu.test(item))
         || !args.includes('{model}')) {
         throw new Error(`Agent ${id} needs model identifiers and a {model} argument.`);
       }
       names.add(id);
-      return { id, command, args, input, models };
+      return { id, command, args, input, models, ...appearance };
     }
     names.add(id);
-    return { id, command, args, input };
+    return { id, command, args, input, ...appearance };
   });
 }
 
+function startOpenAiAgent(
+  profile: AgentProfile,
+  prompt: string,
+  emit: (event: AgentEvent) => void,
+  observer?: InvocationObserver,
+) {
+  const controller = new AbortController();
+  let cancelled = false;
+  let closed = false;
+  const response: string[] = [];
+  let responseBytes = 0;
+  let live = '';
+  const baseUrl = (profile.baseUrl ?? 'http://127.0.0.1:1234/v1').replace(/\/+$/u, '');
+  const model = profile.model ?? profile.models?.[0] ?? 'local-model';
+
+  const appendDelta = (delta: string): void => {
+    if (delta === '') return;
+    try {
+      observer?.stdout(Buffer.from(delta));
+    } catch {
+      // Capture failure handled by aborting.
+    }
+    if (responseBytes < AGENT_OUTPUT_LIMIT) {
+      const remaining = AGENT_OUTPUT_LIMIT - responseBytes;
+      const chunk = Buffer.from(delta).subarray(0, remaining).toString('utf8');
+      response.push(chunk);
+      responseBytes += Buffer.byteLength(chunk);
+    }
+    const lastNewline = delta.lastIndexOf('\n');
+    live = (lastNewline === -1 ? live + delta : delta.slice(lastNewline + 1)).slice(-200);
+    emit({ type: 'agent.output', text: delta, live });
+  };
+
+  void (async () => {
+    try {
+      const res = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: prompt }],
+          stream: true,
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        throw new Error(`LM Studio HTTP ${res.status}${body ? `: ${body.slice(0, 160)}` : ''}`);
+      }
+      const contentType = res.headers.get('content-type') ?? '';
+      if (!contentType.includes('text/event-stream') || res.body === null) {
+        const json: unknown = await res.json();
+        const choices = isObject(json) && Array.isArray(json['choices']) ? json['choices'] : [];
+        const first = isObject(choices[0]) ? choices[0] : undefined;
+        const msg = first && isObject(first['message']) ? first['message'] : undefined;
+        const content = msg && typeof msg['content'] === 'string' ? msg['content'] : '';
+        appendDelta(content);
+      } else {
+        const decoder = new StringDecoder('utf8');
+        let sseBuffer = '';
+        for await (const rawChunk of res.body) {
+          if (cancelled) break;
+          sseBuffer += decoder.write(Buffer.from(rawChunk));
+          let nl = sseBuffer.indexOf('\n');
+          while (nl >= 0) {
+            const line = sseBuffer.slice(0, nl).trim();
+            sseBuffer = sseBuffer.slice(nl + 1);
+            nl = sseBuffer.indexOf('\n');
+            if (!line.startsWith('data:')) continue;
+            const payload = line.slice(5).trim();
+            if (payload === '' || payload === '[DONE]') continue;
+            try {
+              const parsed: unknown = JSON.parse(payload);
+              const choices = isObject(parsed) && Array.isArray(parsed['choices']) ? parsed['choices'] : [];
+              const first = isObject(choices[0]) ? choices[0] : undefined;
+              const delta = first && isObject(first['delta']) ? first['delta'] : undefined;
+              const content = delta && typeof delta['content'] === 'string' ? delta['content'] : '';
+              appendDelta(content);
+            } catch {
+              // Ignore partial/keepalive JSON chunks.
+            }
+          }
+        }
+        sseBuffer += decoder.end();
+      }
+      if (!cancelled) {
+        closed = true;
+        emit({ type: 'agent.ended', response: response.join('') });
+      }
+    } catch (error) {
+      if (!cancelled) {
+        closed = true;
+        emit({ type: 'agent.ended', error: error instanceof Error ? error.message : 'LM Studio request failed.' });
+      }
+    }
+  })();
+
+  return {
+    dispose() {
+      if (closed || cancelled) return;
+      cancelled = true;
+      controller.abort();
+    },
+  };
+}
+
 function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEvent) => void, observer?: InvocationObserver, boundedToolReply = false) {
+  if (profile.transport === 'openai') {
+    return startOpenAiAgent(profile, prompt, emit, observer);
+  }
   const args = profile.input === 'argument' ? [...profile.args, prompt] : profile.args;
   const ownProcessGroup = process.platform !== 'win32';
   const child = spawn(profile.command, args, { detached: ownProcessGroup, shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -266,6 +421,25 @@ function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocat
   };
 }
 
+async function discoverOpenAiModels(profile: AgentProfile): Promise<AgentProfile> {
+  if (profile.transport !== 'openai' || (profile.models !== undefined && profile.models.length > 0)) {
+    return profile;
+  }
+  const baseUrl = (profile.baseUrl ?? 'http://127.0.0.1:1234/v1').replace(/\/+$/u, '');
+  try {
+    const res = await fetch(`${baseUrl}/models`, { signal: AbortSignal.timeout(800) });
+    if (!res.ok) return profile;
+    const json: unknown = await res.json();
+    const data = isObject(json) && Array.isArray(json['data']) ? json['data'] : [];
+    const models = data
+      .map((item) => (isObject(item) && typeof item['id'] === 'string' ? item['id'].trim() : ''))
+      .filter((id) => id !== '');
+    return models.length > 0 ? { ...profile, models } : profile;
+  } catch {
+    return profile;
+  }
+}
+
 export async function openAgents(capture?: CaptureInvocation, emitTick?: TickArtifactSink): Promise<Agents> {
   const tools = openPureTools(emitTick);
   const start = startChatAgent(chatLogPath(), tools, capture);
@@ -276,7 +450,8 @@ export async function openAgents(capture?: CaptureInvocation, emitTick?: TickArt
   const path = configured ?? join(root, 'desk', 'agents.json');
   try {
     const config: unknown = JSON.parse(await readFile(path, 'utf8'));
-    const profiles = parseAgentProfiles(config);
+    const profiles = await Promise.all(parseAgentProfiles(config).map(discoverOpenAiModels));
+    void syncKittensToWarp(profiles, tools.project, randomUUID()).catch(() => undefined);
     const defaultAgent = isObject(config) ? config['defaultAgent'] : undefined;
     if (defaultAgent === undefined) return { profiles, start, project: tools.project, toolShelf };
     if (typeof defaultAgent !== 'string' || !profiles.some(({ id }) => id === defaultAgent)) {

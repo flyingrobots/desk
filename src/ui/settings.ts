@@ -19,6 +19,7 @@ export interface SettingsPanel {
   readonly speechEngine?: string | undefined;
   readonly speechSetup?: boolean;
   readonly speechStatus?: string | undefined;
+  readonly ambientMusic?: boolean | undefined;
   readonly agentNames: readonly string[];
   readonly agentModels?: ReadonlyMap<string, readonly string[]>;
   readonly modelChoices?: ReadonlyMap<string, string>;
@@ -104,6 +105,9 @@ function settingsSections(panel: SettingsPanel): PreferenceSection[] {
       ...(panel.speechSetup ? [{
         id: 'speech-setup', label: 'Download Kokoro', valueLabel: 'Enter', kind: 'choice' as const,
       }] : []),
+      ...(panel.ambientMusic === undefined ? [] : [{
+        id: 'ambient', label: 'Background music', kind: 'toggle' as const, checked: panel.ambientMusic,
+      }]),
     ],
   }];
 }
@@ -159,6 +163,9 @@ export function settingsKey(panel: SettingsPanel, key: KeyMsg): SettingsPanel {
     }
     case 'speech': return {
       ...panel, speechEngine: cycleChoice([undefined, ...(panel.speechEngines ?? [])], panel.speechEngine, direction),
+    };
+    case 'ambient': return panel.ambientMusic === undefined ? panel : {
+      ...panel, ambientMusic: !panel.ambientMusic,
     };
     case 'fps': return { ...panel, fpsVisible: !panel.fpsVisible };
     case 'theme': return { ...panel, light: !panel.light };

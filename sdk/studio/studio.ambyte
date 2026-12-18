@@ -1,0 +1,30 @@
+package desk.studio.panel@1;
+use lawpack desk.studio@1 digest "sha256:d5dda4c900b8546107e0163e90fdee5199c4313c55e71e98eb2977330729aff6" as studio;
+
+type PanelRequest = {
+  event: studio.StudioEvent,
+  title: Bytes<max=48>,
+  activeTrackName: Bytes<max=48>
+};
+
+intent layout(input: PanelRequest) returns studio.StudioPanelSpec
+ profile studio.compute basis none budget <= studio.budget {
+  let visible: Bool = input.event.composing || input.event.playing;
+  let mode: U64 = if (input.event.composing && input.event.playing) then 2 else if (input.event.composing) then 1 else 0;
+  let heightRows: U64 = if (mode == 2) then 14 else 10;
+  let showWaveform: Bool = input.event.playing || mode == 2;
+  let showTracks: Bool = input.event.composing || mode == 2;
+  let showMeters: Bool = mode == 2;
+  let title: Bytes<max=48> = input.title;
+  let activeTrackName: Bytes<max=48> = input.activeTrackName;
+  return {
+    activeTrackName,
+    heightRows,
+    mode,
+    showMeters,
+    showTracks,
+    showWaveform,
+    title,
+    visible
+  };
+}

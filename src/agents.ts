@@ -4,7 +4,14 @@ export interface AgentProfile {
   readonly command: string;
   readonly args: readonly string[];
   readonly models?: readonly string[];
+  readonly model?: string | undefined;
   readonly input: 'stdin' | 'argument';
+  readonly transport?: 'cli' | 'openai' | undefined;
+  readonly baseUrl?: string | undefined;
+  readonly voice?: string | undefined;
+  readonly color?: 'accent' | 'success' | undefined;
+  readonly shape?: 'trefoil' | 'cinquefoil' | 'figure8' | undefined;
+  readonly mesh?: string | undefined;
 }
 
 export type AgentEvent =

@@ -7,11 +7,12 @@ import {
 import { editDraft } from '../blocks/text-entry.js';
 import { splitDraft } from './bijou-workspace.js';
 
-export type DeskView = 'workspace' | 'theme-playground' | 'agent-output';
+export type DeskView = 'workspace' | 'theme-playground' | 'agent-output' | 'synth-stage';
 
 export type DeskDestination = DeskView | 'parley-history';
 
 const commands = [
+  { id: 'synth-stage', label: 'Synth Stage', description: 'Live Braille waveform and ambient synth telemetry' },
   { id: 'parley-history', label: 'Parley-vous History Stream', description: 'Browse records from shared history' },
   { id: 'theme-playground', label: 'Theme Playground', description: 'Inspect theme colors and tokens' },
   { id: 'agent-output', label: 'Agent Output', description: 'Return to the most recent run' },

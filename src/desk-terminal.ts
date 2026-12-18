@@ -5,6 +5,7 @@ import { createDeskApp } from './desk-app.js';
 import { readParleyHistory } from './parley-history.js';
 import { openFlybyMeshes } from './node-flybys.js';
 import { openSpeech } from './node-speech.js';
+import { openAmbient } from './node-ambient.js';
 import { createChatHistoryReader } from './node-chat.js';
 import { openAgents } from './node-agents.js';
 import { openDraftEngine } from './open-draft-engine.js';
@@ -37,12 +38,13 @@ export async function runDesk(emitTick: TickArtifactSink): Promise<void> {
         },
       },
     };
-    const [agents, flybys, speech] = await Promise.all([openAgents(undefined, emitTick), openFlybyMeshes(), openSpeech()]);
+    const [agents, flybys, speech, ambient] = await Promise.all([openAgents(undefined, emitTick), openFlybyMeshes(), openSpeech(), openAmbient()]);
     const interactive = base.mode === 'interactive';
     if (interactive) base.io.write('\x1b[>1u\x1b[>4;1m');
     try {
-      await run(createDeskApp(ctx, engine, readParleyHistory, agents, flybys, speech, randomInt(2 ** 32), createChatHistoryReader(), (receive) => pasteBus.on((event) => { if (event.type === 'terminal.paste') receive(event.text); })), { ctx, mouse: true, mouseMode: 'drag' });
+      await run(createDeskApp(ctx, engine, readParleyHistory, agents, flybys, speech, randomInt(2 ** 32), createChatHistoryReader(), (receive) => pasteBus.on((event) => { if (event.type === 'terminal.paste') receive(event.text); }), ambient), { ctx, mouse: true, mouseMode: 'drag' });
     } finally {
+      ambient.stop();
       pasteBus.dispose();
       if (interactive) base.io.write('\x1b[?2004l\x1b[<1u\x1b[>4;0m');
     }

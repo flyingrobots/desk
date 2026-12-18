@@ -1,0 +1,127 @@
+{
+  "schema": "edict.lawpack-build/v1",
+  "outputDirectory": "vendor/studio",
+  "dependencyBundles": [],
+  "lawpack": {
+    "schema": "edict.lawpack-authoring/v1",
+    "id": "desk.studio",
+    "version": "1",
+    "acceptedCoreAbi": ["edict.core/v1"],
+    "dependencies": [],
+    "exportsCoordinate": "desk.studio.exports/v1",
+    "exports": {
+      "types": [
+        {
+          "coordinate": "desk.studio@1.StudioPanelSpec",
+          "definition": "Record<activeTrackName:Bytes<max=48>,heightRows:U64,mode:U64,showMeters:Bool,showTracks:Bool,showWaveform:Bool,title:Bytes<max=48>,visible:Bool>"
+        },
+        {
+          "coordinate": "desk.studio@1.StudioEvent",
+          "definition": "Record<agentId:Bytes<max=32>,composing:Bool,playing:Bool>"
+        }
+      ],
+      "constants": [],
+      "pureFunctions": [],
+      "effects": [],
+      "obstructions": [],
+      "operationProfiles": {
+        "desk.studio@1.compute": {
+          "opticTemplate": {
+            "opticKind": "affectReintegration",
+            "boundaryKind": "affect",
+            "supportPolicy": "desk.studio@1.inputSupport",
+            "lossDisposition": "desk.studio@1.lossless",
+            "apertureRequirement": {
+              "kind": "abstractFootprintObligation",
+              "reference": "desk.studio@1.inputFootprint"
+            }
+          },
+          "effectPredicate": "desk.studio@1.noEffects"
+        }
+      }
+    },
+    "targetAdapters": [
+      {
+        "coordinate": "desk.studio.echo-adapter/v1",
+        "output": "adapter.cbor",
+        "acceptedTargetProfile": {
+          "id": "echo.dpo@1",
+          "digest": "sha256:2e2494121aecf5e6a2d920f5fb85408825d394765fad41484c416397c920fb04"
+        },
+        "acceptedTargetIr": {
+          "id": "echo.span-ir/v1",
+          "digest": "sha256:0057167e68f50c99dcce087b3e1cd677d17c5d1dc238bdb52d89469e1472fc2f"
+        },
+        "operationProfiles": {
+          "desk.studio@1.compute": {
+            "core": "continuum.profile.read-write/v1",
+            "semanticEffects": [],
+            "budgetObligation": "desk.studio@1.budget",
+            "targetConfiguration": {
+              "local": "configuration"
+            }
+          }
+        },
+        "effectImplementations": {},
+        "budgets": {
+          "desk.studio@1.budget": {
+            "maxSteps": 8388608,
+            "maxAllocatedBytes": 16777216,
+            "maxOutputBytes": 8388608
+          }
+        }
+      }
+    ],
+    "verifier": {
+      "class": "declarative",
+      "ruleset": {
+        "local": "rules"
+      }
+    },
+    "compatibility": {
+      "local": "compatibility"
+    },
+    "conformanceFixtureCorpus": {
+      "local": "fixtures"
+    },
+    "localResources": [
+      {
+        "name": "configuration",
+        "coordinate": "echo.operation-lowering-configuration/v1",
+        "output": "configuration.cbor",
+        "value": {
+          "apiVersion": "echo.operation-lowering-configuration/v1",
+          "programKind": "compiler-produced-bounded-pure/v1"
+        }
+      },
+      {
+        "name": "rules",
+        "coordinate": "desk.studio.rules/v1",
+        "output": "rules.cbor",
+        "value": {
+          "profile": "desk.studio@1.compute",
+          "semanticEffects": []
+        }
+      },
+      {
+        "name": "compatibility",
+        "coordinate": "desk.studio.compatibility/v1",
+        "output": "compatibility.cbor",
+        "value": {
+          "core": "edict.core/v1",
+          "target": "echo.span-ir/v1"
+        }
+      },
+      {
+        "name": "fixtures",
+        "coordinate": "desk.studio.fixtures/v1",
+        "output": "fixtures.cbor",
+        "value": {
+          "visible": true,
+          "heightRows": 14,
+          "mode": 2
+        }
+      }
+    ]
+  }
+}
