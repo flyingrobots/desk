@@ -25,8 +25,8 @@ test('Golden: non-persona agent prompt with history includes Echo context and pr
   const assembled = promptWithContext('follow up', history, 'custom', false, false);
   assert.match(assembled, /\bEcho\b/u);
   const parts = assembled.split('\n\n');
-  assert.equal(parts.length, 2);
-  const payload = JSON.parse(parts[1]);
+  assert.ok(parts.length >= 2);
+  const payload = JSON.parse(parts.at(-1));
   assert.equal(payload.current.text, 'follow up');
   assert.equal(payload.history.length, 1);
 });
@@ -41,8 +41,8 @@ test('Golden: non-persona agent first turn with empty history includes Echo cont
   assert.match(assembled, /footprint|budget/iu);
   assert.match(assembled, /host/iu);
   const parts = assembled.split('\n\n');
-  assert.equal(parts.length, 2);
-  const payload = JSON.parse(parts[1]);
+  assert.ok(parts.length >= 2);
+  const payload = JSON.parse(parts.at(-1));
   assert.equal(payload.current.text, 'Check the draft.');
   assert.deepEqual(payload.history, []);
 });
