@@ -89,3 +89,7 @@ test('Project buttons select configured profiles', async () => {
   const { avatarButtons } = await import('../dist/ui/project-drawer.js');
   assert.deepEqual(avatarButtons(120, 40, ['local']).map(b => b.agent), ['local']);
 });
+
+test('the profile writer identity is reserved to Desk', () => {
+  assert.throws(() => parseAgentProfiles({ agents: [{ id: 'desk', transport: 'openai' }] }), /reserved/u);
+});

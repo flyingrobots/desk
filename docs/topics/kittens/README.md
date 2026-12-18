@@ -1,6 +1,6 @@
 # Desk Kitten Identity System
 
-Desk models each configured agent as a **Kitten** with unified transport, model, TTS voice, visual appearance, and a permanent content-addressed identity stored in the Desk Project's WARP graph.
+Desk models each configured agent as a **Kitten** with unified transport, model, TTS voice, visual appearance, and a versioned profile synchronized to the active Desk Project.
 
 ## Configuration in `agents.json`
 
@@ -8,7 +8,7 @@ Every entry in `~/.config/desk/agents.json` (or `DESK_AGENTS_CONFIG`) accepts bo
 
 | Field | Applies to | Default | Purpose |
 | --- | --- | --- | --- |
-| `id` | All | Required | Unique lowercase Kitten identifier (`codex`, `agy`, `local`) |
+| `id` | All | Required | Unique lowercase Kitten identifier (`desk` is reserved) (`codex`, `agy`, `local`) |
 | `transport` | All | `'cli'` | `'cli'` subprocess or `'openai'` HTTP/SSE endpoint |
 | `baseUrl` | `openai` | `'http://127.0.0.1:1234/v1'` | OpenAI-compatible server URL (auto-discovers `/models`) |
 | `voice` | All | `'af_heart'` (`agy`), `'am_michael'` (others) | Kokoro TTS voice identifier |
@@ -38,11 +38,11 @@ An LM Studio Kitten can be configured alongside CLI Kittens with zero wrapper sc
 
 _Listing 1. Example local LM Studio Kitten profile in `~/.config/desk/agents.json`._
 
-## Permanent WARP Graph Identity (`desk.kitten@1`)
+## Project profile history
 
 On startup, `openAgents` computes each Kitten's canonical `KittenIdentity` and SHA-256 `kittenIdentityDigest` in [src/kittens.ts](../../../src/kittens.ts) and calls `syncKittensToWarp` to commit `kittens/<id>.json` into the active Desk Project's WARP graph via `std.files@1`.
 
-The companion Ambyte lawpack [sdk/kitten/lawpack.json](../../../sdk/kitten/lawpack.json) (`desk.kitten@1`, manifest digest `sha256:42e2b2d261cb216a308097352e496b33b15389a751ec14ad7dde17ea5bbc257a`) exports `KittenIdentity` and `KittenAttestation` so Ambyte programs can attest and inspect Kitten identities deterministically.
+Desk writes changes under its own identity in batches of up to 16. Startup reports synchronization failures in settings. Existing files owned by another actor still require replacement authority. The standalone [Kitten lawpack](../../../sdk/kitten/lawpack.json) describes identity records. It does not authenticate the writer.
 
 ## Colophon
 

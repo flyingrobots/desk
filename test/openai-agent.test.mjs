@@ -85,7 +85,7 @@ test('openAgents discovers models and streams SSE replies from an OpenAI-compati
   }
 });
 
-for (const ending of ['', 'data: {"error":{"message":"interrupted"}}\n\n', 'data: [DONE]\n\n']) {
+for (const ending of ['json-length', 'json-error', '', 'data: {"error":{"message":"interrupted"}}\n\n', 'data: [DONE]\n\n']) {
   test('LM Studio completion requires a successful terminal frame ' + JSON.stringify(ending), async t => {
     const dir = await mkdtemp(join(tmpdir(), 'desk-sse-'));
     const env = { DESK_AGENTS_CONFIG: join(dir, 'agents.json'), DESK_CHAT_LOG: join(dir, 'log'), XDG_STATE_HOME: dir };
@@ -93,6 +93,14 @@ for (const ending of ['', 'data: {"error":{"message":"interrupted"}}\n\n', 'data
     Object.assign(process.env, env);
     const text = 'x'.repeat(25000);
     const server = createServer((_req, res) => {
+      if (ending.startsWith("json-")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          ...(ending === "json-error" ? { error: { message: "interrupted" } } : {}),
+          choices: [{ message: { content: text }, finish_reason: ending === "json-length" ? "length" : "stop" }],
+        }));
+        return;
+      }
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.end('data: ' + JSON.stringify({ choices: [{ delta: { content: text } }] }) + '\n\n' + ending);
     });

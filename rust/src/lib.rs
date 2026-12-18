@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 
-pub mod ambient;
+pub use studio_dsp as ambient;
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;

@@ -1,4 +1,4 @@
-//! Native runner for `ambyte.synth@1` `TrackSpec` compositions.
+//! Native runner for `studio.synth@1` `TrackSpec` compositions.
 #![forbid(unsafe_code)]
 
 use std::env;

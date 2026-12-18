@@ -56,7 +56,7 @@ export function drawSynthStage(
     ? (t && t.samples.length > 0 ? t.samples : fallbackWave(state.elapsed, bpm))
     : new Array<number>(16).fill(0);
 
-  const headerText = ` SYNTH STAGE  ·  ${status}  ·  ${bpm.toFixed(0)} BPM  ·  BAR ${String(bar).padStart(2, '0')}:${beat}  ·  ${chord}  ·  desk.ambient@1`;
+  const headerText = ` SYNTH STAGE  ·  ${status}  ·  ${bpm.toFixed(0)} BPM  ·  BAR ${String(bar).padStart(2, '0')}:${beat}  ·  ${chord}  ·  studio.ambient@1`;
   const header = stringToSurface(headerText.slice(0, innerW), innerW, 1);
   outer.blit(header, 2, 1);
 

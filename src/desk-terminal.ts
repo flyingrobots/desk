@@ -38,7 +38,8 @@ export async function runDesk(emitTick: TickArtifactSink): Promise<void> {
         },
       },
     };
-    const [agents, flybys, speech, ambient] = await Promise.all([openAgents(undefined, emitTick), openFlybyMeshes(), openSpeech(), openAmbient()]);
+    const [agents, speech, ambient] = await Promise.all([openAgents(undefined, emitTick), openSpeech(), openAmbient()]);
+    const flybys = await openFlybyMeshes(agents.profiles.flatMap(p => p.mesh ? [p.mesh] : []));
     const interactive = base.mode === 'interactive';
     if (interactive) base.io.write('\x1b[>1u\x1b[>4;1m');
     try {

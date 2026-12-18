@@ -18,6 +18,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 name = "desk-core"
 version = "0.1.0"
 dependencies = [
+ "studio-dsp",
  "wasm-bindgen",
 ]
 
@@ -44,6 +45,11 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "studio-dsp"
+version = "0.1.0"
+source = "git+https://github.com/flyingrobots/studio?rev=a400deeb57a8e39b369f0f6afc2163c09d8bb2cb#a400deeb57a8e39b369f0f6afc2163c09d8bb2cb"
 
 [[package]]
 name = "syn"

@@ -22,6 +22,9 @@ path = "rust/src/bin/desk-synth.rs"
 name = "desk-jam"
 path = "rust/src/bin/desk-jam.rs"
 
+[dependencies]
+studio-dsp = { git = "https://github.com/flyingrobots/studio", rev = "a400deeb57a8e39b369f0f6afc2163c09d8bb2cb" }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { version = "=0.2.130", default-features = false, features = ["std"] }
 
