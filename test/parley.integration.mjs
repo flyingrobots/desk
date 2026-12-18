@@ -93,7 +93,10 @@ test('live Desk writes one Parley-vous artifact per Echo commit even after a pub
     ...process.env, DESK_ECHO_DROP_FIRST: '1',
     DESK_TEST_NODE: process.execPath, DESK_TEST_ENTRY: fileURLToPath(new URL('../dist/main.js', import.meta.url)), TERM: 'xterm-256color',
     XDG_STATE_HOME: join(cwd, 'state'),
+    // A configured Kitten would publish a project tick before the draft edits.
+    XDG_CONFIG_HOME: join(cwd, 'config'),
   };
+  delete env.DESK_AGENTS_CONFIG;
   delete env.DESK_ECHO_PILOT;
   env.PARLEY_VOUS_HISTORY = 'off';
   const child = spawnSync('expect', ['-c', String.raw`
