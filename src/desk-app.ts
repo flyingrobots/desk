@@ -117,6 +117,9 @@ export function createDeskApp(
   const buttonAgents = agents?.profiles.length ? agents.profiles.slice(0, 3).map(p => p.id) : undefined;
   const codex = agents?.profiles.find(({ id }) => id === 'codex');
   const agy = agents?.profiles.find(({ id }) => id === 'agy');
+  const local = agents?.profiles.find(profile => profile.id === 'local' && profile.transport === 'openai');
+  // Keep other configured endpoints out of automatic conversation routing.
+  const rotation = [codex, agy, local].flatMap(profile => profile ? [profile.id] : []);
 
   function configuredAgent(profile: AgentProfile, settings: SettingsPanel): AgentProfile {
     const selected = settings.modelChoices?.get(profile.id) ?? profile.model ?? profile.models?.[0];
@@ -259,10 +262,10 @@ export function createDeskApp(
     const mention = tools ? undefined : mentionedSpeaker(text);
     const addressed = prefix ?? (mention === 'earthling' ? undefined : mention);
     earthlingNext = false;
-    const alternate = !tools && addressed === undefined && codex !== undefined && agy !== undefined
-      && (selected === codex.id || selected === agy.id);
+    const rotate = !tools && addressed === undefined && selected !== undefined
+      && rotation.length > 1 && rotation.includes(selected);
     const both = !tools && addressed === 'both' && codex !== undefined && agy !== undefined;
-    const id = alternate ? nextSpeaker ?? selected : both ? (selected === agy.id ? agy.id : codex.id) : addressed ?? selected;
+    const id = rotate ? nextSpeaker ?? selected : both ? (selected === agy.id ? agy.id : codex.id) : addressed ?? selected;
     if (id === undefined && tools) {
       return [{ ...model, view: 'agent-output', agentNotice: `Choose a configured agent. ${TOOL_HELP}` }, []];
     }
@@ -290,7 +293,7 @@ export function createDeskApp(
         const priorTurn = activeAgent?.turnId;
         exchange = { prompt: submitted.text, first: id, ...(priorTurn === undefined ? {} : { priorTurn }) };
         const other = id === 'agy' ? codex : agy;
-        if (alternate) nextSpeaker = other?.id;
+        if (rotate && activeAgent !== undefined) nextSpeaker = rotation[(rotation.indexOf(id) + 1) % rotation.length];
         if (both && other !== undefined && activeAgent !== undefined) {
           followUp = {
             profile: configuredAgent(other, model.settings), prompt: submitted.text, required,

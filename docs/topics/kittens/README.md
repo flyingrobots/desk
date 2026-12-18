@@ -65,7 +65,7 @@ _Listing 2. Example local LM Studio Kitten profile in `~/.config/desk/agents.jso
 
 ## Shared chat and speech
 
-Codex and Agy alternate on unaddressed prompts when both are configured and one is selected. Only one speaks by default. A speaker can request a necessary handoff by putting the other agent’s handle alone on the last line. Address one with `@codex`, `@agy`, or its name followed by a comma. Use `@both` for two replies in sequence. The second agent sees the first reply and can respond to it. Press Enter during work or speech to send your message to the queue. Desk submits queued messages in order after the current exchange.
+Ordinary prompts rotate through Codex, Agy and the LM Studio profile named `local` in that order, starting with the selected speaker and skipping missing profiles. Selecting another profile outside this group keeps prompts with that profile. A direct request such as `@local hello` leaves the next turn unchanged. Only one speaks by default. A speaker can request a necessary handoff by putting the other agent’s handle alone on the last line. Address one with `@codex`, `@agy`, or its name followed by a comma. Use `@both` for replies from Codex and Agy in sequence. The second agent sees the first reply and can respond to it. Press Enter during work or speech to send your message to the queue. Desk submits queued messages in order after the current exchange.
 
 Desk saves the original prompt and completed reply in `$XDG_STATE_HOME/desk/chat.jsonl` (default `~/.local/state/desk/chat.jsonl`). Use `DESK_CHAT_LOG` to select a different file. Desk includes the previous 15 messages from this log in the next agent request, even when you switch agents or restart Desk.
 

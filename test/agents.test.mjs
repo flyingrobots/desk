@@ -453,3 +453,29 @@ test('Studio starts the resolved loop once and Space stops the custom track', as
   assert.deepEqual(calls, [true, 'stop']);
   assert.equal(runtime.model.studio.customTrackPlaying, false);
 });
+
+test('LM Studio takes every third ordinary turn and direct requests preserve the rotation', async t => {
+  const ctx = initDefaultContext();
+  const calls = [];
+  const profiles = ['codex', 'agy', 'local', 'helper'].map(id => ({
+    id, command: id, args: [], input: 'stdin', transport: id === 'local' ? 'openai' : 'cli',
+  }));
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles, defaultAgent: 'codex',
+    start(profile, prompt, emit, _turn, required) {
+      calls.push([profile.id, prompt, required]);
+      emit({ type: 'agent.ended', response: 'Ready.' });
+      return { dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  for (const text of ['one', '@local direct', 'two', 'three', 'four']) {
+    for (const key of 'i' + text + '\r') await runtime.press(key);
+    await runtime.settle();
+    await runtime.pulse(4);
+  }
+  assert.deepEqual(calls, [
+    ['codex', 'one', false], ['local', 'direct', true], ['agy', 'two', false],
+    ['local', 'three', false], ['codex', 'four', false],
+  ]);
+});
