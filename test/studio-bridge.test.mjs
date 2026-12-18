@@ -51,3 +51,22 @@ test('Studio rejects notes beginning beyond the native render limit', () => {
   const track = { bpm: 60, ticksPerBeat: 1, patches: [{}], notes: [{ startTick: 400 }] };
   assert.deepEqual(parseStudioActions('```desk-studio\n' + JSON.stringify({ op: 'synth.play', track }) + '\n```'), []);
 });
+
+test('saved tracks accept waveform names and distinguish MIDI velocity from thousandths', async () => {
+  const { validateTrackSpec } = await import('../dist/studio-bridge.js');
+  const song = validateTrackSpec({ patches: [{ waveform: 'sine' }], notes: [{ velocity: 58 }, { velocity: 920 }] });
+  assert.equal(song.patches[0].waveform, 0);
+  assert.equal(song.notes[0].velocity, 58 / 127);
+  assert.equal(song.notes[1].velocity, 0.92);
+});
+
+test('one trailing Studio block separates conversation from project playback', async () => {
+  const { studioReply } = await import('../dist/studio-bridge.js');
+  const block = '```desk-studio\n{"op":"synth.play","path":"cosmic-drift.json","loop":true}\n```';
+  const reply = studioReply('Here comes the track.\n' + block);
+  assert.equal(reply.display, 'Here comes the track.');
+  assert.deepEqual(reply.actions, [{ type: 'synth.load', path: 'cosmic-drift.json', loop: true }]);
+  for (const text of [block + '\nExample', block + '\n' + block, '> ' + block, '```text\n' + block + '\n```']) {
+    assert.deepEqual(studioReply(text).actions, []);
+  }
+});
