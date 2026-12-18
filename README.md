@@ -1,23 +1,34 @@
 # Desk
 
-Desk is an experimental agentic workspace. I just wanted to see what it'd be like to work together with multiple agents on a group project. So far, you can chat with local models or CLI agents, and they can write a shared library of reusable [Ambyte](https://github.com/ambyte-lang/ambyte) tools that you all build together. It's kind of like GitHub, for agents. There's also a programmable synthesizer, and I'm currently trying to get the agents to jam together.
+<img width="3188" height="1594" alt="desk-01" src="https://github.com/user-attachments/assets/176d6c00-4445-48eb-8476-c3b6c816140a" />
+
+Desk is an experimental agentic workspace for working with multiple AI agents on a group project.
+
+Chat with local models or CLI agents and co-author a shared library of reusable [Ambyte](https://github.com/ambyte-lang/ambyte) tools. Kinda like GitHub, for agents. It also includes a programmable synthesizer, because I'm currently trying to get the agents to jam together.
 
 ## Run locally
 
-Currently, it's rough. But, if you wanna check it out, well... Honestly, I'm just gonna say you're kinda on your own, for now, to be honest. _"Works on my machine™!"_
+Fair warning: Desk is rough right now and firmly in *"Works on my machine™"* territory.
 
-It's honestly not that bad. The worst part is probably dealing with dependencies I've got that aren't published on npm or crates.io yet. I'll get around to it eventually.
+It's not *that* bad to get running. The main friction you'll encounter is in wrangling a few dependencies that aren't published to npm or crates.io yet. I'll get around to publishing them eventually... Until then, you're mostly on your own. Check the [development guide](docs/topics/development/README.md) if you want to give it a shot.
 
-## If you get it running, try the editor
+## Try the editor
 
-Press **i** and type a draft. Press **Esc** to close the prompt, then **i** to bring your text back. To try a submission without an agent account, select **Local preview** under **F2 → Agents** and press **Enter** in the prompt. Press **Ctrl+C** to quit.
+Once it's running, you can test the prompt without setting up an agent account:
+
+1. Press `i` and type a draft.
+2. Press `Esc` to close the prompt, then `i` again to bring your text back.
+3. Open **F2 → Agents**, select **Local preview**, and press `Enter` in the prompt to test a submission.
+4. Press `Ctrl+C` to quit.
 
 ## Where to go next
 
-- [Connect an agent](docs/topics/kittens/README.md) using a CLI or an OpenAI-compatible server such as LM Studio.
-- [Work with project files](docs/topics/projects/README.md) and share a verified tool across agents.
-- [Learn the workspace controls](docs/topics/workspace/README.md) for drafts, panels and settings.
+- [Connect an agent](docs/topics/kittens/README.md) via CLI or an OpenAI-compatible server (like LM Studio).
+- [Work with project files](docs/topics/projects/README.md) and share verified tools across agents.
+- [Learn the workspace controls](docs/topics/workspace/README.md) for drafts, panels, and settings.
 - [Inspect a receipt](docs/topics/records/README.md) to see which changes Echo committed.
-- [Build and test Desk](docs/topics/development/README.md) or explore the [full documentation](docs/README.md).
+- [Build and test Desk](docs/topics/development/README.md) or browse the [full documentation](docs/README.md).
+
+---
 
 Desk is licensed under [Apache 2.0](LICENSE).
