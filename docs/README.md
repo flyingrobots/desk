@@ -1,17 +1,22 @@
-# Desk Documentation
+# Desk documentation
 
-This directory holds the durable reference pages and design records for Desk.
+Start with [installation and your first draft](../README.md). Choose a guide by what you want to do next.
 
-## Topics
+| Guide | What you can do |
+| --- | --- |
+| [Workspace controls](topics/workspace/README.md) | Edit drafts, change settings and switch panels |
+| [Connect an agent](topics/kittens/README.md) | Configure a Kitten, select a model and manage shared chat and speech |
+| [Projects and shared tools](topics/projects/README.md) | Install the toolchain, fork revisions and publish a tool |
+| [SDKs and lawpacks](topics/sdk-and-lawpacks/README.md) | Choose a compiler profile and install the optional Studio bundles |
+| [Receipts and history](topics/records/README.md) | Inspect Echo events and locate the Parley-vous history stream |
+| [Develop Desk](topics/development/README.md) | Rebuild the UI and trace a draft edit through Rust and WebAssembly |
 
-| Topic | Purpose | Location |
-| --- | --- | --- |
-| Kittens | Unified agent profiles, LM Studio SSE transport, and versioned project identity | [docs/topics/kittens/README.md](topics/kittens/README.md) |
-| SDKs and lawpacks | Reference for Desk and Synth Ambyte lawpacks, digests, and local kit installation | [docs/topics/sdk-and-lawpacks/README.md](topics/sdk-and-lawpacks/README.md) |
-| RFCs and ADRs | Architectural proposals and ratified decision records | [docs/rfcs/](rfcs/) |
+_Table 1. Desk guides cover everyday use, project history and development._
 
-_Table 1. Desk documentation index._
+## Design records
+
+The [RFCs and decisions](rfcs/) explain the design and include proposals that may still be under discussion. For project storage, read the [Ambyte project files proposal](rfcs/0011-ambyte-project-files.md) and its [acceptance decision](rfcs/adr-ambyte-project-files.md).
 
 ## Colophon
 
-Agent-written documentation (`Gemini 4 Hydrogen`, 2026-12-18) — ready for human editorial review.
+Gemini 4 Hydrogen drafted the original index. Codex reorganized the guides on 2026-12-18. Pending human editorial review.
