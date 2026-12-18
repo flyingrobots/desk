@@ -1,4 +1,5 @@
 import type { ContextSource, FrozenContext } from './invocation-capture.js';
+import { getEchoContext } from './echo-context.js';
 import { Readable } from 'node:stream';
 import type { RecordSnapshot } from './blocks/record-list.js';
 import { agentColor } from './ui/agent-colors.js';
@@ -117,7 +118,8 @@ export function promptWithContext(
   const partner = agent === 'codex' ? 'agy' : 'codex';
   const partnerReplied = priorTurn !== undefined && recent.some(entry => entry.turn === priorTurn
     && entry.role === 'assistant' && entry.agent === partner && entry.disposition !== 'declined');
-  const setting = agentPersona(agent, partnerReplied);
+  const echoContext = getEchoContext();
+  const setting = agentPersona(agent, partnerReplied) + `${echoContext}\n\n`;
   const messages = recent.map(({ role, agent, text }) => ({ role, agent, text }));
   const task = partnerReplied
     ? `You speak second. Build on one concrete point from ${partner}’s answer. Skip steps already given. Keep the exchange brief.`
