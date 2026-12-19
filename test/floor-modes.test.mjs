@@ -1125,3 +1125,145 @@ test('Argument-transport DESK_CHAT_SEARCH bounds two searches and rejects oversi
   });
   assert.match(rejected.error ?? '', /prompt budget/u);
 });
+
+test('Bid & call stops rebidding once called agents decline with [PASS] and drains queued prompts', async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  let bidCalls = 0;
+  const starts = [];
+  let finishFirst;
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    bid(profile, prompt) {
+      bidCalls += 1;
+      const wantHand = prompt === 'first' || profile.id === 'codex';
+      return {
+        promise: Promise.resolve(wantHand ? { hand: true, reason: 'Maybe' } : { hand: false }),
+        dispose() {},
+      };
+    },
+    start(profile, prompt, emit, priorTurn) {
+      starts.push({ id: profile.id, prompt });
+      const turnId = priorTurn ?? `turn-${starts.length}`;
+      if (prompt === 'first' && starts.length === 1) {
+        finishFirst = () => emit({ type: 'agent.ended', declined: true });
+      } else if (prompt === 'first') {
+        emit({ type: 'agent.ended', declined: true });
+      } else {
+        emit({ type: 'agent.ended', response: `Answered ${prompt}` });
+      }
+      return { turnId, dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+
+  for (const key of 'ifirst\r') await runtime.press(key);
+  await runtime.settle();
+  await runtime.pulse(0.1);
+  await runtime.settle();
+  assert.equal(starts.length, 1);
+
+  for (const key of 'isecond\r') await runtime.press(key);
+  await runtime.settle();
+  assert.equal(runtime.model.queuedMessages.length, 1);
+
+  finishFirst();
+  for (let i = 0; i < 6; i += 1) {
+    await runtime.pulse(0.2);
+    await runtime.settle();
+  }
+  // Each agent was called at most once for 'first' despite declining, then 'second' ran.
+  assert.deepEqual(
+    starts.filter(({ prompt }) => prompt === 'first').map(({ id }) => id),
+    ['codex', 'agy'],
+  );
+  assert.ok(starts.some(({ prompt }) => prompt === 'second'));
+  assert.ok(bidCalls <= 6);
+});
+
+test('Explicit @agent addressing in Bid mode stays solo and does not broadcast to other bidders', async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'agy', 'local'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  const bids = [];
+  const starts = [];
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    bid(profile, prompt) {
+      bids.push({ id: profile.id, prompt });
+      return { promise: Promise.resolve({ hand: true, reason: 'Ready' }), dispose() {} };
+    },
+    start(profile, prompt, emit, priorTurn) {
+      starts.push({ id: profile.id, prompt });
+      emit({ type: 'agent.ended', response: `Solo reply from ${profile.id}` });
+      return { turnId: priorTurn ?? `turn-${starts.length}`, dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  assert.equal(runtime.model.floorMode, 'bid');
+
+  for (const key of 'i@codex Explain this\r') await runtime.press(key);
+  await runtime.settle();
+  await runtime.pulse(4);
+  await runtime.settle();
+
+  assert.deepEqual(starts, [{ id: 'codex', prompt: 'Explain this' }]);
+  assert.deepEqual(bids, []);
+});
+
+test('Parallel queue renders the last reply flash before dispatching a queued prompt with speech off', async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  const pending = [];
+  const starts = [];
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    start(profile, prompt, emit, priorTurn) {
+      starts.push({ id: profile.id, prompt });
+      const turnId = priorTurn ?? `turn-${starts.length}`;
+      if (prompt === 'first') {
+        pending.push({ id: profile.id, emit });
+      } else {
+        emit({ type: 'agent.ended', response: `Second from ${profile.id}` });
+      }
+      return { turnId, dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+
+  // Switch from Bid -> Parallel via F4.
+  await runtime.press('\x1bOS');
+  await runtime.settle();
+  assert.equal(runtime.model.floorMode, 'parallel');
+
+  for (const key of 'ifirst\r') await runtime.press(key);
+  await runtime.settle();
+  assert.equal(pending.length, 2);
+
+  // Queue a second prompt while both parallel workers are still running.
+  for (const key of 'isecond\r') await runtime.press(key);
+  await runtime.settle();
+  assert.equal(runtime.model.queuedMessages.length, 1);
+
+  // Both parallel workers finish; codex presents immediately and agy queues.
+  pending[0].emit({ type: 'agent.ended', response: 'First reply from codex' });
+  pending[1].emit({ type: 'agent.ended', response: 'Last reply from agy' });
+  await runtime.settle();
+  assert.match(runtime.model.flash?.text ?? '', /First reply from codex/u);
+
+  // Expire codex's flash: agy's flash must appear on screen before 'second' dispatches.
+  await runtime.pulse(5);
+  await runtime.settle();
+  assert.match(runtime.model.flash?.text ?? '', /Last reply from agy/u);
+  assert.equal(starts.some(({ prompt }) => prompt === 'second'), false);
+
+  // Expire agy's flash: now the queued prompt dispatches.
+  await runtime.pulse(5);
+  await runtime.settle();
+  assert.equal(starts.some(({ prompt }) => prompt === 'second'), true);
+});

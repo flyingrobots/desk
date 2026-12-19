@@ -79,8 +79,23 @@ for (const agent of ['codex', 'agy']) {
       let expectedOwners = fixture.expected;
       let expectedSupport = fixture.support;
       if (condition === 'search-assisted') {
-        const recoveredC1 = followupPrompts.some((bytes) => bytes.includes(Buffer.from('[C1 confirmation]')));
-        const recoveredC2 = followupPrompts.some((bytes) => bytes.includes(Buffer.from('[C2 confirmation]')));
+        const retrievedTexts = [];
+        for (const bytes of followupPrompts) {
+          for (const match of bytes.toString('utf8').matchAll(/^DESK_CHAT_SEARCH_RESULT (\{.*\})$/gmu)) {
+            try {
+              const payload = JSON.parse(match[1]);
+              if (Array.isArray(payload?.matches)) {
+                for (const entry of payload.matches) {
+                  if (typeof entry?.text === 'string') retrievedTexts.push(entry.text);
+                }
+              }
+            } catch {
+              // Ignore malformed search result lines.
+            }
+          }
+        }
+        const recoveredC1 = retrievedTexts.some((text) => text.includes('[C1 confirmation]'));
+        const recoveredC2 = retrievedTexts.some((text) => text.includes('[C2 confirmation]'));
         if (fixture.name === 'blind-c1' && recoveredC1) {
           expectedOwners = ['Agy', 'Codex'];
           expectedSupport = 'C1';

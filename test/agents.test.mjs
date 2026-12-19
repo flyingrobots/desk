@@ -867,3 +867,113 @@ test('Studio keyboard mixer controls are disabled when mixerRow is hidden on sho
   assert.equal(runtime.model.studio.spec.visible, false);
   assert.ok(started >= 0);
 });
+
+test('Studio hide actions after synth.play keep Studio hidden', async t => {
+  const ctx = initDefaultContext();
+  let emit;
+  const track = {
+    name: 'Hidden Groove',
+    bpm: 120,
+    loop: false,
+    patches: [{ waveform: 0, cutoffHz: 1800, gain: 0.2, attackMs: 5, decayMs: 40, sustain: 0.5, releaseMs: 80 }],
+    notes: [{ patch: 0, midi: 60, startBeat: 0, durationBeats: 0.5, velocity: 0.8 }],
+  };
+  const player = {
+    available: true,
+    start() {},
+    stop() {},
+    setParams() {},
+    playTrack() { return true; },
+    stopTrack() {},
+  };
+  const agents = {
+    profiles: [{ id: 'codex', command: 'codex', args: [], input: 'stdin' }],
+    start(_profile, _prompt, onEvent) { emit = onEvent; return { turnId: 'hide-1', dispose() {} }; },
+  };
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, agents,
+    [], undefined, 0, undefined, undefined, player), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 28);
+
+  for (const key of 'i@codex play hidden\r') await runtime.press(key);
+  await runtime.settle();
+  emit({ type: 'agent.ended', response: 'Playing quietly.', studioActions: [
+    { type: 'synth.play', track },
+    { type: 'studio.exit' },
+  ] });
+  await runtime.settle();
+  assert.equal(runtime.model.studio.customTrackPlaying, true);
+  assert.equal(runtime.model.studio.spec.visible, false);
+
+  for (const key of 'i@codex configure hidden\r') await runtime.press(key);
+  await runtime.settle();
+  emit({ type: 'agent.ended', response: 'Configured hidden.', studioActions: [
+    { type: 'synth.play', track },
+    { type: 'studio.configure', spec: { visible: false } },
+  ] });
+  await runtime.settle();
+  assert.equal(runtime.model.studio.customTrackPlaying, true);
+  assert.equal(runtime.model.studio.spec.visible, false);
+});
+
+test('Unreadable saved Studio track preserves conversational reply, speech, and chat log while toasting error', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-studio-missing-'));
+  const config = join(root, 'agents.json');
+  const log = join(root, 'chat.jsonl');
+  const script = join(root, 'reply.mjs');
+  const previousConfig = process.env.DESK_AGENTS_CONFIG;
+  const previousLog = process.env.DESK_CHAT_LOG;
+  const previousState = process.env.XDG_STATE_HOME;
+  process.env.DESK_AGENTS_CONFIG = config;
+  process.env.DESK_CHAT_LOG = log;
+  process.env.XDG_STATE_HOME = root;
+  t.after(async () => {
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previousState;
+    if (previousConfig === undefined) delete process.env.DESK_AGENTS_CONFIG;
+    else process.env.DESK_AGENTS_CONFIG = previousConfig;
+    if (previousLog === undefined) delete process.env.DESK_CHAT_LOG;
+    else process.env.DESK_CHAT_LOG = previousLog;
+    await rm(root, { recursive: true, force: true });
+  });
+
+  await writeFile(script, `
+    process.stdout.write('Here goes.\\n\\n\`\`\`desk-studio\\n{"op":"synth.play","path":"missing.json"}\\n\`\`\`\\n');
+  `);
+  await writeFile(config, JSON.stringify({
+    agents: [{ id: 'codex', command: process.execPath, args: [script], input: 'stdin' }],
+  }));
+
+  const agents = await openAgents();
+  const profile = agents.profiles.find(({ id }) => id === 'codex');
+  const ended = await new Promise((resolve) => {
+    agents.start(profile, 'Play missing track', (event) => {
+      if (event.type === 'agent.ended') resolve(event);
+    }, undefined, true);
+  });
+  assert.equal(ended.error, undefined);
+  assert.equal(ended.response, 'Here goes.');
+  assert.equal(ended.spoken, 'Here goes.');
+  assert.deepEqual(ended.studioActions, []);
+  assert.match(ended.studioError ?? '', /missing\.json/u);
+
+  const lines = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.ok(lines.some(entry => entry.role === 'assistant' && entry.text === 'Here goes.'));
+
+  // Verify Desk UI presents the reply flash and raises a toast without leaving workspace view.
+  const ctx = initDefaultContext();
+  let emitUi;
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles: [{ id: 'codex', command: 'codex', args: [], input: 'stdin' }],
+    start(_p, _prompt, onEvent) { emitUi = onEvent; return { turnId: 'err-1', dispose() {} }; },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 28);
+  for (const key of 'i@codex play\r') await runtime.press(key);
+  await runtime.settle();
+  emitUi(ended);
+  await runtime.settle();
+  assert.equal(runtime.model.view, 'workspace');
+  assert.match(runtime.model.flash?.text ?? '', /Here goes\./u);
+  assert.ok(runtime.model.notifications.items.some(item => item.title === 'Studio playback failed'));
+});

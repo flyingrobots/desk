@@ -17,7 +17,7 @@ export interface AgentProfile {
 
 export type AgentEvent =
   | { readonly type: 'agent.output'; readonly text: string; readonly live?: string; readonly replace?: true; readonly toolProgress?: true }
-  | { readonly type: 'agent.ended'; readonly studioActions?: readonly StudioAction[]; readonly response?: string; readonly spoken?: string; readonly result?: true; readonly declined?: true; readonly error?: string | undefined };
+  | { readonly type: 'agent.ended'; readonly studioActions?: readonly StudioAction[]; readonly studioError?: string | undefined; readonly response?: string; readonly spoken?: string; readonly result?: true; readonly declined?: true; readonly error?: string | undefined };
 
 export type FloorMode = 'bid' | 'parallel' | 'call' | 'rotation';
 

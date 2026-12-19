@@ -1,4 +1,4 @@
-import { studioReply } from './studio-bridge.js';
+import { studioReply, type StudioAction } from './studio-bridge.js';
 import type { TickArtifactSink } from './echo-draft-engine.js';
 import { StringDecoder } from 'node:string_decoder';
 import type { CaptureInvocation, FrozenContext, InvocationObserver } from './invocation-capture.js';
@@ -498,12 +498,27 @@ function startChatAgent(
             ? { display: event.response, actions: [] } : studioReply(event.response);
           const { display, spoken } = splitAgentReply(studio.display);
           const rendered = spoken ?? plainSpeech(display);
-          void session.resolveStudio(studio.actions).then(async studioActions => {
+          void (async () => {
+            let studioActions: readonly StudioAction[] = [];
+            let studioError: string | undefined;
+            try {
+              studioActions = await session.resolveStudio(studio.actions);
+            } catch (error) {
+              studioError = error instanceof Error ? error.message : 'Studio track could not load.';
+            }
             if (cancelled) return;
             await recordTurn('Reply', display);
             await appendChatMessage(path, { turn, role: 'assistant', agent, text: display, spoken: rendered });
-            if (!cancelled) emit({ ...event, response: display, spoken: rendered, studioActions });
-          }).catch(reportError);
+            if (!cancelled) {
+              emit({
+                ...event,
+                response: display,
+                spoken: rendered,
+                studioActions,
+                ...(studioError === undefined ? {} : { studioError }),
+              });
+            }
+          })().catch(reportError);
         }, activeObserver);
       };
 
