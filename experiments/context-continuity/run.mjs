@@ -19,8 +19,6 @@ await mkdir(root, { recursive: true, mode: 0o700 });
 const write = (path, data) => writeFile(path, data, { mode: 0o600, flag: 'wx' });
 const json = (value) => JSON.stringify(value, null, 2) + '\n';
 const jsonl = (values) => values.map((value) => JSON.stringify(value) + '\n').join('');
-const normalizeSessionNonce = (bytes) =>
-  Buffer.from(bytes.toString('utf8').replace(/^Call prefix: DESK_TOOL [0-9a-f]{16}$/mu, 'Call prefix: DESK_TOOL <nonce>'));
 
 const deny = ['read_file', 'write_file', 'command', 'unsandboxed', 'mcp', 'read_url', 'execute_url', 'download_url']
   .map((name) => `${name}(*)`);
@@ -107,8 +105,8 @@ if (phase === 'fidelity') {
     const blind1 = await invoke(profile, scenes[0], join(root, `${mode}-blind-c1`));
     const blind2 = await invoke(profile, scenes[1], join(root, `${mode}-blind-c2`));
     assert.deepEqual(
-      normalizeSessionNonce(await readFile(join(blind1, 'prompt.txt'))),
-      normalizeSessionNonce(await readFile(join(blind2, 'prompt.txt'))),
+      await readFile(join(blind1, 'prompt.txt')),
+      await readFile(join(blind2, 'prompt.txt')),
       `${mode} blind pair differs`,
     );
     const shortScene = scenes.find(({ name }) => name === 'visible-c1');
@@ -129,7 +127,7 @@ if (phase === 'fidelity') {
       if (scene.name === 'blind-c2') {
         const first = await readFile(join(directory, 'blind-c1', 'prompt.txt'));
         const second = await readFile(join(dir, 'prompt.txt'));
-        assert.deepEqual(normalizeSessionNonce(first), normalizeSessionNonce(second), `${profile.id} blind pair differs`);
+        assert.deepEqual(first, second, `${profile.id} blind pair differs`);
       }
     }
   }));

@@ -51,7 +51,7 @@ const MAX_OPEN_FLOOR_REPLIES = 6;
 
 type SpeechEvent = { type: 'speech.caption'; id: number; text: string }
   | { type: 'speech.level'; id: number; level: number | null; progress?: number | undefined } | { type: 'speech.done'; id: number; error?: string } | { type: 'speech.setup'; service?: Speech };
-type Message = EditorEvent | { type: 'studio.track_ended'; error?: string | undefined; restoreAmbient?: boolean | undefined } | { type: 'studio.ambient_ended'; error: string } | { type: 'project.snapshot'; saving?: boolean; state?: ProjectState; error?: string } | { type: 'terminal.paste'; text: string } | { type: 'chat.snapshot'; snapshot: RecordSnapshot } | SpeechEvent | DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot } | { type: 'floor.bid.done'; round: number; hands: readonly string[]; failures?: readonly { readonly id: string; readonly error: string }[] } | { type: 'floor.parallel.ended'; round: number; id: string; event: Extract<AgentEvent, { type: 'agent.ended' }> };
+type Message = EditorEvent | { type: 'studio.track_ended'; error?: string | undefined; restoreAmbient?: boolean | undefined; restoreTrackName?: string | undefined } | { type: 'studio.ambient_ended'; error: string } | { type: 'project.snapshot'; saving?: boolean; state?: ProjectState; error?: string } | { type: 'terminal.paste'; text: string } | { type: 'chat.snapshot'; snapshot: RecordSnapshot } | SpeechEvent | DraftChanged | PromptSubmitted | AgentEvent | { type: 'history.snapshot'; snapshot: HistorySnapshot } | { type: 'floor.bid.done'; round: number; hands: readonly string[]; failures?: readonly { readonly id: string; readonly error: string }[] } | { type: 'floor.parallel.ended'; round: number; id: string; event: Extract<AgentEvent, { type: 'agent.ended' }> };
 type InputAction = KeyMsg | 'open-editor' | 'close-editor' | 'studio' | 'jim';
 
 interface Model {
@@ -331,6 +331,18 @@ export function createDeskApp(
       }
     });
   }
+  function clearCustomTrack(
+    studio: SynthStudioState,
+    activeTrackName = initialSynthStudio.spec.activeTrackName,
+  ): SynthStudioState {
+    return {
+      ...studio,
+      customTrackPlaying: false,
+      looping: false,
+      patches: undefined,
+      spec: { ...studio.spec, activeTrackName },
+    };
+  }
   function applySettings(model: Model, settings: SettingsPanel): Model {
     if (settings === model.settings) return model;
     if (settings.agent !== model.settings.agent) nextSpeaker = undefined;
@@ -347,12 +359,7 @@ export function createDeskApp(
         ambient?.stop();
       }
       if (studio.customTrackPlaying) {
-        studio = {
-          ...studio,
-          customTrackPlaying: false,
-          patches: undefined,
-          spec: { ...studio.spec, activeTrackName: initialSynthStudio.spec.activeTrackName },
-        };
+        studio = clearCustomTrack(studio);
       }
     }
     if (settings.light !== model.settings.light) activeContext = settingsContext(ctx, settings.light);
@@ -365,8 +372,7 @@ export function createDeskApp(
   function togglePlayback(model: Model): Model {
     if (model.studio.customTrackPlaying) {
       ambient?.stopTrack?.();
-      return { ...model, studio: { ...model.studio, customTrackPlaying: false, patches: undefined,
-        spec: { ...model.studio.spec, activeTrackName: initialSynthStudio.spec.activeTrackName } } };
+      return { ...model, studio: clearCustomTrack(model.studio) };
     }
     if (model.settings.ambientMusic === undefined) return model;
     return applySettings(model, { ...model.settings, ambientMusic: !model.settings.ambientMusic });
@@ -583,33 +589,26 @@ export function createDeskApp(
       ? msg.studioActions ?? parseStudioActions(msg.response ?? '') : [];
     let nextStudio = model.studio;
     let nextSettings = model.settings;
-    let pendingTrack: { readonly action: Extract<StudioAction, { type: 'synth.play' }>; readonly previousAmbient: boolean | undefined } | undefined;
+    let pendingTrack: { readonly action: Extract<StudioAction, { type: 'synth.play' }>; overrideTrackName?: string } | undefined;
     for (const action of studioActions) {
       switch (action.type) {
         case 'synth.stop':
           pendingTrack = undefined;
           ambient?.stopTrack?.();
-          nextStudio = { ...nextStudio, customTrackPlaying: false };
+          if (nextStudio.customTrackPlaying) nextStudio = clearCustomTrack(nextStudio);
           break;
         case 'ambient.stop':
           pendingTrack = undefined;
           ambient?.stop();
           if (nextSettings.ambientMusic !== undefined) nextSettings = { ...nextSettings, ambientMusic: false };
-          nextStudio = { ...nextStudio, customTrackPlaying: false };
+          if (nextStudio.customTrackPlaying) nextStudio = clearCustomTrack(nextStudio);
           break;
         case 'ambient.start':
           pendingTrack = undefined;
           ambient?.start();
           if (nextStudio.mix) ambient?.setParams(nextStudio.mix);
           if (nextSettings.ambientMusic !== undefined) nextSettings = { ...nextSettings, ambientMusic: true };
-          nextStudio = nextStudio.customTrackPlaying
-            ? {
-              ...nextStudio,
-              customTrackPlaying: false,
-              patches: undefined,
-              spec: { ...nextStudio.spec, activeTrackName: initialSynthStudio.spec.activeTrackName },
-            }
-            : { ...nextStudio, customTrackPlaying: false };
+          if (nextStudio.customTrackPlaying) nextStudio = clearCustomTrack(nextStudio);
           break;
         case 'ambient.set':
           ambient?.setParams(action.params);
@@ -625,59 +624,70 @@ export function createDeskApp(
               ...(action.activeTrackName !== undefined ? { activeTrackName: action.activeTrackName } : {}),
             },
           };
+          if (pendingTrack && action.activeTrackName !== undefined) pendingTrack.overrideTrackName = action.activeTrackName;
           break;
         case 'studio.exit':
           nextStudio = { ...nextStudio, spec: { ...nextStudio.spec, visible: false } };
           break;
         case 'studio.configure':
           nextStudio = { ...nextStudio, spec: { ...nextStudio.spec, ...action.spec } };
+          if (pendingTrack && action.spec.activeTrackName !== undefined) pendingTrack.overrideTrackName = action.spec.activeTrackName;
           break;
         case 'synth.play': {
-          const track = action.track;
-          const previousAmbient = nextSettings.ambientMusic;
-          if (ambient?.playTrack) {
-            if (nextSettings.ambientMusic !== undefined) nextSettings = { ...nextSettings, ambientMusic: false };
-            nextStudio = {
-              ...nextStudio,
-              customTrackPlaying: true,
-              looping: track.loop ?? false,
-              composing: false,
-              patches: track.patches.map(({ waveform, cutoffHz }) => ({ waveform, cutoffHz })),
-              spec: {
-                ...nextStudio.spec,
-                visible: true,
-                activeTrackName: track.name ?? `@${speakerId} · Track`,
-              },
-            };
-          }
-          pendingTrack = { action, previousAmbient };
+          pendingTrack = { action };
           break;
         }
       }
     }
     if (pendingTrack) {
-      const { action: { track }, previousAmbient } = pendingTrack;
+      const { action: { track }, overrideTrackName } = pendingTrack;
+      const previousAmbient = nextSettings.ambientMusic;
+      const previousTrackName = nextStudio.spec.activeTrackName;
+      if (ambient?.playTrack) {
+        if (nextSettings.ambientMusic !== undefined) nextSettings = { ...nextSettings, ambientMusic: false };
+        nextStudio = {
+          ...nextStudio,
+          customTrackPlaying: true,
+          looping: track.loop ?? false,
+          composing: false,
+          patches: track.patches.map(({ waveform, cutoffHz }) => ({ waveform, cutoffHz })),
+          spec: {
+            ...nextStudio.spec,
+            visible: true,
+            activeTrackName: overrideTrackName ?? track.name ?? `@${speakerId} · Track`,
+          },
+        };
+      }
       commands.push(emit => {
         if (!ambient?.playTrack) {
-          emit({ type: 'studio.track_ended', error: 'Studio playback unavailable' });
+          emit({ type: 'studio.track_ended', error: 'Studio playback unavailable', restoreTrackName: previousTrackName });
         } else {
+          let returned = false;
           let startedResult: boolean | void;
-          let ended = false;
-          startedResult = ambient.playTrack(track, (error, detail) => {
-            ended = true;
+          let syncEnded: { error: string | undefined; detail: { readonly ambientStopped?: boolean } | undefined } | undefined;
+          let emitted = false;
+          const finish = (error?: string, detail?: { readonly ambientStopped?: boolean }): void => {
+            if (emitted) return;
+            emitted = true;
             const ambientStopped = detail?.ambientStopped ?? (startedResult !== false);
             emit({
               type: 'studio.track_ended',
               error,
-              ...(ambientStopped ? {} : { restoreAmbient: previousAmbient }),
+              ...(ambientStopped ? {} : { restoreAmbient: previousAmbient, restoreTrackName: previousTrackName }),
             });
+          };
+          startedResult = ambient.playTrack(track, (error, detail) => {
+            if (!returned) {
+              syncEnded = { error, detail };
+              return;
+            }
+            finish(error, detail);
           });
-          if (startedResult === false && !ended) {
-            emit({
-              type: 'studio.track_ended',
-              error: 'Studio playback unavailable',
-              restoreAmbient: previousAmbient,
-            });
+          returned = true;
+          if (syncEnded !== undefined) {
+            finish(syncEnded.error, syncEnded.detail);
+          } else if (startedResult === false) {
+            finish('Studio playback unavailable', { ambientStopped: false });
           }
         }
         return undefined;
@@ -821,7 +831,9 @@ export function createDeskApp(
           }
         }
         const queued = next.queuedMessages[0];
-        if (queued !== undefined && followUp === undefined && next.flash?.speechId === undefined && !next.agentRun?.running
+        const pendingBidReply = next.floorMode === 'bid' && !earthlingNext && next.raisedHands.length > 0
+          && exchange !== undefined && exchange.replies < MAX_OPEN_FLOOR_REPLIES;
+        if (queued !== undefined && followUp === undefined && !pendingBidReply && next.flash?.speechId === undefined && !next.agentRun?.running
           && bidHandles.length === 0 && parallelHandles.size === 0 && parallelQueue.length === 0) {
           const [updated, launches] = submitPrompt({ ...next, queuedMessages: next.queuedMessages.slice(1) },
             queued.text, queued.selected, false);
@@ -1061,7 +1073,7 @@ export function createDeskApp(
           ...model,
           settings,
           notifications,
-          studio: { ...model.studio, customTrackPlaying: false },
+          studio: clearCustomTrack(model.studio, msg.restoreTrackName ?? initialSynthStudio.spec.activeTrackName),
         }, []];
       }
       if (msg.type === 'studio.ambient_ended') {
@@ -1355,7 +1367,9 @@ export function createDeskApp(
           return [{ ...model, focus: dismissView(model.focus, 'studio'), studio: { ...model.studio, spec: { ...model.studio.spec, visible: false } } }, []];
         }
         if (msg.key === 'space' || msg.key === ' ') return [togglePlayback(model), []];
-        if (!model.studio.customTrackPlaying && model.studio.spec.showMeters) {
+        const layout = drawerLayout(model.columns, model.settings, model.history, model.project);
+        const studioLayout = studioBodyLayout(layout.workspace, model.rows, model.studio);
+        if (!model.studio.customTrackPlaying && studioLayout?.mixerRow !== undefined) {
           const index = model.studio.mixer ?? 0;
           if (msg.key === 'left' || msg.key === 'right') {
             const mixer = (index + (msg.key === 'left' ? -1 : 1) + controls.length) % controls.length;

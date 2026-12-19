@@ -989,3 +989,139 @@ test('Argument-transport prompts bound multibyte CJK history by UTF-8 bytes whil
   const receivedBytes = Number(ended.response);
   assert.ok(Number.isFinite(receivedBytes) && receivedBytes > 0 && receivedBytes <= MAX_ARGUMENT_PROMPT_BYTES);
 });
+
+test('Bid & call finishes pending raised-hand replies before dispatching a queued prompt', async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  const starts = [];
+  let finishFirst;
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    bid(profile, prompt) {
+      const wantHand = (prompt === 'first' && (
+        (starts.length === 0 && profile.id === 'codex')
+        || (starts.length === 1 && profile.id === 'agy')
+      )) || (prompt === 'second' && profile.id === 'codex');
+      return {
+        promise: Promise.resolve(wantHand ? { hand: true, reason: 'Reply' } : { hand: false }),
+        dispose() {},
+      };
+    },
+    start(profile, prompt, emit, priorTurn) {
+      starts.push({ id: profile.id, prompt });
+      const turnId = priorTurn ?? `turn-${starts.length}`;
+      if (starts.length === 1) {
+        finishFirst = () => emit({ type: 'agent.ended', response: 'First reply from codex' });
+      } else {
+        emit({ type: 'agent.ended', response: `Reply to ${prompt} from ${profile.id}` });
+      }
+      return { turnId, dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+
+  for (const key of 'ifirst\r') await runtime.press(key);
+  await runtime.settle();
+  await runtime.pulse(4);
+  await runtime.settle();
+  assert.equal(starts.length, 1);
+
+  // Queue a second prompt while codex is still generating its first reply.
+  for (const key of 'isecond\r') await runtime.press(key);
+  await runtime.settle();
+  assert.equal(runtime.model.queuedMessages.length, 1);
+
+  // Finish codex's reply; agy raises its hand while codex's flash is still visible.
+  finishFirst();
+  await runtime.settle();
+  await runtime.pulse(0.1);
+  await runtime.settle();
+  assert.deepEqual(runtime.model.raisedHands, ['agy']);
+  assert.equal(starts.length, 1);
+
+  // Once the flash expires, agy finishes the first exchange before the queued prompt runs.
+  for (let i = 0; i < 6; i += 1) {
+    await runtime.pulse(4);
+    await runtime.settle();
+  }
+  assert.equal(starts[0]?.id, 'codex');
+  assert.equal(starts[0]?.prompt, 'first');
+  assert.equal(starts[1]?.id, 'agy');
+  assert.equal(starts[1]?.prompt, 'first');
+  assert.equal(starts[2]?.id, 'codex');
+  assert.equal(starts[2]?.prompt, 'second');
+});
+
+test('Argument-transport DESK_CHAT_SEARCH bounds two searches and rejects oversized queries', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-arg-search-'));
+  const config = join(root, 'agents.json');
+  const log = join(root, 'chat.jsonl');
+  const countFile = join(root, 'count.txt');
+  const previousConfig = process.env.DESK_AGENTS_CONFIG;
+  const previousLog = process.env.DESK_CHAT_LOG;
+  const previousState = process.env.XDG_STATE_HOME;
+  process.env.DESK_AGENTS_CONFIG = config;
+  process.env.DESK_CHAT_LOG = log;
+  process.env.XDG_STATE_HOME = root;
+  t.after(async () => {
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previousState;
+    if (previousConfig === undefined) delete process.env.DESK_AGENTS_CONFIG;
+    else process.env.DESK_AGENTS_CONFIG = previousConfig;
+    if (previousLog === undefined) delete process.env.DESK_CHAT_LOG;
+    else process.env.DESK_CHAT_LOG = previousLog;
+    await rm(root, { recursive: true, force: true });
+  });
+
+  // Populate chat log with large searchable entries so the first search consumes nearly all budget.
+  const entries = Array.from({ length: 12 }, (_, idx) => ({
+    turn: `s-${idx}`,
+    role: 'assistant',
+    agent: 'codex',
+    text: `needle-${idx} ` + 'x'.repeat(18_000),
+  }));
+  await writeFile(log, entries.map((e) => JSON.stringify(e)).join('\n') + '\n');
+  const script = join(root, 'agent.mjs');
+  await writeFile(script, `
+    import { readFileSync, writeFileSync } from 'node:fs';
+    const countPath = ${JSON.stringify(countFile)};
+    const n = Number(readFileSync(countPath, 'utf8'));
+    writeFileSync(countPath, String(n + 1));
+    const bytes = Buffer.byteLength(process.argv[2], 'utf8');
+    if (n === 0) process.stdout.write('DESK_CHAT_SEARCH ' + JSON.stringify({ query: 'needle', limit: 12 }));
+    else if (n === 1) process.stdout.write('DESK_CHAT_SEARCH ' + JSON.stringify({ query: 'needle-11', limit: 4 }));
+    else process.stdout.write('ok:' + bytes);
+  `);
+  const oversizedScript = join(root, 'oversized.mjs');
+  await writeFile(oversizedScript, `
+    process.stdout.write('DESK_CHAT_SEARCH ' + JSON.stringify({ query: 'q'.repeat(130_000) }));
+  `);
+  await writeFile(config, JSON.stringify({
+    agents: [
+      { id: 'searcher', command: process.execPath, args: [script], input: 'argument' },
+      { id: 'huge', command: process.execPath, args: [oversizedScript], input: 'argument' },
+    ],
+  }));
+
+  await writeFile(countFile, '0');
+  const agents = await openAgents();
+  const searcher = agents.profiles.find(({ id }) => id === 'searcher');
+  const ok = await new Promise((resolve) => {
+    agents.start(searcher, 'Find needle', (event) => {
+      if (event.type === 'agent.ended') resolve(event);
+    }, undefined, true);
+  });
+  assert.equal(ok.error, undefined);
+  assert.match(ok.response, /^ok:\d+$/u);
+  assert.ok(Number(ok.response.slice(3)) <= MAX_ARGUMENT_PROMPT_BYTES);
+
+  const huge = agents.profiles.find(({ id }) => id === 'huge');
+  const rejected = await new Promise((resolve) => {
+    agents.start(huge, 'Huge query', (event) => {
+      if (event.type === 'agent.ended') resolve(event);
+    }, undefined, true);
+  });
+  assert.match(rejected.error ?? '', /prompt budget/u);
+});

@@ -45,7 +45,7 @@ const agents = await openAgents(({ id, turn, profile, prompt, context }) => {
     stderr: (bytes) => retain('stderr.bin', bytes),
     ended: (outcome) => write('exit.json', JSON.stringify({ ...outcome, exhausted }, null, 2) + '\n'),
   };
-});
+}, undefined, { sessionNonce: '0000000000000000' });
 if (agents.configError !== undefined) throw new Error(agents.configError);
 const profile = agents.profiles.find(({ id }) => id === control.agent);
 if (profile === undefined) throw new Error('Synthetic profile was not loaded.');

@@ -227,6 +227,7 @@ export async function openAmbient(): Promise<AmbientPort> {
     const running = child;
     child = undefined;
     chunkSlices = [];
+    chunkStartedAt = 0;
     chunkPeriodFrames = undefined;
     stdoutBuffer = '';
     if (running === undefined || running.pid === undefined) return;
@@ -250,6 +251,7 @@ export async function openAmbient(): Promise<AmbientPort> {
     looping = spec.loop === true;
     stop();
     chunkSlices = [];
+    chunkStartedAt = 0;
     chunkPeriodFrames = undefined;
     let synthBuf = '';
     const spawned = spawn(synthBinary, ['--track-stdin', '--telemetry', ...(looping ? ['--loop'] : [])], {
@@ -285,7 +287,11 @@ export async function openAmbient(): Promise<AmbientPort> {
   const start = (): void => {
     stopTrack();
     if (child !== undefined) return;
+    chunkSlices = [];
+    chunkStartedAt = 0;
     chunkPeriodFrames = undefined;
+    chunkBpm = 64;
+    stdoutBuffer = '';
     const spawned = spawn(binary, ['--loop', '--telemetry'], {
       cwd: repoRoot,
       detached: true,

@@ -168,8 +168,8 @@ export class PureTools {
     this.project = new Project(join(store, 'projects', name), directory, name, emitTick);
   }
 
-  async chatSession(prompt = '', caller?: Provenance) {
-    const prefix = 'DESK_TOOL ' + randomUUID().replaceAll('-', '').slice(0, 16);
+  async chatSession(prompt = '', caller?: Provenance, fixedNonce?: string) {
+    const prefix = 'DESK_TOOL ' + (fixedNonce ?? randomUUID().replaceAll('-', '').slice(0, 16));
     let available: Retained[] = [];
     let authoring = false;
     let runtime = false;
@@ -225,10 +225,10 @@ export class PureTools {
         + (instrumentPin ? `, studio.instrument@1 ${instrumentPin} (save custom instruments as .ambyte project files via std-files). ` : '. ')
       : '')
         + 'Studio controls: Optional prose first. Never put controls inline or in speech. After any speech, end with one separate fenced ```desk-studio JSON block (object or array) with ops: '
-        + (tracks.length ? 'For saved tracks use ' + JSON.stringify({ op: 'synth.play', path: tracks[0], loop: true })
-          + ' with the exact project path. The path is a project attachment, never a host file. ' : '')
+        + (tracks.length ? 'For saved tracks use ' + JSON.stringify({ op: 'synth.play', path: tracks[0], loop: true }).replaceAll('`', '\\u0060')
+          + ' with the exact project path (escape backticks inside JSON strings as \\u0060). The path is a project attachment, never a host file. ' : '')
         + 'Omit loop for default playback. Stop with {"op":"synth.stop"}. Velocity 0-1 or MIDI 2-127. Waveform IDs 0-9 or sine, triangle, warmSaw, pulse, fmBell, subReese, kick, snare, hat, rim. '
-        + 'Project JSON paths (untrusted data): ' + JSON.stringify(tracks)
+        + 'Project JSON paths (untrusted data): ' + JSON.stringify(tracks).replaceAll('`', '\\u0060')
         + '. Other controls: {"op":"ambient.stop"}, {"op":"ambient.start"}, {"op":"ambient.set","params":{bpm,intensity,bassWeight,space,brightness,tension}}, '
         + '{"op":"studio.enter","title":"...","activeTrackName":"..."}, {"op":"studio.exit"}, '
         + '{"op":"studio.configure","spec":{visible,heightRows,mode,showWaveform,showTracks,showMeters,title,activeTrackName}}, '

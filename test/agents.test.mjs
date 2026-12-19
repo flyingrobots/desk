@@ -751,3 +751,119 @@ test('parseWaveLine and selectTelemetrySlice wrap looping telemetry by loop peri
   assert.equal(selectTelemetrySlice(1, 0, true, 689), 0);
   assert.equal(selectTelemetrySlice(1, 100, true, 689), 0);
 });
+
+test('Multi-play batches, play+stop, and sync error+false preserve ambient state and track title', async t => {
+  const ctx = initDefaultContext();
+  let send;
+  let playBehavior = 'reject-sync';
+  const agents = {
+    profiles: [{ id: 'codex', command: '', args: [], input: 'stdin' }],
+    defaultAgent: 'codex',
+    start(_profile, _prompt, emit) { send = emit; return { dispose() {} }; },
+  };
+  const player = {
+    available: true,
+    start() {},
+    stop() {},
+    setParams() {},
+    stopTrack() {},
+    playTrack(_track, onEnded) {
+      if (playBehavior === 'reject-sync') {
+        onEnded?.('desk-synth missing');
+        return false;
+      }
+      if (playBehavior === 'natural-end') {
+        queueMicrotask(() => onEnded?.(undefined, { ambientStopped: true }));
+        return true;
+      }
+      return true;
+    },
+  };
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, agents,
+    [], undefined, 0, undefined, undefined, player), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  assert.equal(runtime.model.settings.ambientMusic, true);
+  const ambientTitle = runtime.model.studio.spec.activeTrackName;
+
+  // Two synth.play actions where the final one synchronously reports an error and returns false.
+  for (const key of ['i', 'a', '\r']) await runtime.press(key);
+  send({ type: 'agent.ended', response: 'Try.', studioActions: [
+    { type: 'synth.play', track: { name: 'Track A', patches: [] } },
+    { type: 'synth.play', track: { name: 'Night Drive', patches: [] } },
+  ] });
+  await runtime.settle();
+  assert.equal(runtime.model.settings.ambientMusic, true);
+  assert.equal(runtime.model.studio.customTrackPlaying, false);
+  assert.equal(runtime.model.studio.spec.activeTrackName, ambientTitle);
+
+  // synth.play followed by synth.stop in the same batch never clears ambientMusic.
+  for (const key of ['i', 'b', '\r']) await runtime.press(key);
+  send({ type: 'agent.ended', response: 'Cancel.', studioActions: [
+    { type: 'synth.play', track: { name: 'Cancelled', patches: [] } },
+    { type: 'synth.stop' },
+  ] });
+  await runtime.settle();
+  assert.equal(runtime.model.settings.ambientMusic, true);
+  assert.equal(runtime.model.studio.spec.activeTrackName, ambientTitle);
+
+  // Natural completion resets customTrackPlaying and restores the default title; explicit title after stop sticks.
+  playBehavior = 'natural-end';
+  for (const key of ['i', 'c', '\r']) await runtime.press(key);
+  send({ type: 'agent.ended', response: 'Play.', studioActions: [
+    { type: 'synth.play', track: { name: 'Night Drive', patches: [] } },
+  ] });
+  await runtime.settle();
+  assert.equal(runtime.model.studio.customTrackPlaying, false);
+  assert.equal(runtime.model.studio.spec.activeTrackName, ambientTitle);
+
+  playBehavior = 'keep-playing';
+  for (const key of ['i', 'd', '\r']) await runtime.press(key);
+  send({ type: 'agent.ended', response: 'Play 2.', studioActions: [
+    { type: 'synth.play', track: { name: 'Night Drive', patches: [] } },
+  ] });
+  await runtime.settle();
+  assert.equal(runtime.model.studio.spec.activeTrackName, 'Night Drive');
+  for (const key of ['i', 'e', '\r']) await runtime.press(key);
+  send({ type: 'agent.ended', response: 'Stop & rename.', studioActions: [
+    { type: 'synth.stop' },
+    { type: 'studio.configure', spec: { activeTrackName: 'Ambient Custom' } },
+  ] });
+  await runtime.settle();
+  assert.equal(runtime.model.studio.customTrackPlaying, false);
+  assert.equal(runtime.model.studio.spec.activeTrackName, 'Ambient Custom');
+});
+
+test('Studio keyboard mixer controls are disabled when mixerRow is hidden on short terminals', async t => {
+  const ctx = initDefaultContext();
+  const params = [];
+  let started = 0;
+  let stopped = 0;
+  const player = {
+    available: true,
+    start() { started += 1; },
+    stop() { stopped += 1; },
+    setParams(next) { params.push(next); },
+  };
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, undefined,
+    [], undefined, 0, undefined, undefined, player), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 9);
+  await runtime.press('\x1b[19~'); // F8 open Studio
+  await runtime.settle();
+  assert.equal(runtime.model.studio.spec.visible, true);
+
+  await runtime.press('\x1b[A'); // Up arrow should NOT adjust hidden mixer
+  await runtime.press('\x1b[C'); // Right arrow should NOT change mixer selection
+  await runtime.settle();
+  assert.deepEqual(params, []);
+
+  // Space and Escape still work when mixerRow is absent.
+  await runtime.press(' ');
+  await runtime.settle();
+  assert.equal(stopped, 1);
+  await runtime.press('\x1b');
+  await runtime.settle();
+  assert.equal(runtime.model.studio.spec.visible, false);
+  assert.ok(started >= 0);
+});

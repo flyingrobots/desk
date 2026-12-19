@@ -91,6 +91,14 @@ test('studioReply allows single backticks inside JSON strings while still reject
     assert.equal(inline.actions[0].track.name, 'beat`1');
   }
 
+  // Paths with consecutive backticks remain representable via JSON \u0060 escapes.
+  const escapedTriple = '```desk-studio\n'
+    + JSON.stringify({ op: 'synth.play', path: 'beat```1.json', loop: true }).replaceAll('`', '\\u0060')
+    + '\n```';
+  const recovered = studioReply('Playing escaped track.\n' + escapedTriple);
+  assert.equal(recovered.display, 'Playing escaped track.');
+  assert.deepEqual(recovered.actions, [{ type: 'synth.load', path: 'beat```1.json', loop: true }]);
+
   // Triple backticks inside body, four-backtick fences, or extra control fences remain rejected.
   const embeddedFence = '```desk-studio\n{"op":"studio.enter","title":"a```b"}\n```';
   const fourTickClose = '```desk-studio\n{"op":"ambient.stop"}\n````';

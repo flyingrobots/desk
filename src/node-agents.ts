@@ -317,7 +317,12 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
   };
 }
 
-function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocation): Agents['start'] {
+function startChatAgent(
+  path: string,
+  tools: PureTools,
+  capture?: CaptureInvocation,
+  sessionNonce?: string,
+): Agents['start'] {
   return (profile, prompt, emit, priorTurn, required = false) => {
     const turn = priorTurn ?? randomUUID();
     const agent = profile.id;
@@ -373,7 +378,7 @@ function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocat
       if (priorTurn === undefined) await appendChatMessage(path, { turn, role: 'user', agent, text: prompt });
       if (cancelled) return;
       const selected = recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn);
-      const session = await tools.chatSession(prompt, { agent, invocation });
+      const session = await tools.chatSession(prompt, { agent, invocation }, sessionNonce);
       if (cancelled) return;
       const maxPromptBytes = profile.transport !== 'openai' && profile.input === 'argument'
         ? MAX_ARGUMENT_PROMPT_BYTES
@@ -392,7 +397,18 @@ function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocat
             recent: filteredSources.slice(Math.max(0, filteredSources.length - includedCount)),
           },
         });
-      const searchNotes: string[] = [];
+      const searchNotes: {
+        readonly query: string;
+        readonly matches: Awaited<ReturnType<typeof searchChatHistory>>;
+        readonly instruction: string;
+      }[] = [];
+      const formatSearchNote = (entry: {
+        readonly query: string;
+        readonly matches: readonly unknown[];
+        readonly instruction: string;
+      }): string => '\n\nDESK_CHAT_SEARCH_RESULT '
+        + JSON.stringify({ query: entry.query, matches: entry.matches })
+        + entry.instruction;
 
       const runWithPrompt = (currentPrompt: string, searchRemaining: number, activeObserver?: InvocationObserver): void => {
         child = startAgent(profile, currentPrompt, (event) => {
@@ -429,24 +445,30 @@ function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocat
               let followUpIncluded = initial.includedMessages;
               if (maxPromptBytes !== undefined) {
                 const minBaseBytes = Buffer.byteLength(buildPrompt(maxPromptBytes).prompt, 'utf8');
-                const priorNotesBytes = Buffer.byteLength(searchNotes.join(''), 'utf8');
-                const noteBudget = Math.max(0, maxPromptBytes - minBaseBytes - priorNotesBytes);
+                const totalNoteBudget = Math.max(0, maxPromptBytes - minBaseBytes);
+                const emptyEntry = { query, matches: [] as typeof matches, instruction: followUpInstruction };
+                const serializePrior = (): string => searchNotes.map(formatSearchNote).join('');
+                while (Buffer.byteLength(serializePrior() + formatSearchNote(emptyEntry), 'utf8') > totalNoteBudget) {
+                  const donor = searchNotes.find((entry) => entry.matches.length > 0);
+                  if (donor === undefined) break;
+                  donor.matches.shift();
+                }
+                const priorNotes = serializePrior();
+                if (Buffer.byteLength(priorNotes + formatSearchNote(emptyEntry), 'utf8') > totalNoteBudget) {
+                  reportError(new Error('Chat search note exceeded the argument-transport prompt budget.'));
+                  return;
+                }
                 const boundedMatches: typeof matches = [];
                 for (let index = matches.length - 1; index >= 0; index -= 1) {
                   const candidate = matches[index];
                   if (candidate === undefined) continue;
                   const trial = [candidate, ...boundedMatches];
-                  const trialNote = '\n\nDESK_CHAT_SEARCH_RESULT '
-                    + JSON.stringify({ query, matches: trial })
-                    + followUpInstruction;
-                  if (Buffer.byteLength(trialNote, 'utf8') > noteBudget) break;
+                  const trialNote = formatSearchNote({ query, matches: trial, instruction: followUpInstruction });
+                  if (Buffer.byteLength(priorNotes + trialNote, 'utf8') > totalNoteBudget) break;
                   boundedMatches.unshift(candidate);
                 }
-                const note = '\n\nDESK_CHAT_SEARCH_RESULT '
-                  + JSON.stringify({ query, matches: boundedMatches })
-                  + followUpInstruction;
-                searchNotes.push(note);
-                const allNotes = searchNotes.join('');
+                searchNotes.push({ query, matches: boundedMatches, instruction: followUpInstruction });
+                const allNotes = serializePrior();
                 const rebuilt = buildPrompt(Buffer.byteLength(allNotes, 'utf8'));
                 followUpPrompt = rebuilt.prompt + allNotes;
                 followUpIncluded = rebuilt.includedMessages;
@@ -585,10 +607,14 @@ function bidChatAgent(path: string): NonNullable<Agents['bid']> {
   };
 }
 
-export async function openAgents(capture?: CaptureInvocation, emitTick?: TickArtifactSink): Promise<Agents> {
+export async function openAgents(
+  capture?: CaptureInvocation,
+  emitTick?: TickArtifactSink,
+  options?: { readonly sessionNonce?: string },
+): Promise<Agents> {
   const tools = openPureTools(emitTick);
   const logPath = chatLogPath();
-  const start = startChatAgent(logPath, tools, capture);
+  const start = startChatAgent(logPath, tools, capture, options?.sessionNonce);
   const bid = bidChatAgent(logPath);
   const recordUserTurn: NonNullable<Agents['recordUserTurn']> = async (prompt, agent = 'floor') => {
     const turn = randomUUID();
