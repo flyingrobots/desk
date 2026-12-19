@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { boundedHistory, MAX_ARGUMENT_PROMPT_BYTES } from '../../dist/node-chat.js';
 import { scenes } from './fixtures.mjs';
 
 const execute = promisify(execFile);
@@ -74,20 +75,44 @@ if (phase === 'fidelity') {
       assert.deepEqual(await readFile(join(dir, 'stdout.bin')), Buffer.concat([Buffer.from('fixture reply 🙂\n'), Buffer.from([255])]));
       const attempt = JSON.parse(await readFile(join(dir, 'attempt.json'), 'utf8'));
       const before = await readFile(join(dir, 'history-prefix.jsonl'));
-      assert.equal(attempt.selected.length, 15);
+      const beforeMessages = before.toString().trimEnd().split('\n').map((entry) => JSON.parse(entry));
+      const payload = JSON.parse(prompt.toString('utf8').split('\n\n').at(-1));
+      if (mode === 'argument') {
+        assert.equal(attempt.selectionPolicy, 'bounded-full-history-120k-utf8-bytes');
+        assert.ok(prompt.length <= MAX_ARGUMENT_PROMPT_BYTES);
+        assert.equal(attempt.selected.length, payload.history.length);
+      } else {
+        const expectedSelected = boundedHistory(beforeMessages).messages.length;
+        assert.equal(attempt.selectionPolicy, 'bounded-full-history-120k-chars');
+        assert.equal(attempt.selected.length, expectedSelected);
+        assert.equal(attempt.selected.length, payload.history.length);
+      }
+      assert.equal(attempt.history.totalMessages, beforeMessages.length);
       assert.equal(attempt.history.bytes, before.length);
       if (index === 0) assert.deepEqual(before, Buffer.from(jsonl(base.history)));
       else {
         assert.match(before.toString(), /fixture reply/u);
-        assert.equal(before.toString().trimEnd().split('\n').length, previousLength + 2);
+        assert.equal(beforeMessages.length, previousLength + 2);
       }
-      previousLength = before.toString().trimEnd().split('\n').length;
+      previousLength = beforeMessages.length;
       receipts.push(attempt);
     }
     assert.equal(new Set(receipts.map(({ invocation }) => invocation)).size, 3);
     assert.equal(receipts[0].hostPid, receipts[1].hostPid);
     assert.notEqual(receipts[1].hostPid, receipts[2].hostPid);
     assert.equal(new Set(receipts.map(({ kitten }) => kitten)).size, 1);
+
+    const blind1 = await invoke(profile, scenes[0], join(root, `${mode}-blind-c1`));
+    const blind2 = await invoke(profile, scenes[1], join(root, `${mode}-blind-c2`));
+    assert.deepEqual(
+      await readFile(join(blind1, 'prompt.txt')),
+      await readFile(join(blind2, 'prompt.txt')),
+      `${mode} blind pair differs`,
+    );
+    const shortScene = scenes.find(({ name }) => name === 'visible-c1');
+    const shortDir = await invoke(profile, shortScene, join(root, `${mode}-visible-c1`));
+    const shortAttempt = JSON.parse(await readFile(join(shortDir, 'attempt.json'), 'utf8'));
+    assert.equal(shortAttempt.selected.length, shortScene.history.length);
   }
   console.log('Gate 0: captured argv/stdin agree with the independent spy; raw output and restart prefixes match.');
 } else {

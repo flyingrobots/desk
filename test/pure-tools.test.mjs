@@ -68,3 +68,19 @@ test('a fresh consumer runs a retained release with no compiler installed', {
     await rm(root, { force: true, recursive: true });
   }
 });
+
+test('Studio loads the advertised Echo revision and never falls back to disk', { skip: !toolchain }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-track-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const tools = new PureTools(toolchain, root);
+  const path = 'cosmic-drift.json';
+  const text = JSON.stringify({ name: 'Cosmic Drift', patches: [{ waveform: 'sine' }], notes: [{ velocity: 58 }] });
+  await tools.project.transact('ada', [{ op: 'create', path, text }]);
+  const session = await tools.chatSession('Loop cosmic-drift.json.', { agent: 'ben', invocation: randomUUID() });
+  assert.match(session.capabilities, /Cosmic Drift/u);
+  await tools.project.transact('ada', [{ op: 'replace', path, revision: 1, text: '{}' }]);
+  const [play] = await session.resolveStudio([{ type: 'synth.load', path, loop: true }]);
+  assert.equal(play.track.name, 'Cosmic Drift');
+  assert.equal(play.track.loop, true);
+  await assert.rejects(session.resolveStudio([{ type: 'synth.load', path: 'package.json' }]), /project track/u);
+});

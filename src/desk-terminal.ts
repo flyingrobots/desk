@@ -1,3 +1,4 @@
+import { openJim } from './node-jim.js';
 import { randomInt } from 'node:crypto';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { createEventBus, run } from '@flyingrobots/bijou-tui';
@@ -43,7 +44,7 @@ export async function runDesk(emitTick: TickArtifactSink): Promise<void> {
     const interactive = base.mode === 'interactive';
     if (interactive) base.io.write('\x1b[>1u\x1b[>4;1m');
     try {
-      await run(createDeskApp(ctx, engine, readParleyHistory, agents, flybys, speech, randomInt(2 ** 32), createChatHistoryReader(), (receive) => pasteBus.on((event) => { if (event.type === 'terminal.paste') receive(event.text); }), ambient), { ctx, mouse: true, mouseMode: 'drag' });
+      await run(createDeskApp(ctx, engine, readParleyHistory, agents, flybys, speech, randomInt(2 ** 32), createChatHistoryReader(), (receive) => pasteBus.on((event) => { if (event.type === 'terminal.paste') receive(event.text); }), ambient, openJim), { ctx, mouse: true, mouseMode: 'drag' });
     } finally {
       ambient.stop();
       pasteBus.dispose();

@@ -10,13 +10,15 @@ export function chatDrawerSize(rows: number, progress: number) {
 
 export function paintChatControl(
   ctx: BijouContext, screen: Surface, open: boolean, current: string | undefined,
-  next: string | undefined, queued: number, activity?: string,
+  next: string | undefined, queued: number, activity?: string, floorLabel?: string, raisedHands?: readonly string[],
 ): void {
   if (screen.width === 0 || screen.height === 0) return;
+  const mode = floorLabel ? `  F4 ${floorLabel}` : '';
+  const hands = raisedHands && raisedHands.length > 0 ? `  ✋ ${raisedHands.join(', ')}` : '';
   const order = next === undefined ? '' : current === undefined ? `  Next ${next}` : `  ${current} → ${next}`;
   const count = queued === 0 ? '' : `  ${queued} ${queued === 1 ? 'message' : 'messages'} queued`;
-  const stop = current !== undefined || next !== undefined || queued > 0 ? '  Ctrl+X Stop' : '';
-  const label = `${open ? '▾' : '▴'} Chat  F6 Tools${order}${count}${stop}${activity ? '  ' + activity : ''}`;
+  const stop = current !== undefined || next !== undefined || queued > 0 || (raisedHands?.length ?? 0) > 0 ? '  Ctrl+X Stop' : '';
+  const label = `${open ? '▾' : '▴'} Chat${mode}  F6 Tools  F8 Studio  F9 Files${hands}${order}${count}${stop}${activity ? '  ' + activity : ''}`;
   const token = ctx.surface('secondary');
   const row = stringToSurface(clipToWidth(label, screen.width), screen.width, 1);
   row.fill({ char: ' ', fg: token.hex, bg: token.bg }, 0, 0, screen.width, 1, { fg: true, bg: true });

@@ -19,4 +19,18 @@ The installer switches `desk-audio.current` after every bundle builds. Existing 
 
 ## Playback
 
-On macOS, Desk uses `afplay` and displays waveform telemetry in Synth Studio (F8). A successful agent reply consisting solely of one fenced `desk-studio` JSON block can request local controls. Failed, stopped and tool-result messages cannot operate the player. These host actions do not run an Ambyte program or publish an Echo commit.
+Open Synth Studio with F8. Ask a Kitten to loop a saved track by its exact project path, such as `cosmic-drift.json`. Desk reads the revision visible at the start of the turn through Echo’s `std.files` under the Kitten’s identity. The attachment must contain a JSON track with `patches` and `notes`. Desk never treats that path as a host filename.
+
+A successful reply can end with one separate control block after optional prose and speech. Desk removes the block from the final chat message and speech. Failed, stopped and tool-result messages cannot operate the player.
+
+```desk-studio
+{"op":"synth.play","path":"cosmic-drift.json","loop":true}
+```
+
+_Listing 2. Request a loop of a project attachment._
+
+For an unsaved composition, supply `track` in place of `path`. The request’s `loop` flag overrides the saved track’s flag. Both default to one play when omitted. A loop ends at the final note’s end tick. Desk mixes the release and effects tail into the next pass. On macOS, loops and ambient music use a continuous Core Audio stream. One-shot playback uses `afplay`.
+
+Press **F8** to focus Studio. **Tab** changes focus without closing the drawer. **Esc** closes the focused drawer. Click the transport button or press **Space** to toggle ambient playback or stop a custom track. An agent can also request `synth.stop`.
+
+For ambient music, click a mixer bar to set its level or use **←** and **→** to select a control and **↑** and **↓** to change it by five percentage points. The channel rows are visual guides. Playback runs locally. It does not save changes to the track.

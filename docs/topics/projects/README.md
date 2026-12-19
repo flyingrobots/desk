@@ -14,6 +14,14 @@ letter and use up to 32 lowercase letters, digits and hyphens. The tool
 shelf and chat log are shared across projects. Use `DESK_CHAT_LOG` for a
 separate conversation. Changing projects leaves shared history visible.
 
+## Explore files and edit with Jim
+
+Press **F9** to list the latest project attachments. Use **↑** and **↓** to select a file, **r** to refresh and **Enter** to open the selected revision in [Jim](https://github.com/flyingrobots/jim). The editor needs a built Jim checkout at `~/git/jim` or an absolute path in `DESK_JIM_ROOT`. Run `npm ci` and `npm run build` in Jim if its build is missing.
+
+Files owned by a Kitten open read-only. In the explorer, press **f**, enter a new project path and press **Enter** to fork the selected revision. When the prompt supplies the `.ambyte` suffix, enter just the name.
+
+Jim edits one in-memory copy. Press **i** to insert and **Esc** to return to normal mode. **F10** or **Ctrl+S** publishes the draft through Echo against the revision you opened. Jim’s own `:w` cannot publish a Desk revision. A conflicting save keeps the draft open. **F9** returns to the explorer and asks for a second press before discarding changes. Press **F9** again to return to Desk. This integration accepts keyboard input only and does not support bracketed paste.
+
 ## Share a tool
 
 [Prepare the local toolchain](#prepare-the-local-toolchain) and [configure both agents](../kittens/README.md). Ask in ordinary chat. For example, try these in separate turns.
@@ -72,28 +80,26 @@ invocations or independently attest to host behavior.
 
 ## Prepare the local toolchain
 
-Use the pinned [Ambyte compiler and Echo runtime revisions](../../../experiments/ambyte-echo/README.md).
-Build Ambyte with its locked `amblicit-cli` package. Build `warp-core` from
-the pinned Echo checkout with `--locked --features trusted_runtime`, using
-a clean Cargo target directory. Use the same Rust compiler to build the Desk
-native evaluator. The setup command installs a compatible provider and built
-lawpack alongside the compiler and evaluator in an operator-controlled folder.
+Build Ambyte’s `ambyte-cli` with Rust 1.100.1 and its lockfile.
+Use an Echo checkout containing commit `845b53191fa487233b6e99f51af0c02551cdb06b`.
+The [installer](../../../scripts/prepare-pure-tools.mjs) takes the provider
+from the same commit that Cargo locks for the draft host and native tools.
+It builds both native evaluators and checks a create, read, replace and fork
+transaction before publishing the kit.
 
 ```sh
 install -d "${XDG_DATA_HOME:-$HOME/.local/share}/desk"
 node scripts/prepare-pure-tools.mjs \
   "${XDG_DATA_HOME:-$HOME/.local/share}/desk/pure-toolchain" \
-  /path/to/amblicit /path/to/echo /path/to/echo-target/debug/deps
+  /path/to/ambyte /path/to/echo
 npm start
 ```
 
-_Listing 2. Prepare a fresh operator-controlled kit._
+_Listing 2. Install into a new directory so existing releases retain their original runtimes._
 
-The setup command installs both the Desk SDK and the file operations. For
-a compatible legacy kit, run `node scripts/prepare-desk-sdk.mjs KIT ECHO_RUST_DEPS`
-if it lacks the SDK and `node scripts/prepare-files.mjs KIT ECHO_RUST_DEPS`
-if it lacks file operations. Use the kit directory and the matching Echo
-`debug/deps` directory for those arguments. See [SDKs and lawpacks](../sdk-and-lawpacks/README.md)
+For an upgrade, choose a fresh output directory and set `DESK_PURE_TOOLCHAIN`
+to it. Keep the previous kit for releases pinned to its binaries. Select that
+kit again to run those releases. See [SDKs and lawpacks](../sdk-and-lawpacks/README.md)
 for the optional Studio bundles.
 
 Desk discovers the default folder automatically. Set `DESK_PURE_TOOLCHAIN` to an

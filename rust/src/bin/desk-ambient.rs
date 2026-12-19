@@ -1,9 +1,10 @@
 //! Native runner for Desk's programmatic ambient synthesizer.
 #![forbid(unsafe_code)]
 
+mod audio;
 use std::env;
 use std::fs;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 use std::sync::mpsc;
@@ -126,7 +127,7 @@ fn main() -> ExitCode {
     }
 
     if opts.loop_mode {
-        return run_loop(&mut engine, frames, opts.telemetry);
+        return run_loop(engine, opts.telemetry);
     }
 
     let wav = engine.render_wav(frames);
@@ -147,7 +148,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_loop(engine: &mut AmbientEngine, frames: usize, telemetry: bool) -> ExitCode {
+fn run_loop(mut engine: AmbientEngine, telemetry: bool) -> ExitCode {
     let (tx, rx) = mpsc::channel::<AmbientParams>();
     let base = engine.params();
     thread::spawn(move || {
@@ -163,96 +164,44 @@ fn run_loop(engine: &mut AmbientEngine, frames: usize, telemetry: bool) -> ExitC
         }
     });
 
-    let pid = std::process::id();
-    let path_a = env::temp_dir().join(format!("desk-ambient-{pid}-a.wav"));
-    let path_b = env::temp_dir().join(format!("desk-ambient-{pid}-b.wav"));
-    let mut use_a = true;
-
-    let initial_frames = engine.render_frames(frames);
-    let initial_wav = desk_core::ambient::wav::encode_stereo_wav(&initial_frames, SAMPLE_RATE);
-    if fs::write(&path_a, &initial_wav).is_err() {
-        return ExitCode::FAILURE;
-    }
-
-    let mut current_path = &path_a;
-    let mut current_telemetry = if telemetry {
-        Some(encode_telemetry(&initial_frames, engine.params()))
-    } else {
-        None
-    };
-
-    loop {
-        while let Ok(next_params) = rx.try_recv() {
-            engine.set_params(next_params);
-        }
-
-        let mut child = match Command::new("/usr/bin/afplay").arg(current_path).spawn() {
-            Ok(child) => child,
-            Err(err) => {
-                eprintln!("failed to spawn afplay: {err}");
-                let _ = fs::remove_file(&path_a);
-                let _ = fs::remove_file(&path_b);
-                return ExitCode::FAILURE;
+    // Send only the meter taps off the audio thread. Slow readers can miss a
+    // display update without interrupting the oscillator or delaying audio.
+    let (meters, updates) = mpsc::sync_channel::<([f64; 16], AmbientParams)>(2);
+    if telemetry {
+        thread::spawn(move || {
+            for (samples, params) in updates {
+                println!("{}", encode_telemetry(samples, params));
             }
-        };
-
-        if let Some(ref line) = current_telemetry {
-            let mut stdout = io::stdout().lock();
-            let _ = writeln!(stdout, "{line}");
-            let _ = stdout.flush();
-        }
-
-        // Pre-render the next phrase while the current one plays.
-        let next_path = if use_a { &path_b } else { &path_a };
-        let next_frames = engine.render_frames(frames);
-        let next_wav = desk_core::ambient::wav::encode_stereo_wav(&next_frames, SAMPLE_RATE);
-        if fs::write(next_path, &next_wav).is_err() {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = fs::remove_file(&path_a);
-            let _ = fs::remove_file(&path_b);
-            return ExitCode::FAILURE;
-        }
-        let next_telemetry = if telemetry {
-            Some(encode_telemetry(&next_frames, engine.params()))
-        } else {
-            None
-        };
-
-        match child.wait() {
-            Ok(status) if status.success() => {}
-            _ => {
-                let _ = fs::remove_file(&path_a);
-                let _ = fs::remove_file(&path_b);
-                return ExitCode::FAILURE;
+        });
+    }
+    let mut taps = [0.0; 16];
+    let mut offset = 0;
+    audio::play(move || {
+        if offset == 0 {
+            while let Ok(params) = rx.try_recv() {
+                engine.set_params(params);
             }
         }
-
-        use_a = !use_a;
-        current_path = next_path;
-        current_telemetry = next_telemetry;
-    }
+        let frame = engine.step_frame();
+        if telemetry
+            && offset % 128 == 0
+            && let Some(tap) = taps.get_mut(offset / 128)
+        {
+            *tap = f64::midpoint(frame.left, frame.right);
+        }
+        offset = (offset + 1) % 2205;
+        if telemetry && offset == 0 {
+            let _ = meters.try_send((taps, engine.params()));
+        }
+        frame
+    })
 }
 
-fn encode_telemetry(
-    frames: &[desk_core::ambient::wav::StereoFrame],
-    params: AmbientParams,
-) -> String {
-    // 20 Hz slices, 16 signed-byte samples per slice (spread across 512 frames so sub-bass waves show clearly).
-    let slice_frames = usize::try_from(SAMPLE_RATE).unwrap_or(44_100) / 20;
-    let slice_count = frames.len() / slice_frames.max(1);
-    let mut hex = String::with_capacity(slice_count * 32);
-    for slice_idx in 0..slice_count {
-        let base = slice_idx * slice_frames;
-        for tap in 0..16_usize {
-            let sample_idx = base + tap * 128;
-            let mono = frames
-                .get(sample_idx)
-                .map_or(0.0, |f| f64::midpoint(f.left, f.right));
-            let scaled = (mono.clamp(-1.0, 1.0) * 127.0).round();
-            let byte = quantize_u8_signed(scaled);
-            let _ = core::fmt::Write::write_fmt(&mut hex, format_args!("{byte:02x}"));
-        }
+fn encode_telemetry(samples: [f64; 16], params: AmbientParams) -> String {
+    let mut hex = String::with_capacity(32);
+    for mono in samples {
+        let byte = quantize_u8_signed((mono.clamp(-1.0, 1.0) * 127.0).round());
+        let _ = core::fmt::Write::write_fmt(&mut hex, format_args!("{byte:02x}"));
     }
     format!(
         "WAVE bpm={:.1} intensity={:.2} bass={:.2} space={:.2} brightness={:.2} tension={:.2} data={hex}",

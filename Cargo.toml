@@ -2,7 +2,7 @@
 name = "desk-core"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.97.1"
+rust-version = "1.100.1"
 license = "Apache-2.0"
 publish = false
 
@@ -27,6 +27,9 @@ studio-dsp = { git = "https://github.com/flyingrobots/studio", rev = "a400deeb57
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { version = "=0.2.130", default-features = false, features = ["std"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+cpal = "0.15.3"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

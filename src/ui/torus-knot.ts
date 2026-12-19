@@ -287,6 +287,7 @@ interface KnotSpeakerStatus {
   readonly speaking?: string | undefined;
   readonly working?: string | undefined;
   readonly queued?: string | undefined;
+  readonly raisedHands?: readonly string[] | undefined;
   readonly level: number;
 }
 
@@ -327,6 +328,27 @@ function meshForShape(shape: AgentProfile['shape'], index: number): BrailleMesh 
   if (shape === 'cinquefoil') return cinquefoil;
   if (shape === 'figure8') return figure8Mesh;
   return index === 0 ? knotMesh : index === 1 ? cinquefoil : figure8Mesh;
+}
+
+export function hitTestKittenSlot(
+  screenWidth: number,
+  screenHeight: number,
+  profiles: readonly AgentProfile[],
+  col: number,
+  row: number,
+): string | undefined {
+  const active = profiles.slice(0, 3);
+  if (active.length === 0) return undefined;
+  const slots = stageSlots(screenWidth, screenHeight, active.length);
+  for (let index = 0; index < active.length; index += 1) {
+    const slot = slots[index];
+    const profile = active[index];
+    if (slot === undefined || profile === undefined) continue;
+    if (col >= slot.left && col < slot.left + slot.width && row >= Math.max(0, slot.top - 1) && row <= slot.top + slot.height) {
+      return profile.id;
+    }
+  }
+  return undefined;
 }
 
 export function drawKittenStage(
@@ -375,11 +397,13 @@ export function drawKittenStage(
       line.fill({ char: ' ', fg: accent, bg: primary.bg }, 0, 0, text.length, 1, { fg: true, bg: true });
       screen.blit(line, slot.left + Math.max(0, Math.floor((slot.width - text.length) / 2)), slot.top + slot.height);
     }
+    const handRaised = status.raisedHands?.includes(profile.id) ?? false;
     const label = status.preparing === profile.id ? spinner
       : status.queued === profile.id ? '💬'
-        : status.replying === profile.id
-          ? agentFace(status.queued === undefined ? 'replying' : 'handoff', status.turn, profile.id, status.reactionAge)
-          : `@${profile.id}`;
+        : handRaised ? (slot.width >= profile.id.length + 4 ? `✋ @${profile.id}` : '✋')
+          : status.replying === profile.id
+            ? agentFace(status.queued === undefined ? 'replying' : 'handoff', status.turn, profile.id, status.reactionAge)
+            : `@${profile.id}`;
     if (!label || graphemeWidth(label) > slot.width) continue;
     const cells = graphemeWidth(label);
     const badge = stringToSurface(label, cells, 1);

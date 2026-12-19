@@ -1,3 +1,4 @@
+import { studioReply, type StudioAction } from './studio-bridge.js';
 import type { TickArtifactSink } from './echo-draft-engine.js';
 import { StringDecoder } from 'node:string_decoder';
 import type { CaptureInvocation, FrozenContext, InvocationObserver } from './invocation-capture.js';
@@ -7,10 +8,10 @@ import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
-import { appendChatMessage, chatLogPath, promptWithContext, readChatContext } from './node-chat.js';
+import { appendChatMessage, assemblePromptWithContext, bidPromptWithContext, chatLogPath, MAX_ARGUMENT_PROMPT_BYTES, readChatContext, searchChatHistory } from './node-chat.js';
 import { openPureTools, type PureTools } from './node-pure-tools.js';
-import { isToolCommand, toolRequest, TOOL_HELP } from './pure-tool-protocol.js';
-import { AGENT_OUTPUT_LIMIT, type AgentEvent, type AgentProfile, type Agents } from './agents.js';
+import { isToolCommand, object, toolRequest, TOOL_HELP } from './pure-tool-protocol.js';
+import { AGENT_OUTPUT_LIMIT, parseHandBid, type AgentBid, type AgentBidResult, type AgentEvent, type AgentProfile, type Agents } from './agents.js';
 import { syncKittensToWarp } from './kittens.js';
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -110,8 +111,9 @@ function startOpenAiAgent(
     if (delta === '') return;
     try {
       observer?.stdout(Buffer.from(delta));
-    } catch {
-      // Capture failure handled by aborting.
+    } catch (error) {
+      controller.abort();
+      throw error instanceof Error ? error : new Error('Invocation capture failed.');
     }
     responseBytes += Buffer.byteLength(delta);
     if (responseBytes > 96_000) throw new Error('LM Studio reply exceeded its limit.');
@@ -185,12 +187,18 @@ function startOpenAiAgent(
       }
       if (!cancelled) {
         closed = true;
-        emit({ type: 'agent.ended', response: response.join('') });
+        let outcome: string | undefined;
+        try { observer?.ended({ code: 0, signal: null, failure: outcome }); }
+        catch (captureError) { outcome = captureError instanceof Error ? captureError.message : 'Invocation capture failed.'; }
+        emit(outcome === undefined ? { type: 'agent.ended', response: response.join('') } : { type: 'agent.ended', error: outcome });
       }
     } catch (error) {
       if (!cancelled) {
         closed = true;
-        emit({ type: 'agent.ended', error: error instanceof Error ? error.message : 'LM Studio request failed.' });
+        let outcome = error instanceof Error ? error.message : 'LM Studio request failed.';
+        try { observer?.ended({ code: 1, signal: null, failure: outcome }); }
+        catch (captureError) { outcome = captureError instanceof Error ? captureError.message : 'Invocation capture failed.'; }
+        emit({ type: 'agent.ended', error: outcome });
       }
     }
   })();
@@ -310,7 +318,12 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
   };
 }
 
-function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocation): Agents['start'] {
+function startChatAgent(
+  path: string,
+  tools: PureTools,
+  capture?: CaptureInvocation,
+  sessionNonce?: string,
+): Agents['start'] {
   return (profile, prompt, emit, priorTurn, required = false) => {
     const turn = priorTurn ?? randomUUID();
     const agent = profile.id;
@@ -366,39 +379,151 @@ function startChatAgent(path: string, tools: PureTools, capture?: CaptureInvocat
       if (priorTurn === undefined) await appendChatMessage(path, { turn, role: 'user', agent, text: prompt });
       if (cancelled) return;
       const selected = recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn);
-      const session = await tools.chatSession(prompt, { agent, invocation });
+      const session = await tools.chatSession(prompt, { agent, invocation }, sessionNonce);
       if (cancelled) return;
-      const assembled = promptWithContext(prompt, selected, agent, priorTurn, required, session.capabilities);
-      const observer = capture === undefined || context === undefined ? undefined : capture({
-        id: invocation, turn, profile, prompt: Buffer.from(assembled),
-        context: { ...context, recent: context.recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn) },
-      });
-      child = startAgent(profile, assembled, (event) => {
-        if (cancelled) return;
-        if (event.type === 'agent.ended' && event.error) { reportError(new Error(event.error)); return; }
-        if (event.type !== 'agent.ended' || !event.response?.trim()) {
-          emit(event);
-          return;
-        }
-        const reply = event.response.trim();
-        if (reply.startsWith('DESK_TOOL ')) {
-          void session.finish(reply, { agent, invocation }, progress, cancellation.signal).then(publish).catch(reportError);
-          return;
-        }
-        if (reply === '[PASS]') {
-          if (required) {
-            emit({ type: 'agent.ended', error: 'The mentioned agent returned [PASS] instead of a reply.' });
+      const maxPromptBytes = profile.transport !== 'openai' && profile.input === 'argument'
+        ? MAX_ARGUMENT_PROMPT_BYTES
+        : undefined;
+      const buildPrompt = (reservedBytes = 0) => assemblePromptWithContext(
+        prompt, selected, agent, priorTurn, required, session.capabilities,
+        maxPromptBytes === undefined ? undefined : Math.max(0, maxPromptBytes - reservedBytes),
+      );
+      const initial = buildPrompt();
+      const filteredSources = context?.recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn);
+      const createObserver = (id: string, promptText: string, includedCount: number): InvocationObserver | undefined =>
+        capture === undefined || context === undefined || filteredSources === undefined ? undefined : capture({
+          id, turn, profile, prompt: Buffer.from(promptText),
+          context: {
+            ...context,
+            recent: filteredSources.slice(Math.max(0, filteredSources.length - includedCount)),
+          },
+        });
+      const searchNotes: {
+        readonly query: string;
+        readonly matches: Awaited<ReturnType<typeof searchChatHistory>>;
+        readonly instruction: string;
+      }[] = [];
+      const formatSearchNote = (entry: {
+        readonly query: string;
+        readonly matches: readonly unknown[];
+        readonly instruction: string;
+      }): string => '\n\nDESK_CHAT_SEARCH_RESULT '
+        + JSON.stringify({ query: entry.query, matches: entry.matches })
+        + entry.instruction;
+
+      const runWithPrompt = (currentPrompt: string, searchRemaining: number, activeObserver?: InvocationObserver): void => {
+        child = startAgent(profile, currentPrompt, (event) => {
+          if (cancelled) return;
+          if (event.type === 'agent.ended' && event.error) { reportError(new Error(event.error)); return; }
+          if (event.type !== 'agent.ended' || !event.response?.trim()) {
+            emit(event);
             return;
           }
-          void recordTurn('Pass', reply).then(() => appendChatMessage(path, { turn, role: 'assistant', agent, text: 'Declined to speak.', disposition: 'declined' }))
-            .then(() => emit({ type: 'agent.ended', declined: true }), reportError);
-          return;
-        }
-        const { display, spoken } = splitAgentReply(event.response);
-        const rendered = spoken ?? plainSpeech(display);
-        void recordTurn('Reply', display).then(() => appendChatMessage(path, { turn, role: 'assistant', agent, text: display, spoken: rendered }))
-          .then(() => emit({ ...event, response: display, spoken: rendered }), reportError);
-      }, observer);
+          const reply = event.response.trim();
+          if (reply === 'DESK_CHAT_SEARCH' || reply.startsWith('DESK_CHAT_SEARCH ')) {
+            if (searchRemaining <= 0) {
+              reportError(new Error('Agent exceeded the 2-search chat log limit.'));
+              return;
+            }
+            void (async () => {
+              let args: Record<string, unknown> | undefined;
+              try { args = object(JSON.parse(reply.slice('DESK_CHAT_SEARCH'.length).trim())); } catch { args = undefined; }
+              const query = typeof args?.['query'] === 'string' ? args['query'] : '';
+              const agentFilter = typeof args?.['agent'] === 'string' ? args['agent'] : undefined;
+              const limit = typeof args?.['limit'] === 'number' ? args['limit'] : undefined;
+              const matches = await searchChatHistory(path, {
+                query,
+                ...(agentFilter ? { agent: agentFilter } : {}),
+                ...(limit !== undefined ? { limit } : {}),
+              });
+              if (cancelled) return;
+              progress(`Searched chat log (${matches.length} ${matches.length === 1 ? 'match' : 'matches'})…`);
+              const nextRemaining = searchRemaining - 1;
+              const followUpInstruction = nextRemaining > 0
+                ? '\nNow answer the conversation normally without calling DESK_CHAT_SEARCH again unless needed.'
+                : '\nYour chat search allowance is exhausted. Answer the conversation directly without calling DESK_CHAT_SEARCH again.';
+              let followUpPrompt: string;
+              let followUpIncluded = initial.includedMessages;
+              if (maxPromptBytes !== undefined) {
+                const minBaseBytes = Buffer.byteLength(buildPrompt(maxPromptBytes).prompt, 'utf8');
+                const totalNoteBudget = Math.max(0, maxPromptBytes - minBaseBytes);
+                const emptyEntry = { query, matches: [] as typeof matches, instruction: followUpInstruction };
+                const serializePrior = (): string => searchNotes.map(formatSearchNote).join('');
+                while (Buffer.byteLength(serializePrior() + formatSearchNote(emptyEntry), 'utf8') > totalNoteBudget) {
+                  const donor = searchNotes.find((entry) => entry.matches.length > 0);
+                  if (donor === undefined) break;
+                  donor.matches.shift();
+                }
+                const priorNotes = serializePrior();
+                if (Buffer.byteLength(priorNotes + formatSearchNote(emptyEntry), 'utf8') > totalNoteBudget) {
+                  reportError(new Error('Chat search note exceeded the argument-transport prompt budget.'));
+                  return;
+                }
+                const boundedMatches: typeof matches = [];
+                for (let index = matches.length - 1; index >= 0; index -= 1) {
+                  const candidate = matches[index];
+                  if (candidate === undefined) continue;
+                  const trial = [candidate, ...boundedMatches];
+                  const trialNote = formatSearchNote({ query, matches: trial, instruction: followUpInstruction });
+                  if (Buffer.byteLength(priorNotes + trialNote, 'utf8') > totalNoteBudget) break;
+                  boundedMatches.unshift(candidate);
+                }
+                searchNotes.push({ query, matches: boundedMatches, instruction: followUpInstruction });
+                const allNotes = serializePrior();
+                const rebuilt = buildPrompt(Buffer.byteLength(allNotes, 'utf8'));
+                followUpPrompt = rebuilt.prompt + allNotes;
+                followUpIncluded = rebuilt.includedMessages;
+              } else {
+                followUpPrompt = currentPrompt + '\n\nDESK_CHAT_SEARCH_RESULT '
+                  + JSON.stringify({ query, matches })
+                  + followUpInstruction;
+              }
+              runWithPrompt(followUpPrompt, nextRemaining, createObserver(randomUUID(), followUpPrompt, followUpIncluded));
+            })().catch(reportError);
+            return;
+          }
+          if (reply.startsWith('DESK_TOOL ')) {
+            void session.finish(reply, { agent, invocation }, progress, cancellation.signal).then(publish).catch(reportError);
+            return;
+          }
+          if (reply === '[PASS]') {
+            if (required) {
+              emit({ type: 'agent.ended', error: 'The mentioned agent returned [PASS] instead of a reply.' });
+              return;
+            }
+            void recordTurn('Pass', reply).then(() => appendChatMessage(path, { turn, role: 'assistant', agent, text: 'Declined to speak.', disposition: 'declined' }))
+              .then(() => emit({ type: 'agent.ended', declined: true }), reportError);
+            return;
+          }
+          const studio = event.result || event.declined || event.error !== undefined
+            ? { display: event.response, actions: [] } : studioReply(event.response);
+          const { display, spoken } = splitAgentReply(studio.display);
+          const rendered = spoken ?? plainSpeech(display);
+          void (async () => {
+            let studioActions: readonly StudioAction[] = [];
+            let studioError: string | undefined;
+            try {
+              studioActions = await session.resolveStudio(studio.actions);
+            } catch (error) {
+              studioError = error instanceof Error ? error.message : 'Studio track could not load.';
+            }
+            if (cancelled) return;
+            await recordTurn('Reply', display);
+            await appendChatMessage(path, { turn, role: 'assistant', agent, text: display, spoken: rendered });
+            if (!cancelled) {
+              emit({
+                ...event,
+                response: display,
+                spoken: rendered,
+                studioActions,
+                ...(studioError === undefined ? {} : { studioError }),
+              });
+            }
+          })().catch(reportError);
+        }, activeObserver);
+      };
+
+      runWithPrompt(initial.prompt, 2, createObserver(invocation, initial.prompt, initial.includedMessages));
     }
 
     function reportError(error: unknown): void {
@@ -448,9 +573,70 @@ async function discoverOpenAiModels(profile: AgentProfile): Promise<AgentProfile
   }
 }
 
-export async function openAgents(capture?: CaptureInvocation, emitTick?: TickArtifactSink): Promise<Agents> {
+function bidChatAgent(path: string): NonNullable<Agents['bid']> {
+  return (profile, prompt, priorTurn): AgentBid => {
+    let cancelled = false;
+    let child: ReturnType<typeof startAgent> | undefined;
+    let resolveCancelled: ((result: AgentBidResult) => void) | undefined;
+    const promise = (async (): Promise<AgentBidResult> => {
+      const recent = await readChatContext(path);
+      if (cancelled) return { hand: false };
+      const selected = recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn);
+      const maxPromptBytes = profile.transport !== 'openai' && profile.input === 'argument'
+        ? MAX_ARGUMENT_PROMPT_BYTES
+        : undefined;
+      const assembled = bidPromptWithContext(prompt, selected, profile.id, maxPromptBytes);
+      return await new Promise<AgentBidResult>((resolve) => {
+        resolveCancelled = resolve;
+        if (cancelled) {
+          resolve({ hand: false });
+          return;
+        }
+        child = startAgent(profile, assembled, (event) => {
+          if (event.type !== 'agent.ended') return;
+          resolveCancelled = undefined;
+          if (cancelled) {
+            resolve({ hand: false });
+            return;
+          }
+          if (event.error !== undefined) {
+            resolve({ hand: false, error: event.error });
+            return;
+          }
+          resolve(parseHandBid(event.response ?? ''));
+        });
+      });
+    })().catch((error): AgentBidResult => cancelled
+      ? { hand: false }
+      : { hand: false, error: error instanceof Error ? error.message : 'Bid request failed.' });
+    return {
+      promise,
+      dispose() {
+        if (cancelled) return;
+        cancelled = true;
+        child?.dispose();
+        const finish = resolveCancelled;
+        resolveCancelled = undefined;
+        finish?.({ hand: false });
+      },
+    };
+  };
+}
+
+export async function openAgents(
+  capture?: CaptureInvocation,
+  emitTick?: TickArtifactSink,
+  options?: { readonly sessionNonce?: string },
+): Promise<Agents> {
   const tools = openPureTools(emitTick);
-  const start = startChatAgent(chatLogPath(), tools, capture);
+  const logPath = chatLogPath();
+  const start = startChatAgent(logPath, tools, capture, options?.sessionNonce);
+  const bid = bidChatAgent(logPath);
+  const recordUserTurn: NonNullable<Agents['recordUserTurn']> = async (prompt, agent = 'floor') => {
+    const turn = randomUUID();
+    await appendChatMessage(logPath, { turn, role: 'user', agent, text: prompt });
+    return turn;
+  };
   const toolShelf = () => tools.shelf();
   const xdg = process.env['XDG_CONFIG_HOME'];
   const root = xdg && isAbsolute(xdg) ? xdg : join(homedir(), '.config');
@@ -463,7 +649,7 @@ export async function openAgents(capture?: CaptureInvocation, emitTick?: TickArt
     if (defaultAgent !== undefined && (typeof defaultAgent !== 'string' || !profiles.some(({ id }) => id === defaultAgent))) {
       throw new Error('defaultAgent must name a configured profile.');
     }
-    const agents = { profiles, start, project: tools.project, toolShelf, ...(defaultAgent ? { defaultAgent } : {}) };
+    const agents = { profiles, start, bid, recordUserTurn, project: tools.project, toolShelf, ...(defaultAgent ? { defaultAgent } : {}) };
     try {
       await syncKittensToWarp(profiles, tools.project, randomUUID());
       return agents;
@@ -471,7 +657,7 @@ export async function openAgents(capture?: CaptureInvocation, emitTick?: TickArt
       return { ...agents, configError: 'Kitten sync failed. ' + (error instanceof Error ? error.message : 'Project unavailable.') };
     }
   } catch (error) {
-    if (configured === undefined && isObject(error) && error['code'] === 'ENOENT') return { profiles: [], start, project: tools.project, toolShelf };
-    return { profiles: [], start, project: tools.project, toolShelf, configError: `Agent configuration: ${error instanceof Error ? error.message : 'unavailable'}` };
+    if (configured === undefined && isObject(error) && error['code'] === 'ENOENT') return { profiles: [], start, bid, recordUserTurn, project: tools.project, toolShelf };
+    return { profiles: [], start, bid, recordUserTurn, project: tools.project, toolShelf, configError: `Agent configuration: ${error instanceof Error ? error.message : 'unavailable'}` };
   }
 }

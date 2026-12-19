@@ -1,5 +1,5 @@
 package std.files.program@1;
-use lawpack std.files@1 digest "sha256:1531161dc5fc6faac2cadc9c7c491775bd0ac2a6750f1e6eacf1d2cda59a8327" as files;
+use lawpack std.files@1 digest "sha256:50e2349b74aa22cd354e1208c428dc065aba19147f88f175ffb90e30be80b06b" as files;
 type Input = { anchor: Bytes<exact=32>, source: files.FileRef, destination: files.File, ancestry: files.Ancestry };
 intent fork(input: Input) returns files.Text
   profile files.graphEffects basis input.anchor budget <= files.budget

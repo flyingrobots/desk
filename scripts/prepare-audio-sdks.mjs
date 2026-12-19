@@ -32,7 +32,7 @@ export function prepareAudioSdks(kit) {
         operation: 'build',
         lawpack: 'lawpack.json',
       };
-      execFileSync(join(kit, 'amblicit'), [], {
+      execFileSync(join(kit, 'ambyte'), [], {
         cwd: stage,
         input: JSON.stringify(build) + '\n',
         timeout: 120_000,
