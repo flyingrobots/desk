@@ -124,3 +124,38 @@ for (const ending of ['json-length', 'json-error', '', 'data: {"error":{"message
     else assert.match(ended.error ?? '', /stream|interrupted/i);
   });
 }
+
+test('OpenAI capture stdout failure reports failure to both observer.ended and agent.ended', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'desk-openai-cap-'));
+  const env = { DESK_AGENTS_CONFIG: join(dir, 'agents.json'), DESK_CHAT_LOG: join(dir, 'log'), XDG_STATE_HOME: dir };
+  const previous = new Map(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end('data: {"choices":[{"delta":{"content":"hello"}}]}\n\ndata: [DONE]\n\n');
+  });
+  t.after(async () => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await new Promise(resolve => server.close(resolve));
+    await rm(dir, { recursive: true, force: true });
+  });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  await writeFile(env.DESK_AGENTS_CONFIG, JSON.stringify({ agents: [
+    { id: 'local', transport: 'openai', models: ['local'], baseUrl: 'http://127.0.0.1:' + server.address().port },
+  ] }));
+  let recordedOutcome;
+  const agents = await openAgents(() => ({
+    stdout() { throw new Error('disk full during capture'); },
+    stderr() {},
+    ended(outcome) { recordedOutcome = outcome; },
+  }));
+  const ended = await new Promise(resolve => agents.start(agents.profiles[0], 'hello', event => {
+    if (event.type === 'agent.ended') resolve(event);
+  }));
+  assert.match(ended.error ?? '', /disk full during capture/u);
+  assert.equal(recordedOutcome?.code, 1);
+  assert.match(recordedOutcome?.failure ?? '', /disk full during capture/u);
+});

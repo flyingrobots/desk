@@ -111,8 +111,9 @@ function startOpenAiAgent(
     if (delta === '') return;
     try {
       observer?.stdout(Buffer.from(delta));
-    } catch {
-      // Capture failure handled by aborting.
+    } catch (error) {
+      controller.abort();
+      throw error instanceof Error ? error : new Error('Invocation capture failed.');
     }
     responseBytes += Buffer.byteLength(delta);
     if (responseBytes > 96_000) throw new Error('LM Studio reply exceeded its limit.');
