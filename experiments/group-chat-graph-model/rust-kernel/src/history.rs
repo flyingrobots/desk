@@ -41,6 +41,7 @@ pub struct CutCheckpoint {
 }
 
 /// One append-only worldline branch inside [`ChatUniverse`].
+#[derive(Clone)]
 pub struct WorldlineBranch {
     /// Stable worldline identifier (`w0`, `w1`, …).
     pub worldline_id: String,
@@ -196,6 +197,8 @@ pub struct ChatUniverse {
     pub next_fork_number: u64,
     /// Active UI/query cursor `(worldline_id, cut_index)`.
     pub cursor: (String, usize),
+    /// Optional presentation-horizon cap on `w0` so reverse seeks never leak unearned future cuts.
+    pub w0_visible_cut_cap: Option<usize>,
 }
 
 impl ChatUniverse {
@@ -276,7 +279,34 @@ impl ChatUniverse {
             fork_log: Vec::new(),
             next_fork_number: 0,
             cursor: ("w0".to_owned(), 0),
+            w0_visible_cut_cap: None,
         })
+    }
+
+    /// Returns the highest visible cut index for `branch`, respecting `w0_visible_cut_cap` when set.
+    #[must_use]
+    pub fn visible_tip_cut_index(&self, branch: &WorldlineBranch) -> usize {
+        let full_tip = branch.cuts.len().saturating_sub(1);
+        if branch.worldline_id == "w0"
+            && let Some(cap) = self.w0_visible_cut_cap
+        {
+            return cap.min(full_tip);
+        }
+        full_tip
+    }
+
+    /// Drops all non-root (`!= "w0"`) branches for idempotent reverse-seeking across Scene 12's fork.
+    pub fn drop_counterfactual_branches(&mut self) {
+        self.branches.retain(|wl, _| wl == "w0");
+        self.fork_log.clear();
+        self.next_fork_number = 0;
+        if self.cursor.0 != "w0" {
+            let tip = self
+                .branches
+                .get("w0")
+                .map_or(0, |b| b.cuts.len().saturating_sub(1));
+            self.cursor = ("w0".to_owned(), tip);
+        }
     }
 
     /// Steps a recorded [`InputBatch`] on `batch.worldline_id`.

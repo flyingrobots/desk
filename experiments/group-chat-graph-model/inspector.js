@@ -641,11 +641,15 @@ function buildFootprintsInnerHtml(decision, footprints, selectedMatrixPair, stag
       let cellDetailHtml = "";
       if (activeCell) {
         const props = summarizeThreeProperties(activeCell);
+        const postureLabel =
+          activeCell.evidence_posture === "pre_admission_displacement"
+            ? "Pre-Admission Displacement"
+            : activeCell.evidence_posture || "declared";
         cellDetailHtml = `
           <div class="inspector-box" data-testid="matrix-cell-detail">
             <h4 class="inspector-box-title">
               <span>Selected Pair: <code>${esc(shortLabel(activeCell.candidate_a))} × ${esc(shortLabel(activeCell.candidate_b))}</code></span>
-              <span class="badge mono">${esc(activeCell.evidence_posture || "declared")}</span>
+              <span class="badge mono" data-testid="matrix-cell-posture">${esc(postureLabel)}</span>
             </h4>
             <table class="kv-table" data-testid="matrix-three-properties">
               <tbody>
@@ -705,7 +709,7 @@ function buildFootprintsInnerHtml(decision, footprints, selectedMatrixPair, stag
             ? `<span class="badge badge-primary">ACCEPTED</span> ${esc(d.effect_summary)}`
             : d.outcome === "refused_pre_tick"
               ? `<span class="badge badge-destructive">REFUSED (${esc(d.code)})</span> ${esc(d.detail)}`
-              : `<span class="badge badge-destructive">DISPLACED</span> ${esc(d.detail)}`;
+              : `<span class="badge badge-destructive" data-testid="pre-admission-displacement-badge">PRE-ADMISSION DISPLACEMENT</span> ${esc(d.detail)}`;
       }
       return `
         <tr>

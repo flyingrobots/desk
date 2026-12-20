@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
 use warp_core::{GraphStore, NodeId};
 
 use crate::cbor_atoms::{
@@ -17,7 +18,7 @@ use crate::schema::{
 };
 
 /// Materialized typed snapshot of the room read from `GraphStore` before or after a step.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomSnapshot {
     /// Room ID.
     pub room_id: String,
@@ -50,7 +51,7 @@ pub struct RoomSnapshot {
 }
 
 /// Decoded participant metadata.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParticipantInfo {
     /// Participant handle.
     pub participant_id: String,
@@ -65,7 +66,7 @@ pub struct ParticipantInfo {
 }
 
 /// Decoded transcript message metadata.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageInfo {
     /// Message ID (`m1`, …).
     pub message_id: String,
@@ -86,7 +87,7 @@ pub struct MessageInfo {
 }
 
 /// Decoded floor controller state.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FloorInfo {
     /// Monotonic epoch.
     pub epoch: u64,
@@ -109,7 +110,7 @@ pub struct FloorInfo {
 }
 
 /// Decoded live mention request node.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestInfo {
     /// Request ID.
     pub request_id: String,
@@ -126,7 +127,7 @@ pub struct RequestInfo {
 }
 
 /// Decoded active bid round node.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoundInfo {
     /// Round ID.
     pub round_id: String,
@@ -145,7 +146,7 @@ pub struct RoundInfo {
 }
 
 /// Decoded active bid slot node.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlotInfo {
     /// Slot ID.
     pub slot_id: String,
@@ -166,7 +167,7 @@ pub struct SlotInfo {
 }
 
 /// Decoded active floor lease node.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeaseInfo {
     /// Lease ID.
     pub lease_id: String,
@@ -191,7 +192,7 @@ pub struct LeaseInfo {
 }
 
 /// Decoded active generation invocation node.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvocationInfo {
     /// Invocation ID.
     pub invocation_id: String,

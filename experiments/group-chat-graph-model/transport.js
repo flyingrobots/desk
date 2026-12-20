@@ -21,6 +21,8 @@ const QUERY_CHAT_PROVENANCE = 0x4351_0005;
 const QUERY_CHAT_HISTORY = 0x4351_0006;
 const QUERY_CHAT_COMPARE = 0x4351_0007;
 const QUERY_CHAT_COLD_REPLAY = 0x4351_0008;
+const QUERY_CHAT_RAW_LEDGER = 0x4351_000a;
+const QUERY_CHAT_ENGINE_CONFLICT_CONTROL = 0x4351_000b;
 
 // Tunable presentation defaults (§2 — completely independent of WASM simulation logical_time_ms!)
 export const CINEMATIC_DURATIONS_MS = {
@@ -1113,6 +1115,10 @@ function renderCenterGraph({ playChoreography = false, forceCameraReframe = fals
     updateUnchangedRootCallout(null);
     renderExplanationBanner(state.graph?.step_choreography, null);
   }
+
+  if (toggleBtn) {
+    toggleBtn.textContent = state.graphView.getWindowToggleLabel();
+  }
 }
 
 function renderRightInspector() {
@@ -1958,6 +1964,8 @@ async function boot() {
         QUERY_CHAT_HISTORY,
         QUERY_CHAT_COMPARE,
         QUERY_CHAT_COLD_REPLAY,
+        QUERY_CHAT_RAW_LEDGER,
+        QUERY_CHAT_ENGINE_CONFLICT_CONTROL,
       },
       dispatchAppOp,
       observeHead,

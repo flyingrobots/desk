@@ -14,8 +14,9 @@ use crate::history::{ChatUniverse, CutDigestSummary, summarize_cut};
 use crate::ids::U64Str;
 use crate::protocol::{
     CompareQueryVars, CutQueryVars, QUERY_CHAT_COLD_REPLAY, QUERY_CHAT_COMPARE,
-    QUERY_CHAT_DECISION, QUERY_CHAT_FOOTPRINTS, QUERY_CHAT_GRAPH, QUERY_CHAT_HISTORY,
-    QUERY_CHAT_PROVENANCE, QUERY_CHAT_ROOM,
+    QUERY_CHAT_DECISION, QUERY_CHAT_ENGINE_CONFLICT_CONTROL, QUERY_CHAT_FOOTPRINTS,
+    QUERY_CHAT_GRAPH, QUERY_CHAT_HISTORY, QUERY_CHAT_PROVENANCE, QUERY_CHAT_RAW_LEDGER,
+    QUERY_CHAT_ROOM,
 };
 use crate::room_view::RoomSnapshot;
 
@@ -99,6 +100,14 @@ pub fn evaluate_query_bytes(
             let vars = parse_cut_vars(vars_bytes)?;
             let (wl, _) = resolve_cursor(universe, &vars);
             to_json_bytes(&universe.cold_replay_worldline(&wl)?)
+        }
+        QUERY_CHAT_RAW_LEDGER => {
+            let vars = parse_cut_vars(vars_bytes)?;
+            let (wl, cut_idx) = resolve_cursor(universe, &vars);
+            to_json_bytes(&build_raw_ledger_ground_truth(universe, &wl, cut_idx)?)
+        }
+        QUERY_CHAT_ENGINE_CONFLICT_CONTROL => {
+            to_json_bytes(&build_engine_conflict_control_view()?)
         }
         other => Err(KernelError::WireDecode {
             boundary: "query_id",
@@ -254,7 +263,7 @@ fn build_room_view(
         "worldline_label": branch.label,
         "cut_id": checkpoint.decision.cut_id,
         "cut_index": cut_index,
-        "tip_cut_index": branch.cuts.len().saturating_sub(1),
+        "tip_cut_index": universe.visible_tip_cut_index(branch),
         "logical_time_ms": checkpoint.decision.logical_time_ms,
         "echo_tick": checkpoint.decision.echo_tick_after,
         "state_root_hex": checkpoint.decision.post_root_hex,
@@ -1821,7 +1830,7 @@ fn build_history_dag(universe: &ChatUniverse) -> serde_json::Value {
                 "lane_row": lane_row_by_wl[wl_id],
                 "fork_origin": b.fork_origin,
                 "base_cut_index": b.base_cut_index,
-                "tip_cut_index": b.cuts.len().saturating_sub(1),
+                "tip_cut_index": universe.visible_tip_cut_index(b),
                 "is_active_worldline": universe.cursor.0 == *wl_id,
             }))
         })
@@ -1835,13 +1844,18 @@ fn build_history_dag(universe: &ChatUniverse) -> serde_json::Value {
             continue;
         };
         let lane_row = lane_row_by_wl[wl_id];
-        let tip_idx = branch.cuts.len().saturating_sub(1);
+        let tip_idx = universe.visible_tip_cut_index(branch);
         let start = if branch.fork_origin.is_some() {
             branch.base_cut_index.saturating_add(1)
         } else {
             0
         };
-        for cp in branch.cuts.get(start..).unwrap_or(&[]) {
+        let visible_slice = if start <= tip_idx {
+            branch.cuts.get(start..=tip_idx).unwrap_or(&[])
+        } else {
+            &[]
+        };
+        for cp in visible_slice {
             let cid = cp.decision.cut_id.clone();
             let cidx = cp.decision.cut_index;
             let is_cursor = universe.cursor.0 == *wl_id && universe.cursor.1 == cidx;
@@ -2160,14 +2174,20 @@ fn build_history_view(universe: &ChatUniverse) -> serde_json::Value {
         .branches
         .values()
         .map(|b| {
-            let cuts: Vec<CutDigestSummary> =
-                b.cuts.iter().map(|c| summarize_cut(&c.decision)).collect();
+            let tip = universe.visible_tip_cut_index(b);
+            let cuts: Vec<CutDigestSummary> = b
+                .cuts
+                .get(..=tip)
+                .unwrap_or(&[])
+                .iter()
+                .map(|c| summarize_cut(&c.decision))
+                .collect();
             serde_json::json!({
                 "worldline_id": b.worldline_id,
                 "label": b.label,
                 "fork_origin": b.fork_origin,
                 "base_cut_index": b.base_cut_index,
-                "tip_cut_index": b.cuts.len().saturating_sub(1),
+                "tip_cut_index": tip,
                 "cuts": cuts,
             })
         })
@@ -2178,4 +2198,151 @@ fn build_history_view(universe: &ChatUniverse) -> serde_json::Value {
         "cursor_cut_index": universe.cursor.1,
         "branches": branches,
     })
+}
+
+fn build_raw_ledger_ground_truth(
+    universe: &ChatUniverse,
+    worldline_id: &str,
+    cut_index: usize,
+) -> Result<serde_json::Value, KernelError> {
+    let (warp_state, checkpoint) = universe.restore_warp_state_at_cut(worldline_id, cut_index)?;
+    let store = warp_state
+        .store(&universe.warp_id)
+        .ok_or_else(|| KernelError::EngineFailure {
+            stage: "build_raw_ledger_ground_truth",
+            detail: "missing root GraphStore".to_owned(),
+        })?;
+    let room = RoomSnapshot::read_from_store(store, &universe.participant_ids)?;
+    let branch = universe.branches.get(worldline_id).ok_or_else(|| {
+        KernelError::UnknownWorldline {
+            worldline_id: worldline_id.to_owned(),
+        }
+    })?;
+
+    let mut non_accepted_candidates = Vec::new();
+    for cp in branch.cuts.get(..=cut_index).unwrap_or(&[]) {
+        for cand in &cp.decision.candidate_outcomes {
+            if !matches!(cand.disposition, CandidateDisposition::Accepted { .. }) {
+                non_accepted_candidates.push(serde_json::json!({
+                    "cut_id": cp.decision.cut_id,
+                    "cut_index": cp.decision.cut_index,
+                    "candidate": cand,
+                }));
+            }
+        }
+    }
+
+    Ok(serde_json::json!({
+        "worldline_id": worldline_id,
+        "cut_index": cut_index,
+        "cut_id": checkpoint.decision.cut_id,
+        "room": room,
+        "ledger": checkpoint.ledger_at_cut,
+        "non_accepted_candidates": non_accepted_candidates,
+    }))
+}
+
+fn build_engine_conflict_control_view() -> Result<serde_json::Value, KernelError> {
+    use crate::admission::run_engine_level_duplicate_bid_control;
+    use crate::evidence::{
+        InputBatch, IssuedWorkRequest, SubmissionEnvelope, SubmissionPayload,
+    };
+    use crate::fixtures::build_empty_universe;
+    use warp_core::{TickReceiptDisposition, TickReceiptRejection};
+
+    let mut scratch = build_empty_universe()?;
+    scratch.step_batch(
+        InputBatch {
+            batch_id: "eng-ctrl-m1".to_owned(),
+            worldline_id: "w0".to_owned(),
+            logical_time_ms: U64Str(100),
+            lease_jitter_ms: None,
+            submissions: vec![SubmissionEnvelope {
+                submission_id: "eng-ctrl-sub-m1".to_owned(),
+                ingress_ordinal: U64Str(1),
+                payload: SubmissionPayload::HumanPost {
+                    author_id: "james".to_owned(),
+                    text: "Engine scheduler FootprintConflict probe".to_owned(),
+                },
+            }],
+        },
+        false,
+    )?;
+    let open = scratch.step_batch(
+        InputBatch {
+            batch_id: "eng-ctrl-open".to_owned(),
+            worldline_id: "w0".to_owned(),
+            logical_time_ms: U64Str(1_600),
+            lease_jitter_ms: None,
+            submissions: Vec::new(),
+        },
+        false,
+    )?;
+    let (round_id, codex_slot_id, epoch) = open
+        .issued_work
+        .iter()
+        .find_map(|w| match w {
+            IssuedWorkRequest::SolicitBid {
+                round_id,
+                slot_id,
+                agent_id,
+                epoch,
+                ..
+            } if agent_id == "codex" => Some((round_id.clone(), slot_id.clone(), epoch.0)),
+            _ => None,
+        })
+        .ok_or_else(|| KernelError::EngineFailure {
+            stage: "build_engine_conflict_control_view",
+            detail: "missing codex slot".to_owned(),
+        })?;
+
+    let branch = scratch.branches.get_mut("w0").ok_or_else(|| {
+        KernelError::UnknownWorldline {
+            worldline_id: "w0".to_owned(),
+        }
+    })?;
+    let outcome = run_engine_level_duplicate_bid_control(
+        &mut scratch.engine,
+        &mut branch.frontier_state,
+        "w0",
+        &round_id,
+        &codex_slot_id,
+        "codex",
+        epoch,
+    )?;
+
+    let entries: Vec<serde_json::Value> = outcome
+        .receipt
+        .entries()
+        .iter()
+        .enumerate()
+        .map(|(idx, e)| {
+            let (disp_kind, rejection_kind) = match e.disposition {
+                TickReceiptDisposition::Applied => ("Applied", None),
+                TickReceiptDisposition::Rejected(rej) => (
+                    "Rejected",
+                    Some(match rej {
+                        TickReceiptRejection::FootprintConflict => "FootprintConflict".to_owned(),
+                        other => format!("{other:?}"),
+                    }),
+                ),
+            };
+            serde_json::json!({
+                "entry_index": idx,
+                "rule_name": "cmd/chat/record_bid",
+                "disposition": disp_kind,
+                "rejection": rejection_kind,
+                "blocked_by": outcome.receipt.blocked_by(idx),
+            })
+        })
+        .collect();
+
+    Ok(serde_json::json!({
+        "control": "native_scheduler_footprint_conflict/v1",
+        "round_id": round_id,
+        "conflicting_slot_id": codex_slot_id,
+        "conflicting_resource": format!("atom:slot:{round_id}:codex"),
+        "tx_id": U64Str(outcome.receipt.tx().value()),
+        "entries": entries,
+    }))
 }

@@ -452,6 +452,14 @@ pub fn step_worldline_batch(
 
     for cell in &mut pairwise_independence {
         if cell.classification != "unavailable_evidence" {
+            let a_displaced = outcomes.iter().any(|o| {
+                o.candidate_id == cell.candidate_a
+                    && matches!(o.disposition, CandidateDisposition::DisplacedByConflict { .. })
+            });
+            let b_displaced = outcomes.iter().any(|o| {
+                o.candidate_id == cell.candidate_b
+                    && matches!(o.disposition, CandidateDisposition::DisplacedByConflict { .. })
+            });
             let a_obs = observed_accesses
                 .iter()
                 .any(|r| r.candidate_id == cell.candidate_a && r.sound);
@@ -460,6 +468,8 @@ pub fn step_worldline_batch(
                 .any(|r| r.candidate_id == cell.candidate_b && r.sound);
             if a_obs && b_obs {
                 cell.evidence_posture = "declared_and_observed".to_owned();
+            } else if a_displaced || b_displaced {
+                cell.evidence_posture = "pre_admission_displacement".to_owned();
             }
         }
     }
