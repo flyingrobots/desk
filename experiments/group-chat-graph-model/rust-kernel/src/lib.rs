@@ -49,6 +49,8 @@ pub mod schema;
 pub mod trusted_causal;
 /// Encapsulated `TrustedRuntimeHost` + in-memory WAL two-worldline adapter (`A.1.1–A.1.5`).
 pub mod trusted_host;
+/// Pure standalone presentation evidence bundle verifier and out-of-band policy minting (`A.1.7`).
+pub mod verifier;
 
 use echo_wasm_abi::kernel_port::{
     DispatchResponse, ErrEnvelope, ObservationArtifact, ObservationAt, ObservationCoordinate,
@@ -504,6 +506,37 @@ pub fn recover_presentation_bundle_cbor(bundle_bytes: &[u8]) -> Result<String, J
     let (_, report) =
         portable_bundle::PresentationEvidenceBundleV1::decode_and_recover_read_only(bundle_bytes)
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Exports an honest Scene 04 `PresentationEvidenceBundleV1` (`Uint8Array`) in either prerequisite
+/// arrival order (`evidence_first == true`: `observeAward -> advanceTime`; `false`: `advanceTime -> observeAward`).
+///
+/// # Errors
+///
+/// Returns a JS string error if execution or canonical CBOR encoding fails.
+#[wasm_bindgen]
+pub fn export_honest_bundle_with_arrival_order_cbor(
+    session_id: &str,
+    evidence_first: bool,
+) -> Result<Uint8Array, JsValue> {
+    let bytes = verifier::build_honest_bundle_with_arrival_order(session_id, evidence_first)
+        .map_err(|e| JsValue::from_str(&e))?;
+    Ok(to_uint8array(&bytes))
+}
+
+/// Runs all 6 ordered Gate A.1 §6 verification checks inside a clean isolated WASM instance
+/// (**without** `init_chat()`, zero bridge, zero UI!) and returns the canonical `VerificationReportV1` JSON string.
+///
+/// # Errors
+///
+/// Returns a JS string error only if JSON report serialization fails.
+#[wasm_bindgen]
+pub fn verify_presentation_bundle_cbor(
+    policy_bytes: &[u8],
+    bundle_bytes: &[u8],
+) -> Result<String, JsValue> {
+    let report = verifier::verify_bundle_against_policy(policy_bytes, bundle_bytes);
     serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 

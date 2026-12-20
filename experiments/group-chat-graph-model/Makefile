@@ -44,6 +44,7 @@ traces:
 	rustup run "$(RUST_TOOLCHAIN)" cargo run $(CARGO_FLAGS) --release --manifest-path rust-kernel/Cargo.toml --bin headless -- --all > traces/headless.jsonl
 
 verify: build test traces
+	rustup run "$(RUST_TOOLCHAIN)" cargo build $(CARGO_FLAGS) --release --manifest-path rust-kernel/Cargo.toml --bin echo-presentation-verify
 	node ./verify-browser.mjs
 
 clean:

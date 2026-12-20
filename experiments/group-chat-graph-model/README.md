@@ -83,3 +83,29 @@ Completed two-worldline sessions (`W_chat` + `W_director` inside one private `wa
 _Table 5. Four-property cross-instance WAL portability contract and pinned `warp-core` `845b531` visibility seams._
 
 Separating these four properties ensures that read-only offline verification recovers original witnessed envelopes, provenance patches, and cross-worldline `CausalTickReceiptRef` parents directly from exported WAL records without overclaiming `fsync` durability or writer-resumption authority.
+
+## Standalone `echo-presentation-verify` CLI & Clean Browser Verifier
+
+The pure verification engine (`rust-kernel/src/verifier.rs`) has zero dependency edges to `bridge.rs`, `GroupChatKernel`, or any browser UI state, and compiles into both the native `echo-presentation-verify` CLI (`rust-kernel/src/bin/echo-presentation-verify.rs`) and the isolated WebAssembly entry point `verify_presentation_bundle_cbor(policy_bytes, bundle_bytes)`. External verification policies (`desk.exp.verification_policy/v1`) are minted out of band from pinned `chat_contract_package` and `director_contract_package` digests, canonical genesis constructors, explicit `RoundSelectorV1` rules, and an independent chat-only reference host (`TrustedGateA1Host::boot_chat_only_control()`), never from an untrusted bundle manifest or bridge output.
+
+```bash
+cargo run --locked --release --manifest-path rust-kernel/Cargo.toml --bin echo-presentation-verify -- \
+  mint-policy --session-id a1-7-verify --out traces/trusted/run-policy.cbor
+cargo run --locked --release --manifest-path rust-kernel/Cargo.toml --bin echo-presentation-verify -- \
+  verify --policy traces/trusted/run-policy.cbor --bundle traces/bundles/honest --json
+```
+
+_Listing 1.Runnable out-of-band policy minting and offline bundle verification commands._
+
+| Check | Invariant Verified | Failure Verdict |
+| --- | --- | --- |
+| **1. `policy_and_manifest_compatibility`** | Strips `optional_bridge_diagnostics`, checks schema/Echo revision compatibility, and compares contract package digests, genesis roots, cue window, and `RoundSelectorV1` against `TrustedVerificationPolicyV1`. | `UNSUPPORTED` on unknown schema/revision; `REJECTED` on field mismatch. |
+| **2. `original_wal_recovery_and_ack_coverage`** | Evaluates WAL structural validity, host ACK coverage, and original-WAL semantic restoration (`decode_and_recover_read_only`). | `INCOMPLETE` on truncated/missing retained envelopes or state deltas; `REJECTED` on checksum/LSN/ACK corruption. |
+| **3. `independent_chat_cold_reexecution`** | Re-executes every `W_chat` tick's witnessed `IngressEnvelope`s on a fresh standalone `Engine` from trusted genesis, verifying patch and `state_root` parity separately from WAL patch replay. | `REJECTED` on patch or `state_root` divergence. |
+| **4. `cross_worldline_parent_and_award_law`** | Verifies `W_director`'s `observeAward` entry carries `IngressCausalParent::TickReceipt`, resolves that `176`-byte `CausalTickReceiptRef` in `W_chat`'s `causal_receipt_history`, re-evaluates `derive_floor_award` and round selector ordinal (`3`), and checks canonical CBOR byte equality against the claimed award. | `REJECTED` on missing parent, wrong round/room, or lying payload (`expected: "codex"`, `observed: "agy"`). |
+| **5. `independent_director_reexecution_and_dependency`** | Re-executes `W_director` disconnected from `W_chat`, inspects `RuleExecutor::observed` footprints across both prerequisite arrival orders (`evidence_before_due_time` and `due_time_before_evidence`), and runs a counterfactual omission replay proving `FocusSlot` remains `None` without `observeAward`. | `REJECTED` on replay divergence or missing read/write dependency. |
+| **6. `historical_anchor_authenticity`** | Compares `W_chat`'s tip `(frontier_tick, state_root, commit_hash)` against the policy's out-of-band historical anchor. | `INCOMPLETE` when policy omits historical anchors; `REJECTED` on an altered second run. |
+
+_Table 6. Six ordered offline verification checks in `echo-presentation-verify` (`exit 0` iff `VERIFIED`)._
+
+Running the exact same canonical policy and stripped bundle bytes through `echo-presentation-verify` and an isolated browser WebAssembly page (without `init_chat()`) produces field-for-field identical `VerificationReportV1` JSON verdicts.
