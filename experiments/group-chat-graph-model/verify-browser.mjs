@@ -849,6 +849,201 @@ async function main() {
         worldline_swimlanes_and_fit_verified: true,
       };
 
+      // 3i. Progressive Non-Spoiler Stage Reveal, Overlay-Safe Camera Bounds, & Presentation Mode (~70% Graph + Slide-In Inspector)
+      await page.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        dbg.loadNamedScenario("wallet");
+        const pbSel = document.querySelector('[data-testid="playback-mode-select"]');
+        pbSel.value = "cinematic";
+        pbSel.dispatchEvent(new Event("change"));
+        dbg.setCinematicSpeedScale(1.0);
+      });
+      await page.click('[data-testid="graph-tab-room"]');
+      await page.click('[data-testid="cam-mode-follow"]');
+      // Ensure inspector is in Auto-Follow mode (not pinned)
+      const wasPinned = await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.getStateSummary().inspectorPinned);
+      if (wasPinned) {
+        await page.click('[data-testid="btn-pin-inspector"]');
+      }
+
+      // (i) Stage 1/7 of w0@c16 (bid_resolution): must NOT spoil winner or materialize winning lease early,
+      //     while keeping committed evidence accessible via <details data-testid="committed-evidence-accessible">!
+      await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.seekCut("w0", 16, true));
+      await page.waitForTimeout(70); // inside Stage 1/7 (each stage ~428 ms)
+      const stage1Check = await page.evaluate(() => {
+        const summary = window.__ECHO_CHAT_DEBUG__.getStateSummary();
+        const headline = document.getElementById("explanation-headline")?.textContent || "";
+        const leaseNode = document.querySelector('#graph-svg g.graph-node[data-node-id="lease:w0-lease-3"]');
+        const topAwardBox = document.querySelector('#inspector-content > [data-testid="award-lease-box"]');
+        const committedDrawer = document.querySelector('[data-testid="committed-evidence-accessible"]');
+        return {
+          stageIndex: summary.activeStageProgress?.stageIndex,
+          headline,
+          leaseHiddenOnGraph: leaseNode?.getAttribute("data-stage-hidden") === "true",
+          topBoxText: topAwardBox?.textContent || "",
+          hasProgressivePendingNote: Boolean(
+            topAwardBox?.querySelector('[data-testid="progressive-lease-pending"]')
+          ),
+          committedDrawerExists: Boolean(committedDrawer),
+          committedDrawerHasWinner: (committedDrawer?.textContent || "").includes("Winner"),
+          committedDrawerHasLease: (committedDrawer?.textContent || "").includes("w0-lease-3"),
+        };
+      });
+      assert.equal(stage1Check.stageIndex, 1, "Must inspect active Stage 1/7 of bid_resolution");
+      assert.equal(
+        stage1Check.headline.toLowerCase().includes("codex won"),
+        false,
+        `Stage 1/7 explanation banner must not spoil winner, got: ${stage1Check.headline}`
+      );
+      assert.equal(
+        stage1Check.leaseHiddenOnGraph,
+        true,
+        "Winning FloorLease node must stay unmaterialized on graph during Stage 1/7"
+      );
+      assert.equal(stage1Check.hasProgressivePendingNote, true);
+      assert.equal(
+        stage1Check.topBoxText.includes("Winner"),
+        false,
+        "Progressive score breakdown table must not reveal Winner at Stage 1/7"
+      );
+      assert.equal(
+        stage1Check.committedDrawerExists &&
+          stage1Check.committedDrawerHasWinner &&
+          stage1Check.committedDrawerHasLease,
+        true,
+        "Committed Echo evidence must remain accessible mid-stage via committed-evidence-accessible disclosure"
+      );
+
+      // Settle w0@c16 and confirm full winner & lease appear once choreography completes
+      await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.refresh());
+      const settled16Check = await page.evaluate(() => ({
+        headline: document.getElementById("explanation-headline")?.textContent || "",
+        leaseHidden: document
+          .querySelector('#graph-svg g.graph-node[data-node-id="lease:w0-lease-3"]')
+          ?.getAttribute("data-stage-hidden"),
+        topBoxHasWinner: (
+          document.querySelector('#inspector-content > [data-testid="award-lease-box"]')?.textContent || ""
+        ).includes("Winner"),
+      }));
+      assert.ok(settled16Check.headline.toLowerCase().includes("codex won"));
+      assert.equal(settled16Check.leaseHidden, null);
+      assert.equal(settled16Check.topBoxHasWinner, true);
+
+      // (ii) Overlay-safe camera viewport bounds: focal nodes at w0@c19 (where BOTH top #choreography-hud
+      //      AND bottom #unchanged-root-callout are visible!) must never be obscured by either overlay!
+      await page.selectOption('[data-testid="playback-mode-select"]', "instant");
+      await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.seekCut("w0", 19, false));
+      await page.click('[data-testid="cam-mode-follow"]');
+      const overlayClearanceAt19 = await page.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        const g = dbg.observeQuery("w0", dbg.queries.QUERY_CHAT_GRAPH, {
+          worldline_id: "w0",
+          cut_index: 19,
+        });
+        const hudRect = document.getElementById("choreography-hud").getBoundingClientRect();
+        const calloutRect = document.getElementById("unchanged-root-callout").getBoundingClientRect();
+        const focalIds = g.step_choreography.focal_node_ids || [];
+        const checked = [];
+        for (const fid of focalIds) {
+          const el = document.querySelector(`#graph-svg g.graph-node[data-node-id="${fid}"]`);
+          if (!el) continue;
+          const r = el.querySelector("rect.node-rect").getBoundingClientRect();
+          checked.push({
+            id: fid,
+            top: r.top,
+            bottom: r.bottom,
+            clearsHud: r.top >= hudRect.bottom - 1,
+            clearsCallout: r.bottom <= calloutRect.top + 1,
+          });
+        }
+        return {
+          hudBottom: hudRect.bottom,
+          calloutTop: calloutRect.top,
+          checked,
+        };
+      });
+      assert.ok(overlayClearanceAt19.checked.length > 0);
+      for (const item of overlayClearanceAt19.checked) {
+        assert.equal(
+          item.clearsHud,
+          true,
+          `Focal node ${item.id} top (${item.top}) obscured by top HUD bottom (${overlayClearanceAt19.hudBottom})`
+        );
+        assert.equal(
+          item.clearsCallout,
+          true,
+          `Focal node ${item.id} bottom (${item.bottom}) obscured by bottom callout top (${overlayClearanceAt19.calloutTop})`
+        );
+      }
+
+      // (iii) Presentation Mode (`v`): collapses transcript, minimizes toolbar, hides inspector on routine cuts,
+      //       and slides inspector in on relevant cuts giving the graph ~70% of viewport width!
+      await page.keyboard.press("v");
+      await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.seekCut("w0", 1, false)); // routine human_post
+      const presQuietCheck = await page.evaluate(() => {
+        const s = window.__ECHO_CHAT_DEBUG__.getStateSummary();
+        const txW = document.getElementById("left-transcript-pane").getBoundingClientRect().width;
+        const inspW = document.getElementById("right-inspector-pane").getBoundingClientRect().width;
+        const graphW = document.getElementById("center-graph-pane").getBoundingClientRect().width;
+        const toast = document.getElementById("presentation-msg-toast");
+        return {
+          presentationMode: s.presentationMode,
+          presInspectorOpen: s.presInspectorOpen,
+          txW,
+          inspW,
+          graphRatio: graphW / window.innerWidth,
+          toastVisible: toast && !toast.hidden,
+          toastText: toast?.textContent || "",
+        };
+      });
+      assert.equal(presQuietCheck.presentationMode, true);
+      assert.equal(presQuietCheck.txW, 0, "Transcript pane must collapse in Presentation Mode");
+      assert.equal(presQuietCheck.presInspectorOpen, false, "Inspector must stay tucked away on quiet setup cuts");
+      assert.equal(presQuietCheck.inspW, 0);
+      assert.ok(presQuietCheck.graphRatio >= 0.94, `Expected full-width graph on quiet cut, got ${presQuietCheck.graphRatio}`);
+      assert.equal(presQuietCheck.toastVisible, true);
+      assert.ok(presQuietCheck.toastText.includes("Hey, what's up?"));
+
+      // Step to high-contention Floor Arbitration cut w0@c16 in Cinematic mode -> Inspector slides in (~70% / ~30%)!
+      await page.selectOption('[data-testid="playback-mode-select"]', "cinematic");
+      await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.seekCut("w0", 16, true));
+      await page.waitForTimeout(980); // capture mid-arbitration Stage 3/7 ("Apply -20 recency penalty")!
+      const presActiveCheck = await page.evaluate(() => {
+        const s = window.__ECHO_CHAT_DEBUG__.getStateSummary();
+        const txW = document.getElementById("left-transcript-pane").getBoundingClientRect().width;
+        const graphW = document.getElementById("center-graph-pane").getBoundingClientRect().width;
+        const inspW = document.getElementById("right-inspector-pane").getBoundingClientRect().width;
+        return {
+          presInspectorOpen: s.presInspectorOpen,
+          txW,
+          graphRatio: graphW / (graphW + inspW),
+          viewportGraphRatio: graphW / window.innerWidth,
+          stageIndex: s.activeStageProgress?.stageIndex,
+        };
+      });
+      assert.equal(presActiveCheck.presInspectorOpen, true, "Inspector must slide in automatically on relevant contention cuts");
+      assert.equal(presActiveCheck.txW, 0);
+      assert.ok(
+        presActiveCheck.graphRatio >= 0.66 && presActiveCheck.graphRatio <= 0.74,
+        `Expected ~70% graph width share when inspector slides in, got ${presActiveCheck.graphRatio}`
+      );
+      await page.screenshot({
+        path: path.join(screenshotsDir, "07-presentation-mode-progressive-arbitration.png"),
+        fullPage: false,
+      });
+
+      // Exit Presentation Mode cleanly before keyboard-isolation & mobile checks
+      await page.keyboard.press("v");
+      await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.refresh());
+      assert.equal(
+        await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.getStateSummary().presentationMode),
+        false
+      );
+
+      report.cinematic_invariants.progressive_non_spoiler_reveal = true;
+      report.cinematic_invariants.overlay_safe_camera_bounds = true;
+      report.cinematic_invariants.presentation_mode_70pct_and_slide_in = true;
+
       // Keyboard input isolation + Mobile 390x844 overflow check
       const cutBeforeInput = await page.textContent('[data-testid="coord-cut"]');
       await page.focus('[data-testid="composer-input"]');

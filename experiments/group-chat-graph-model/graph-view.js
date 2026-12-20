@@ -151,6 +151,23 @@ export class GraphWorkbenchView {
       });
 
     this.svg.call(this.zoom);
+
+    if (typeof ResizeObserver !== "undefined") {
+      let rafId = 0;
+      this.resizeObserver = new ResizeObserver(() => {
+        if (rafId) cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          if (this.cameraMode !== "free" && this.lastPositioned) {
+            this.applyCameraForPositioned(this.lastPositioned, {
+              animate: false,
+              forceReframe: true,
+            });
+          }
+        });
+      });
+      this.resizeObserver.observe(this.svgEl);
+    }
   }
 
   killCameraTween() {
@@ -167,6 +184,9 @@ export class GraphWorkbenchView {
     }
     this.haloLayer.selectAll("*").remove();
     this.stageCardLayer.selectAll("*").remove();
+    if (this.nodeLayer && this.edgeLayer) {
+      this.setHiddenNodeIds(new Set());
+    }
   }
 
   settleImmediately() {
@@ -301,13 +321,75 @@ export class GraphWorkbenchView {
     };
   }
 
+  getUsableViewport(positioned = null) {
+    const rect = this.svgEl.getBoundingClientRect?.();
+    const viewW = (rect && rect.width > 0 ? rect.width : this.svgEl.clientWidth) || 720;
+    const viewH = (rect && rect.height > 0 ? rect.height : this.svgEl.clientHeight) || 460;
+    const svgTop = rect ? rect.top : 0;
+    const svgBottom = rect ? rect.bottom : viewH;
+
+    let topInset = 12;
+    let bottomInset = 12;
+    const leftInset = 12;
+    const rightInset = 12;
+
+    const hudEl = document.getElementById("choreography-hud");
+    if (hudEl && !hudEl.hidden) {
+      const hr = hudEl.getBoundingClientRect();
+      if (hr.height > 0) {
+        topInset = Math.max(topInset, hr.bottom - svgTop + 14);
+      }
+    } else if (positioned?.expectHudOverlay) {
+      topInset = Math.max(topInset, 58);
+    }
+
+    const calloutEl = document.getElementById("unchanged-root-callout");
+    if (calloutEl && !calloutEl.hidden) {
+      const cr = calloutEl.getBoundingClientRect();
+      if (cr.height > 0) {
+        bottomInset = Math.max(bottomInset, svgBottom - cr.top + 14);
+      }
+    } else if (positioned?.expectBottomCallout) {
+      bottomInset = Math.max(bottomInset, 72);
+    }
+
+    const toastEl = document.getElementById("presentation-msg-toast");
+    if (toastEl && !toastEl.hidden) {
+      const tr = toastEl.getBoundingClientRect();
+      if (tr.height > 0) {
+        bottomInset = Math.max(bottomInset, svgBottom - tr.top + 12);
+      }
+    }
+
+    // Prevent insets from collapsing usable height on very short viewports
+    if (topInset + bottomInset > viewH * 0.52) {
+      const scaleDown = (viewH * 0.52) / (topInset + bottomInset);
+      topInset *= scaleDown;
+      bottomInset *= scaleDown;
+    }
+
+    const safeLeft = leftInset;
+    const safeRight = Math.max(safeLeft + 120, viewW - rightInset);
+    const safeTop = topInset;
+    const safeBottom = Math.max(safeTop + 120, viewH - bottomInset);
+
+    return {
+      viewW,
+      viewH,
+      left: safeLeft,
+      top: safeTop,
+      right: safeRight,
+      bottom: safeBottom,
+      width: safeRight - safeLeft,
+      height: safeBottom - safeTop,
+    };
+  }
+
   applyCameraForPositioned(positioned, { animate = true, forceReframe = false } = {}) {
     if (this.cameraMode === "free") {
       return;
     }
-    const rect = this.svgEl.getBoundingClientRect?.();
-    const viewW = (rect && rect.width > 0 ? rect.width : this.svgEl.clientWidth) || 720;
-    const viewH = (rect && rect.height > 0 ? rect.height : this.svgEl.clientHeight) || 460;
+    const safe = this.getUsableViewport(positioned);
     const allItems = [
       ...(positioned.swimlanes || []).map((lane) => ({
         x: 8,
@@ -318,6 +400,7 @@ export class GraphWorkbenchView {
       ...(positioned.laneHeaders || []),
       ...positioned.nodes,
       ...positioned.overlays,
+      ...(positioned.stageCards || []),
     ];
     const allBox = this.computeBoundingBox(allItems);
     if (!allBox) {
@@ -325,47 +408,55 @@ export class GraphWorkbenchView {
     }
 
     if (this.cameraMode === "fit") {
-      const pad = 28;
-      const k = Math.min(
-        1.16,
-        Math.max(
-          0.05,
-          Math.min((viewW - pad * 2) / allBox.width, (viewH - pad * 2) / allBox.height)
-        )
-      );
-      const tx = (viewW - allBox.width * k) / 2 - allBox.minX * k;
-      const ty = (viewH - allBox.height * k) / 2 - allBox.minY * k;
+      const pad = 20;
+      const availW = Math.max(80, safe.width - pad * 2);
+      const availH = Math.max(80, safe.height - pad * 2);
+      const k = Math.min(1.16, Math.max(0.05, Math.min(availW / allBox.width, availH / allBox.height)));
+      const tx = safe.left + (safe.width - allBox.width * k) / 2 - allBox.minX * k;
+      const ty = safe.top + (safe.height - allBox.height * k) / 2 - allBox.minY * k;
       this.tweenCameraTo({ x: tx, y: ty, k }, animate);
       return;
     }
 
-    // `follow` mode: frame focal items with minimum readable node scale & hysteresis
+    // `follow` mode: frame focal items + halo badge clearance strictly inside overlay-safe viewport!
     const focalSet = new Set(positioned.focalIds || []);
     let focalItems = [
       ...positioned.nodes.filter((n) => focalSet.has(n.id)),
       ...positioned.overlays,
+      ...(positioned.stageCards || []),
     ];
     if (focalItems.length === 0) {
       focalItems = positioned.nodes.slice(-4);
     }
 
-    const box = this.computeBoundingBox(focalItems) || allBox;
-    const idealKRaw = Math.min(
-      (viewW - FOLLOW_PAD * 2) / box.width,
-      (viewH - FOLLOW_PAD * 2) / box.height
-    );
-    const k = Math.min(MAX_FOLLOW_SCALE, Math.max(MIN_FOLLOW_SCALE, idealKRaw));
+    const rawFocalBox = this.computeBoundingBox(focalItems) || allBox;
+    // Account for halo border (+10px) and top halo pill (-18px above node.y)
+    const box = {
+      minX: rawFocalBox.minX - 10,
+      minY: rawFocalBox.minY - 20,
+      maxX: rawFocalBox.maxX + 10,
+      maxY: rawFocalBox.maxY + 10,
+      width: Math.max(1, rawFocalBox.width + 20),
+      height: Math.max(1, rawFocalBox.height + 30),
+    };
+
+    const pad = 26;
+    const availW = Math.max(100, safe.width - pad * 2);
+    const availH = Math.max(100, safe.height - pad * 2);
+    const idealKRaw = Math.min(availW / box.width, availH / box.height);
+    const minReadableFitK = Math.min(MIN_FOLLOW_SCALE, Math.max(0.5, idealKRaw));
+    const k = Math.min(MAX_FOLLOW_SCALE, Math.max(minReadableFitK, idealKRaw));
 
     if (
       !forceReframe &&
-      this.currentTransform.k >= MIN_FOLLOW_SCALE &&
+      this.currentTransform.k >= minReadableFitK &&
       this.currentTransform.k <= MAX_FOLLOW_SCALE
     ) {
       const cur = this.currentTransform;
-      const visMinX = (HYSTERESIS_INNER_MARGIN - cur.x) / cur.k;
-      const visMinY = (HYSTERESIS_INNER_MARGIN - cur.y) / cur.k;
-      const visMaxX = (viewW - HYSTERESIS_INNER_MARGIN - cur.x) / cur.k;
-      const visMaxY = (viewH - HYSTERESIS_INNER_MARGIN - cur.y) / cur.k;
+      const visMinX = (safe.left + HYSTERESIS_INNER_MARGIN - cur.x) / cur.k;
+      const visMinY = (safe.top + HYSTERESIS_INNER_MARGIN - cur.y) / cur.k;
+      const visMaxX = (safe.right - HYSTERESIS_INNER_MARGIN - cur.x) / cur.k;
+      const visMaxY = (safe.bottom - HYSTERESIS_INNER_MARGIN - cur.y) / cur.k;
       const fitsInside =
         box.minX >= visMinX &&
         box.minY >= visMinY &&
@@ -379,8 +470,10 @@ export class GraphWorkbenchView {
 
     const cx = (box.minX + box.maxX) / 2;
     const cy = (box.minY + box.maxY) / 2;
-    const tx = viewW / 2 - cx * k;
-    const ty = viewH / 2 - cy * k;
+    const safeCenterX = (safe.left + safe.right) / 2;
+    const safeCenterY = (safe.top + safe.bottom) / 2;
+    const tx = safeCenterX - cx * k;
+    const ty = safeCenterY - cy * k;
     this.tweenCameraTo({ x: tx, y: ty, k }, animate);
   }
 
@@ -557,10 +650,24 @@ export class GraphWorkbenchView {
       collapsedIds.has(id) && collapsedGroupNode ? collapsedGroupNode.id : id
     );
 
+    const stageCards = [];
+    if (stepChoreo?.event_class === "bid_resolution" && stepChoreo?.arbitration_card) {
+      const rowCount = (stepChoreo.arbitration_card.rows || []).length;
+      stageCards.push({ x: 760, y: -34, w: 288, h: 52 + rowCount * 22 });
+    } else if (
+      stepChoreo?.event_class === "stale_completion_refusal" &&
+      stepChoreo?.refusal_card
+    ) {
+      stageCards.push({ x: 536, y: 184, w: 268, h: 84 });
+    }
+
     return {
       nodes: finalNodes,
       edges: finalEdges,
       overlays,
+      stageCards,
+      expectHudOverlay: Boolean(stepChoreo && stepChoreo.event_class !== "genesis"),
+      expectBottomCallout: stepChoreo?.event_class === "stale_completion_refusal",
       laneHeaders: [],
       swimlanes: [],
       focalIds,
@@ -920,6 +1027,8 @@ export class GraphWorkbenchView {
       .attr("data-edge-from", (e) => e.from)
       .attr("data-edge-to", (e) => e.to)
       .attr("data-edge-kind", (e) => e.kind)
+      .attr("data-stage-hidden", null)
+      .style("pointer-events", null)
       .style("opacity", (e) => (e.retired ? 0.55 : 1));
 
     edgeJoin
@@ -1032,6 +1141,8 @@ export class GraphWorkbenchView {
     nodeJoin
       .attr("data-node-id", (d) => d.id)
       .attr("data-retired", (d) => (d.retired ? "true" : null))
+      .attr("data-stage-hidden", null)
+      .style("pointer-events", null)
       .style("opacity", (d) => (d.retired ? 0.72 : d.receded ? 0.84 : 1))
       .on("click", (_, d) => {
         if (d.kind === "collapsed_transcript") {
@@ -1222,7 +1333,7 @@ export class GraphWorkbenchView {
       return;
     }
     const x = 760;
-    const y = 18;
+    const y = -34;
     const rows = arb.rows || [];
     const cardH = 52 + rows.length * 22;
     const g = this.stageCardLayer
@@ -1345,6 +1456,29 @@ export class GraphWorkbenchView {
       );
   }
 
+  setHiddenNodeIds(hiddenSet) {
+    this.nodeLayer
+      .selectAll("g.graph-node")
+      .attr("data-stage-hidden", (d) => (hiddenSet.has(d.id) ? "true" : null))
+      .style("opacity", (d) => {
+        if (hiddenSet.has(d.id)) return 0;
+        if (d.retired) return 0.72;
+        if (d.receded) return 0.84;
+        return 1;
+      })
+      .style("pointer-events", (d) => (hiddenSet.has(d.id) ? "none" : null));
+
+    this.edgeLayer
+      .selectAll("g.graph-edge-item")
+      .attr("data-stage-hidden", (e) =>
+        hiddenSet.has(e.from) || hiddenSet.has(e.to) ? "true" : null
+      )
+      .style("opacity", (e) => (hiddenSet.has(e.from) || hiddenSet.has(e.to) ? 0 : 1))
+      .style("pointer-events", (e) =>
+        hiddenSet.has(e.from) || hiddenSet.has(e.to) ? "none" : null
+      );
+  }
+
   playStepChoreography(graphPayload, footprintsPayload, decisionPayload, durationMs, hudCallbacks) {
     this.killStepTimeline();
     this.lastGraphData = graphPayload;
@@ -1438,11 +1572,29 @@ export class GraphWorkbenchView {
       const hasConflicts = (footprintsPayload?.pairwise_independence || []).some(
         (c) => !c.independent
       );
+      const acceptedSlotIds = new Set();
+      for (const wt of writeTargets) {
+        if (wt.outcome === "accepted") {
+          for (const nid of wt.write_node_ids || []) acceptedSlotIds.add(nid);
+        }
+      }
+      const setPendingSlotSubtitles = (pending) => {
+        this.nodeLayer
+          .selectAll("g.graph-node")
+          .filter((d) => acceptedSlotIds.has(d.id))
+          .select("text.node-subtitle")
+          .text((d) =>
+            pending
+              ? "pending · evaluating…"
+              : truncateText(nodeById.get(d.id)?.subtitle ?? d.subtitle, 26)
+          );
+      };
 
       return [
         {
           label: "1/7 · Reveal incoming bid submissions",
           apply: () => {
+            setPendingSlotSubtitles(true);
             writeTargets.forEach((wt) => {
               if (wt.outcome !== "accepted") {
                 for (const nid of wt.write_node_ids || []) {
@@ -1455,12 +1607,14 @@ export class GraphWorkbenchView {
         {
           label: "2/7 · Illuminate shared read dependencies (R/R)",
           apply: () => {
+            setPendingSlotSubtitles(true);
             sharedNodes.forEach((n) => this.drawHalo(n, "SHARED READ (R/R)", "var(--chart-3)"));
           },
         },
         {
           label: "3/7 · Illuminate individual slot write targets",
           apply: () => {
+            setPendingSlotSubtitles(true);
             const seen = new Map();
             for (const wt of writeTargets) {
               for (const nid of wt.write_node_ids || []) {
@@ -1479,6 +1633,7 @@ export class GraphWorkbenchView {
         {
           label: "4/7 · Reveal pairwise footprint independence matrix",
           apply: () => {
+            setPendingSlotSubtitles(true);
             sharedNodes.forEach((n) => this.drawHalo(n, "SHARED READS · 0 CONFLICTS", "var(--chart-3)"));
           },
         },
@@ -1487,6 +1642,7 @@ export class GraphWorkbenchView {
             ? "5/7 · Separate independent winners from displaced duplicate"
             : "5/7 · Confirm all 3 candidates pairwise independent",
           apply: () => {
+            setPendingSlotSubtitles(true);
             for (const wt of writeTargets) {
               for (const nid of wt.write_node_ids || []) {
                 if (wt.outcome === "accepted") {
@@ -1499,6 +1655,7 @@ export class GraphWorkbenchView {
         {
           label: "6/7 · Commit independent slot mutations in one transaction",
           apply: () => {
+            setPendingSlotSubtitles(false);
             for (const wt of writeTargets) {
               if (wt.outcome === "accepted") {
                 for (const nid of wt.write_node_ids || []) {
@@ -1513,6 +1670,7 @@ export class GraphWorkbenchView {
             decisionPayload?.post_root_hex || ""
           ).slice(0, 10)}…)`,
           apply: () => {
+            setPendingSlotSubtitles(false);
             this.drawHalo(nodeById.get("floor:controller"), "RECEIPT SEALED", "var(--primary)");
           },
         },
@@ -1525,11 +1683,25 @@ export class GraphWorkbenchView {
         .map((id) => nodeById.get(`msg:${id}`))
         .filter(Boolean);
       const rows = arb.rows || [];
+      const createdLeaseSet = new Set(choreo.created_node_ids || []);
+      const setFloorArbitratingSubtitle = (arbitrating) => {
+        this.nodeLayer
+          .selectAll("g.graph-node")
+          .filter((d) => d.id === "floor:controller")
+          .select("text.node-subtitle")
+          .text((d) =>
+            arbitrating
+              ? `arbitrating ${arb.round_id}…`
+              : truncateText(nodeById.get(d.id)?.subtitle ?? d.subtitle, 26)
+          );
+      };
 
       return [
         {
           label: "1/7 · Highlight last 2 transcript messages for recency check",
           apply: () => {
+            this.setHiddenNodeIds(createdLeaseSet);
+            setFloorArbitratingSubtitle(true);
             this.drawArbitrationScoreboard(arb, 1);
             recMsgNodes.forEach((n) => this.drawHalo(n, "RECENCY WINDOW", "var(--chart-1)"));
           },
@@ -1537,6 +1709,8 @@ export class GraphWorkbenchView {
         {
           label: "2/7 · Trace authorship edges to identify recent speakers",
           apply: () => {
+            this.setHiddenNodeIds(createdLeaseSet);
+            setFloorArbitratingSubtitle(true);
             this.drawArbitrationScoreboard(arb, 2);
             recMsgNodes.forEach((n) => this.drawHalo(n, `AUTHOR: ${n.author_id}`, "var(--chart-1)"));
             for (const author of arb.recent_two_authors || []) {
@@ -1547,6 +1721,8 @@ export class GraphWorkbenchView {
         {
           label: "3/7 · Apply −20 recency penalty to recent agent speakers",
           apply: () => {
+            this.setHiddenNodeIds(createdLeaseSet);
+            setFloorArbitratingSubtitle(true);
             this.drawArbitrationScoreboard(arb, 3);
             for (const r of rows) {
               const sNode = nodeById.get(r.slot_node_id);
@@ -1568,6 +1744,8 @@ export class GraphWorkbenchView {
         {
           label: `4/7 · Reveal qualifying floor threshold (${arb.threshold_tenths})`,
           apply: () => {
+            this.setHiddenNodeIds(createdLeaseSet);
+            setFloorArbitratingSubtitle(true);
             this.drawArbitrationScoreboard(arb, 4);
             this.drawHalo(
               nodeById.get(`round:${arb.round_id}`),
@@ -1581,6 +1759,8 @@ export class GraphWorkbenchView {
             ? `5/7 · Highlight ${arb.winner_agent_id}'s qualifying winning score`
             : "5/7 · No candidate cleared qualifying threshold",
           apply: () => {
+            this.setHiddenNodeIds(createdLeaseSet);
+            setFloorArbitratingSubtitle(true);
             this.drawArbitrationScoreboard(arb, 5);
             for (const r of rows) {
               const sNode = nodeById.get(r.slot_node_id);
@@ -1597,6 +1777,8 @@ export class GraphWorkbenchView {
         {
           label: "6/7 · Retire completed BidRound and BidSlots",
           apply: () => {
+            this.setHiddenNodeIds(createdLeaseSet);
+            setFloorArbitratingSubtitle(true);
             this.drawArbitrationScoreboard(arb, 6);
             this.nodeLayer
               .selectAll("g.graph-node")
@@ -1609,6 +1791,8 @@ export class GraphWorkbenchView {
             ? `7/7 · Materialize winning FloorLease (${arb.granted_lease_id})`
             : "7/7 · Return Floor to Idle",
           apply: () => {
+            this.setHiddenNodeIds(new Set());
+            setFloorArbitratingSubtitle(false);
             this.drawArbitrationScoreboard(arb, 7);
             if (arb.granted_lease_id) {
               this.drawHalo(
@@ -1628,14 +1812,23 @@ export class GraphWorkbenchView {
       const invNode = ic.revoked_invocation_id
         ? nodeById.get(`inv:${ic.revoked_invocation_id}`)
         : null;
-      const msgNode = ic.interrupting_message_id
-        ? nodeById.get(`msg:${ic.interrupting_message_id}`)
-        : null;
+      const msgNodeId = ic.interrupting_message_id ? `msg:${ic.interrupting_message_id}` : null;
+      const msgNode = msgNodeId ? nodeById.get(msgNodeId) : null;
+      const reqIds = ic.created_request_node_ids || [];
+      const setFloorEpochTitle = (ep) => {
+        this.nodeLayer
+          .selectAll("g.graph-node")
+          .filter((d) => d.id === "floor:controller")
+          .select("text.node-title")
+          .text(`Floor · epoch ${ep}`);
+      };
 
       return [
         {
           label: `1/5 · Focus active authority (${ic.revoked_holder_agent_id || "agent"} lease & invocation)`,
           apply: () => {
+            this.setHiddenNodeIds(new Set([msgNodeId, ...reqIds].filter(Boolean)));
+            setFloorEpochTitle(ic.epoch_before);
             this.drawHalo(leaseNode, "ACTIVE LEASE", "var(--chart-5)");
             this.drawHalo(invNode, "IN-FLIGHT GENERATION", "var(--chart-5)");
           },
@@ -1643,12 +1836,16 @@ export class GraphWorkbenchView {
         {
           label: `2/5 · Rank 1 human message arrives (${ic.interrupting_message_id})`,
           apply: () => {
+            this.setHiddenNodeIds(new Set(reqIds));
+            setFloorEpochTitle(ic.epoch_before);
             this.drawHalo(msgNode, "RANK 1 · HUMAN INTERRUPT", "var(--primary)");
           },
         },
         {
           label: `3/5 · Advance Floor epoch ${ic.epoch_before} → ${ic.epoch_after}`,
           apply: () => {
+            this.setHiddenNodeIds(new Set(reqIds));
+            setFloorEpochTitle(ic.epoch_after);
             this.drawHalo(
               nodeById.get("floor:controller"),
               `EPOCH ${ic.epoch_before} → ${ic.epoch_after}`,
@@ -1659,6 +1856,8 @@ export class GraphWorkbenchView {
         {
           label: "4/5 · Revoke active lease & preserve historical evidence in ledger",
           apply: () => {
+            this.setHiddenNodeIds(new Set(reqIds));
+            setFloorEpochTitle(ic.epoch_after);
             this.drawHalo(leaseNode, "REVOKED · EVIDENCE SAVED", "var(--destructive)");
             this.drawHalo(invNode, "CANCELED BY HUMAN", "var(--destructive)");
             this.nodeLayer
@@ -1669,11 +1868,13 @@ export class GraphWorkbenchView {
         },
         {
           label:
-            (ic.created_request_node_ids?.length || 0) > 0
+            reqIds.length > 0
               ? "5/5 · Materialize pending @mention request on Floor"
               : "5/5 · Schedule fresh debounce evaluation",
           apply: () => {
-            for (const rid of ic.created_request_node_ids || []) {
+            this.setHiddenNodeIds(new Set());
+            setFloorEpochTitle(ic.epoch_after);
+            for (const rid of reqIds) {
               this.drawHalo(nodeById.get(rid), "QUEUED @MENTION", "var(--chart-1)");
             }
           },

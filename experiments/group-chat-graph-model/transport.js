@@ -73,6 +73,12 @@ const state = {
   cinematicSpeedScale: 1.0,
   inspectorTab: "provenance",
   inspectorPinned: false,
+  activeStageProgress: null,
+  committedEvidenceExpanded: false,
+  presentationMode: false,
+  presTranscriptOpen: false,
+  presInspectorOpen: true,
+  presInspectorManualOverride: null,
   compareLeft: "w0",
   compareRight: "w1",
   autoplayActive: false,
@@ -186,6 +192,262 @@ function applyAutoFollowInspector(choreo) {
   }
 }
 
+function isInspectorRelevantForCut(choreo, room, decision) {
+  if (state.inspectorPinned) {
+    return true;
+  }
+  const ev = choreo?.event_class || "";
+  if (
+    ev === "concurrent_bid_commit" ||
+    ev === "bid_resolution" ||
+    ev === "human_interruption" ||
+    ev === "stale_completion_refusal" ||
+    ev === "worldline_divergence"
+  ) {
+    return true;
+  }
+  const tag = decision?.milestone_tag || "";
+  if (
+    tag === "bot_reply_published" ||
+    tag === "generation_started" ||
+    tag === "direct_request_granted" ||
+    (room && !room.room_mutated && room.cut_index > 0)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function updatePresentationToast() {
+  const toast = document.getElementById("presentation-msg-toast");
+  if (!toast) {
+    return;
+  }
+  const unchangedShowing = !document.getElementById("unchanged-root-callout")?.hidden;
+  if (!state.presentationMode || state.presTranscriptOpen || unchangedShowing) {
+    toast.hidden = true;
+    toast.textContent = "";
+    return;
+  }
+  const msgs = state.room?.transcript?.messages || [];
+  if (msgs.length === 0) {
+    toast.hidden = true;
+    toast.textContent = "";
+    return;
+  }
+  const tail = msgs[msgs.length - 1];
+  const prefix = tail.is_agent ? "🤖 " : "";
+  toast.hidden = false;
+  toast.textContent = `Latest (${tail.message_id}) · ${tail.author_id}: ${prefix}${tail.text}`;
+}
+
+function syncPresentationLayout({ animateInspectorSlide = true } = {}) {
+  const shell = document.querySelector(".app-shell");
+  if (!shell) {
+    return;
+  }
+  const shouldShowInspector = state.presentationMode
+    ? state.presInspectorManualOverride !== null
+      ? state.presInspectorManualOverride
+      : isInspectorRelevantForCut(state.graph?.step_choreography, state.room, state.decision)
+    : true;
+
+  const prevInspectorOpen = state.presInspectorOpen;
+  state.presInspectorOpen = shouldShowInspector;
+
+  shell.classList.toggle("is-presentation", state.presentationMode);
+  shell.classList.toggle("has-pres-transcript", state.presentationMode && state.presTranscriptOpen);
+  shell.classList.toggle("has-pres-inspector", state.presentationMode && shouldShowInspector);
+
+  const presBtn = document.getElementById("btn-presentation");
+  if (presBtn) {
+    presBtn.setAttribute("aria-pressed", String(state.presentationMode));
+    presBtn.classList.toggle("btn-active", state.presentationMode);
+    presBtn.innerHTML = state.presentationMode
+      ? `Exit Present <kbd>v</kbd>`
+      : `Present <kbd>v</kbd>`;
+  }
+
+  const txBtn = document.getElementById("btn-pres-transcript");
+  if (txBtn) {
+    const msgCount = state.room?.transcript?.messages?.length || 0;
+    txBtn.setAttribute("aria-pressed", String(state.presTranscriptOpen));
+    txBtn.classList.toggle("btn-active", state.presTranscriptOpen);
+    txBtn.textContent = `Transcript (${msgCount})`;
+  }
+
+  const inspBtn = document.getElementById("btn-pres-inspector");
+  if (inspBtn) {
+    inspBtn.setAttribute("aria-pressed", String(shouldShowInspector));
+    inspBtn.classList.toggle("btn-active", shouldShowInspector);
+    inspBtn.textContent = shouldShowInspector ? "Hide Inspector" : "Show Inspector";
+  }
+
+  updatePresentationToast();
+
+  if (
+    state.presentationMode &&
+    animateInspectorSlide &&
+    !prevInspectorOpen &&
+    shouldShowInspector &&
+    !prefersReducedMotion() &&
+    state.playbackMode !== "instant" &&
+    typeof window.gsap !== "undefined"
+  ) {
+    const pane = document.getElementById("right-inspector-pane");
+    if (pane) {
+      window.gsap.fromTo(
+        pane,
+        { x: 24, opacity: 0.25 },
+        { x: 0, opacity: 1, duration: 0.24, ease: "power2.out", clearProps: "transform,opacity" }
+      );
+    }
+  }
+}
+
+function togglePresentationMode(forceVal = null) {
+  state.presentationMode =
+    typeof forceVal === "boolean" ? forceVal : !state.presentationMode;
+  if (state.presentationMode) {
+    state.presTranscriptOpen = false;
+    state.presInspectorManualOverride = null;
+  }
+  syncPresentationLayout({ animateInspectorSlide: true });
+  if (state.graphView && state.cameraMode !== "free" && state.graphView.lastPositioned) {
+    state.graphView.applyCameraForPositioned(state.graphView.lastPositioned, {
+      animate: state.playbackMode !== "instant",
+      forceReframe: true,
+    });
+  }
+}
+
+function computeProgressiveExplanation(choreo, decision, stageInfo) {
+  const baseExp = choreo?.deterministic_explanation;
+  const isRefusalSettled = choreo?.event_class === "stale_completion_refusal";
+  if (!stageInfo || stageInfo.stageIndex >= stageInfo.totalStages) {
+    return {
+      headline: baseExp?.headline || decision?.summary || "Room state loaded",
+      detail: baseExp?.detail || "",
+      isRefusal: isRefusalSettled,
+    };
+  }
+
+  const ev = stageInfo.eventClass;
+  const s = stageInfo.stageIndex;
+
+  if (ev === "bid_resolution" && choreo?.arbitration_card) {
+    const arb = choreo.arbitration_card;
+    if (s === 1) {
+      return {
+        headline: "Stage 1/7 · Inspecting recency window",
+        detail: "Checking the last 2 published transcript messages before scoring agent bids.",
+        isRefusal: false,
+      };
+    }
+    if (s === 2) {
+      return {
+        headline: "Stage 2/7 · Tracing recent message authors",
+        detail: `Following authorship edges on the last 2 messages: [${(arb.recent_two_authors || []).join(", ")}].`,
+        isRefusal: false,
+      };
+    }
+    if (s === 3) {
+      return {
+        headline: "Stage 3/7 · Applying −20 recency penalty",
+        detail: "Agents who spoke in the last 2 turns receive a −20 score penalty to prevent floor monopoly.",
+        isRefusal: false,
+      };
+    }
+    if (s === 4) {
+      return {
+        headline: `Stage 4/7 · Revealing qualifying threshold (${arb.threshold_tenths})`,
+        detail: "Threshold escalates with consecutive bot turns (70 + 15 × consecutive_bots).",
+        isRefusal: false,
+      };
+    }
+    if (s === 5) {
+      return {
+        headline: arb.winner_agent_id
+          ? `Stage 5/7 · @${arb.winner_agent_id} clears qualifying threshold`
+          : "Stage 5/7 · No candidate cleared qualifying threshold",
+        detail: `Comparing penalized scores against threshold ${arb.threshold_tenths}.`,
+        isRefusal: false,
+      };
+    }
+    return {
+      headline: "Stage 6/7 · Retiring BidRound & BidSlots",
+      detail: `Archiving round ${arb.round_id} outcomes into the causal ledger before updating Floor authority.`,
+      isRefusal: false,
+    };
+  }
+
+  if (ev === "concurrent_bid_commit") {
+    const steps = [
+      ["Stage 1/7 · Incoming bid submissions", "External bid envelopes arrive at the host admission boundary."],
+      ["Stage 2/7 · Shared read dependencies (R/R)", "Candidates read Floor and BidRound concurrently; shared reads never conflict."],
+      ["Stage 3/7 · Slot write targets", "Checking whether each candidate writes to an isolated per-agent BidSlot."],
+      ["Stage 4/7 · Pairwise footprint independence matrix", "Computing R/W and W/W resource intersections across all candidate pairs."],
+      ["Stage 5/7 · Selecting pairwise-independent set", "Admitting non-conflicting candidates in deterministic rank/ordinal order."],
+      ["Stage 6/7 · Executing atomic transaction", "Applying independent cmd/chat/record_bid rewrites in a single Echo commit."],
+    ];
+    const picked = steps[s - 1] || steps[steps.length - 1];
+    return { headline: picked[0], detail: picked[1], isRefusal: false };
+  }
+
+  if (ev === "human_interruption" && choreo?.interruption_card) {
+    const ic = choreo.interruption_card;
+    const steps = [
+      [
+        "Stage 1/5 · Active agent authority in flight",
+        `@${ic.revoked_holder_agent_id || "agent"} currently holds an active lease and generation invocation.`,
+      ],
+      [
+        "Stage 2/5 · Rank 1 human message arrives",
+        "Human submissions preempt in-flight bot activity at arbitration Rank 1.",
+      ],
+      [
+        `Stage 3/5 · Advancing Floor epoch ${ic.epoch_before} → ${ic.epoch_after}`,
+        `Monotonic epoch bump invalidates any late completion bound to epoch ${ic.epoch_before}.`,
+      ],
+      [
+        "Stage 4/5 · Revoking active lease & invocation",
+        "Authority terminates on Floor while full provenance remains preserved in the causal ledger.",
+      ],
+    ];
+    const picked = steps[s - 1] || steps[steps.length - 1];
+    return { headline: picked[0], detail: picked[1], isRefusal: false };
+  }
+
+  if (ev === "stale_completion_refusal" && choreo?.refusal_card) {
+    const rc = choreo.refusal_card;
+    const steps = [
+      [
+        "Stage 1/4 · Late completion arrives at host boundary",
+        `@${rc.actor_id || "agent"} submits a reply generated under an earlier invocation.`,
+        false,
+      ],
+      [
+        "Stage 2/4 · Checking expected vs current Floor epoch",
+        `Completion expected epoch ${rc.expected_epoch ?? "stale"}, while Floor is now at epoch ${rc.actual_epoch}.`,
+        false,
+      ],
+      [
+        `Stage 3/4 · Rejected pre-ingress (${rc.code})`,
+        "Filtered before Engine::commit_with_state so zero stale ingress nodes enter WARP state.",
+        true,
+      ],
+    ];
+    const picked = steps[s - 1] || steps[steps.length - 1];
+    return { headline: picked[0], detail: picked[1], isRefusal: picked[2] };
+  }
+
+  return {
+    headline: stageInfo.label,
+    detail: baseExp?.detail || "",
+    isRefusal: false,
+  };
+}
+
 // --- State Refresh & Rendering ---
 function refreshAllFromWasm({
   playChoreography = false,
@@ -193,6 +455,8 @@ function refreshAllFromWasm({
   applyInspectorRecommendation = false,
 } = {}) {
   state.graphView?.settleImmediately();
+  state.activeStageProgress = null;
+  state.committedEvidenceExpanded = false;
 
   state.history = observeQuery("w0", QUERY_CHAT_HISTORY);
   const wl = state.history.cursor_worldline_id;
@@ -241,20 +505,20 @@ function refreshAllFromWasm({
 
   renderTopBar();
   renderLeftPane();
-  renderExplanationBanner(choreo);
+  syncPresentationLayout({ animateInspectorSlide: true });
+  renderExplanationBanner(choreo, state.activeStageProgress);
   renderRightInspector();
   renderCenterGraph({ playChoreography, forceCameraReframe });
 }
 
-function renderExplanationBanner(choreo) {
+function renderExplanationBanner(choreo, stageInfo = null) {
   const card = document.getElementById("deterministic-explanation-card");
   const headEl = document.getElementById("explanation-headline");
   const detEl = document.getElementById("explanation-detail");
-  const exp = choreo?.deterministic_explanation;
-  const isRefusal = choreo?.event_class === "stale_completion_refusal";
-  card.classList.toggle("is-refusal", isRefusal);
-  headEl.textContent = exp?.headline || state.decision?.summary || "Room state loaded";
-  detEl.textContent = exp?.detail || "";
+  const prog = computeProgressiveExplanation(choreo, state.decision, stageInfo);
+  card.classList.toggle("is-refusal", prog.isRefusal);
+  headEl.textContent = prog.headline;
+  detEl.textContent = prog.detail;
 }
 
 function updateChoreographyHud(stageInfo) {
@@ -287,21 +551,28 @@ function updateChoreographyHud(stageInfo) {
   dots.innerHTML = dotsHtml;
 }
 
-function updateUnchangedRootCallout() {
+function updateUnchangedRootCallout(stageInfo = null) {
   const callout = document.getElementById("unchanged-root-callout");
   const detail = document.getElementById("unchanged-root-detail");
   const room = state.room;
-  const unchangedRefusal = room && !room.room_mutated && room.cut_index > 0;
+  const holdHiddenDuringEarlyRefusalStage =
+    stageInfo &&
+    stageInfo.eventClass === "stale_completion_refusal" &&
+    stageInfo.stageIndex < stageInfo.totalStages;
+  const unchangedRefusal =
+    room && !room.room_mutated && room.cut_index > 0 && !holdHiddenDuringEarlyRefusalStage;
   if (!unchangedRefusal) {
     callout.hidden = true;
     document.getElementById("coord-card-echo")?.classList.remove("is-pulsing");
     document.getElementById("coord-card-root")?.classList.remove("is-pulsing");
+    updatePresentationToast();
     return;
   }
   callout.hidden = false;
   detail.textContent = `Cut advanced to ${room.cut_id}; Echo tick remained ${room.echo_tick} and root remained ${shortHex(room.state_root_hex, 14)}.`;
   document.getElementById("coord-card-echo")?.classList.add("is-pulsing");
   document.getElementById("coord-card-root")?.classList.add("is-pulsing");
+  updatePresentationToast();
 }
 
 let currentQuickDeliverHandler = null;
@@ -815,17 +1086,32 @@ function renderCenterGraph({ playChoreography = false, forceCameraReframe = fals
       state.decision,
       durationMs,
       {
-        onStage: (stageInfo) => updateChoreographyHud(stageInfo),
-        onSettled: () => updateChoreographyHud(null),
+        onStage: (stageInfo) => {
+          state.activeStageProgress = stageInfo;
+          updateChoreographyHud(stageInfo);
+          updateUnchangedRootCallout(stageInfo);
+          renderExplanationBanner(state.graph?.step_choreography, stageInfo);
+          renderRightInspector();
+        },
+        onSettled: () => {
+          state.activeStageProgress = null;
+          updateChoreographyHud(null);
+          updateUnchangedRootCallout(null);
+          renderExplanationBanner(state.graph?.step_choreography, null);
+          renderRightInspector();
+        },
       }
     );
   } else {
+    state.activeStageProgress = null;
     state.graphView.renderCanonical(state.graph, state.selectedFocusId, {
       animateLayout: durationMs > 0,
       updateCamera: true,
       forceCameraReframe,
     });
     updateChoreographyHud(null);
+    updateUnchangedRootCallout(null);
+    renderExplanationBanner(state.graph?.step_choreography, null);
   }
 }
 
@@ -837,25 +1123,48 @@ function renderRightInspector() {
   document.getElementById("insp-tab-compare").classList.toggle("is-active", state.inspectorTab === "compare");
   document.getElementById("insp-tab-compare").setAttribute("aria-selected", String(state.inspectorTab === "compare"));
 
+  const stageContext = {
+    stageProgress: state.activeStageProgress,
+    committedExpanded: state.committedEvidenceExpanded,
+  };
+  const onToggleCommittedEvidence = (isOpen) => {
+    state.committedEvidenceExpanded = Boolean(isOpen);
+  };
+
   const container = document.getElementById("inspector-content");
   if (state.inspectorTab === "provenance") {
-    renderProvenanceTab(container, state.provenance, state.room, {
-      onOpenCompare: (left, right) => {
-        setInspectorPinned(true);
-        state.compareLeft = left;
-        state.compareRight = right;
-        state.inspectorTab = "compare";
-        refreshAllFromWasm({ playChoreography: false });
+    renderProvenanceTab(
+      container,
+      state.provenance,
+      state.room,
+      {
+        onOpenCompare: (left, right) => {
+          setInspectorPinned(true);
+          state.compareLeft = left;
+          state.compareRight = right;
+          state.inspectorTab = "compare";
+          refreshAllFromWasm({ playChoreography: false });
+        },
+        onToggleCommittedEvidence,
       },
-    });
+      stageContext
+    );
   } else if (state.inspectorTab === "footprints") {
-    renderFootprintsTab(container, state.decision, state.footprints, state.selectedMatrixPair, {
-      onSelectMatrixCell: (pairKey) => {
-        setInspectorPinned(true);
-        state.selectedMatrixPair = pairKey;
-        renderRightInspector();
+    renderFootprintsTab(
+      container,
+      state.decision,
+      state.footprints,
+      state.selectedMatrixPair,
+      {
+        onSelectMatrixCell: (pairKey) => {
+          setInspectorPinned(true);
+          state.selectedMatrixPair = pairKey;
+          renderRightInspector();
+        },
+        onToggleCommittedEvidence,
       },
-    });
+      stageContext
+    );
   } else {
     renderCompareTab(
       container,
@@ -1006,6 +1315,9 @@ function toggleAutoplay() {
 
 function selectEntityManually(focusId) {
   setInspectorPinned(true);
+  if (state.presentationMode && state.presInspectorManualOverride === false) {
+    state.presInspectorManualOverride = null;
+  }
   state.selectedFocusId = focusId;
   state.inspectorTab = "provenance";
   refreshAllFromWasm({ playChoreography: false });
@@ -1188,6 +1500,10 @@ function openPalette() {
   const list = document.getElementById("palette-list");
   const commands = [
     {
+      label: "Toggle Presentation Mode (~70% graph stage + slide-in inspector) (v)",
+      run: () => togglePresentationMode(),
+    },
+    {
       label: "Play Cinematic Autoplay from Genesis (w0@c0)",
       run: () => {
         state.playbackMode = "cinematic";
@@ -1347,6 +1663,20 @@ function wireDomEvents() {
 
   document.getElementById("btn-pin-inspector").addEventListener("click", () => {
     setInspectorPinned(!state.inspectorPinned);
+    state.presInspectorManualOverride = state.inspectorPinned ? true : null;
+    syncPresentationLayout({ animateInspectorSlide: true });
+  });
+
+  document.getElementById("btn-presentation")?.addEventListener("click", () => {
+    togglePresentationMode();
+  });
+  document.getElementById("btn-pres-transcript")?.addEventListener("click", () => {
+    state.presTranscriptOpen = !state.presTranscriptOpen;
+    syncPresentationLayout({ animateInspectorSlide: false });
+  });
+  document.getElementById("btn-pres-inspector")?.addEventListener("click", () => {
+    state.presInspectorManualOverride = !state.presInspectorOpen;
+    syncPresentationLayout({ animateInspectorSlide: true });
   });
 
   document.getElementById("composer-form").addEventListener("submit", (e) => {
@@ -1422,11 +1752,21 @@ function wireDomEvents() {
         cycleTheme();
         return;
       }
+      if (e.key === "v") {
+        e.preventDefault();
+        togglePresentationMode();
+        return;
+      }
     }
 
     if (e.key === " ") {
       e.preventDefault();
       state.spaceLeaderArmedUntil = now + 1400;
+      return;
+    }
+    if (e.key === "v") {
+      e.preventDefault();
+      togglePresentationMode();
       return;
     }
     if (e.key === "h" || e.key === "ArrowLeft") {
@@ -1453,7 +1793,11 @@ function wireDomEvents() {
     } else if (e.key === "c") {
       e.preventDefault();
       setInspectorPinned(true);
+      if (state.presentationMode && state.presInspectorManualOverride === false) {
+        state.presInspectorManualOverride = null;
+      }
       state.inspectorTab = "compare";
+      syncPresentationLayout({ animateInspectorSlide: true });
       renderRightInspector();
     }
   });
@@ -1470,6 +1814,7 @@ function enableInteractiveControls() {
     "btn-fork",
     "btn-compare",
     "btn-reset",
+    "btn-presentation",
     "btn-palette",
     "composer-input",
     "composer-send",
@@ -1586,12 +1931,17 @@ async function boot() {
         autoplayActive: state.autoplayActive,
         inspectorTab: state.inspectorTab,
         inspectorPinned: state.inspectorPinned,
+        activeStageProgress: state.activeStageProgress,
+        presentationMode: state.presentationMode,
+        presTranscriptOpen: state.presTranscriptOpen,
+        presInspectorOpen: state.presInspectorOpen,
         selectedFocusId: state.selectedFocusId,
         isStepAnimating: Boolean(state.graphView.stepTimeline),
       }),
       setCinematicSpeedScale: (scale) => {
         state.cinematicSpeedScale = Number(scale);
       },
+      togglePresentationMode,
       ops: {
         APP_OP_STEP_BATCH,
         APP_OP_FORK_FROM_CUT,
