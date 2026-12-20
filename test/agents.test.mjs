@@ -992,3 +992,59 @@ test('Unreadable saved Studio track preserves conversational reply, speech, and 
   assert.match(runtime.model.flash?.text ?? '', /Here goes\./u);
   assert.ok(runtime.model.notifications.items.some(item => item.title === 'Studio playback failed'));
 });
+
+test(
+  'openAgents does not hijack standalone start() turns after unanswered recordUserTurn and preserves valid profiles on stale defaultAgent (P-9b, R-13)',
+  { skip: 'RED: Baker Street R-4 & R-13 (F-5, F-13)' },
+  async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-turn-hijack-'));
+  const config = join(root, 'agents.json');
+  const log = join(root, 'chat.jsonl');
+  const script = join(root, 'echo-reply.mjs');
+  const previousConfig = process.env.DESK_AGENTS_CONFIG;
+  const previousLog = process.env.DESK_CHAT_LOG;
+  const previousState = process.env.XDG_STATE_HOME;
+  process.env.DESK_AGENTS_CONFIG = config;
+  process.env.DESK_CHAT_LOG = log;
+  process.env.XDG_STATE_HOME = root;
+  t.after(() => {
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previousState;
+    if (previousConfig === undefined) delete process.env.DESK_AGENTS_CONFIG;
+    else process.env.DESK_AGENTS_CONFIG = previousConfig;
+    if (previousLog === undefined) delete process.env.DESK_CHAT_LOG;
+    else process.env.DESK_CHAT_LOG = previousLog;
+  });
+
+  await writeFile(script, "process.stdout.write('standalone reply\\n');\n");
+  await writeFile(config, JSON.stringify({
+    defaultAgent: 'stale-removed-profile',
+    agents: [{ id: 'codex', command: process.execPath, args: [script], input: 'stdin' }],
+  }));
+
+  const agents = await openAgents();
+  // R-13: stale defaultAgent surfaces a configError warning without discarding valid configured profiles!
+  assert.equal(agents.profiles.length, 1);
+  assert.equal(agents.profiles[0]?.id, 'codex');
+  assert.equal(agents.defaultAgent, undefined);
+  assert.match(agents.configError ?? '', /defaultAgent/u);
+
+  // P-9b: unanswered floor recordUserTurn('turn A') followed by standalone start(..., 'prompt B', ..., undefined, true)
+  const unansweredTurnId = await agents.recordUserTurn('unanswered floor remark');
+  let standaloneTurnId;
+  const ended = await new Promise((resolve) => {
+    const handle = agents.start(agents.profiles[0], 'standalone prompt B', (event) => {
+      if (event.type === 'agent.ended') resolve(event);
+    }, undefined, true);
+    standaloneTurnId = handle.turnId;
+  });
+  assert.equal(ended.error, undefined);
+  assert.notEqual(standaloneTurnId, unansweredTurnId);
+
+  const entries = (await readFile(log, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+  const promptBUser = entries.find((e) => e.role === 'user' && e.text === 'standalone prompt B');
+  const promptBReply = entries.find((e) => e.role === 'assistant' && e.text === 'standalone reply');
+  assert.ok(promptBUser !== undefined, 'standalone prompt B must be recorded as a user message in chat.jsonl');
+  assert.equal(promptBUser.turn, standaloneTurnId);
+  assert.equal(promptBReply?.turn, standaloneTurnId);
+});

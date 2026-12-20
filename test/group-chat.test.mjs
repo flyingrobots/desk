@@ -81,6 +81,33 @@ test('parseFloorBid parses [PASS], numeric [BID] scores, JSON bids, and clamps o
   });
 });
 
+test(
+  'parseFloorBid rejects digit/date-prefixed pass prose and parses preamble-fenced JSON bids (P-8)',
+  { skip: 'RED: Baker Street R-10 (F-10)' },
+  () => {
+    assert.deepEqual(
+      parseFloorBid('10 seconds ago Codex already answered this completely, so I will pass.'),
+      { pass: true, score: 0 },
+    );
+    assert.deepEqual(
+      parseFloorBid('2026-12-20: Nothing new to add here.'),
+      { pass: true, score: 0 },
+    );
+    assert.deepEqual(
+      parseFloorBid('Here is my bid:\n```json\n{"pass":false,"score":9,"reason":"direct match"}\n```'),
+      { pass: false, score: 9, reason: 'direct match' },
+    );
+    assert.deepEqual(
+      parseFloorBid('{"pass":false,"score":8,"reason":"clean json"}\nNote: {optional follow-up}'),
+      { pass: false, score: 8, reason: 'clean json' },
+    );
+    assert.deepEqual(
+      parseFloorBid('3 items were already covered earlier, passing.'),
+      { pass: true, score: 0 },
+    );
+  },
+);
+
 test('normalizeHumanInput extracts leading, multi-agent, @both, and inline mentions without matching emails', () => {
   const agents = ['codex', 'agy', 'local'];
   assert.deepEqual(normalizeHumanInput('@codex Explain this', agents), {
@@ -523,4 +550,211 @@ test('generated message, interruption, and bid schedules preserve epoch atomicit
   assert.ok(totalHumanBursts >= 700);
   assert.ok(totalInterruptions >= 50);
   assert.ok(totalBotPosts >= 100);
+});
+
+test(
+  'GroupChatRoom catches generate() rejections and AbortError without unhandledRejection or wedging isBusy (P-6)',
+  { skip: 'RED: Baker Street R-3 (F-4)' },
+  async (t) => {
+  const unhandled = [];
+  const onUnhandled = (reason) => {
+    unhandled.push(reason);
+  };
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => {
+    process.off('unhandledRejection', onUnhandled);
+  });
+
+  const scheduler = new VirtualScheduler();
+  const genFailures = [];
+  let mode = 'provider_throw';
+  const room = new GroupChatRoom({
+    scheduler,
+    random: fixedRandom(800),
+    callbacks: {
+      onGenerateFailure(agentId, error) {
+        genFailures.push({ agentId, error });
+      },
+    },
+    agents: () => [
+      {
+        id: 'codex',
+        async bid() {
+          return { pass: false, score: 9 };
+        },
+        async generate(_history, signal) {
+          if (mode === 'provider_throw') {
+            throw new Error('HTTP 503 provider overloaded');
+          }
+          if (mode === 'abort_reject') {
+            return await new Promise((_resolve, reject) => {
+              signal.addEventListener(
+                'abort',
+                () => reject(new DOMException('The operation was aborted.', 'AbortError')),
+                { once: true },
+              );
+            });
+          }
+          return { text: 'Recovered reply' };
+        },
+      },
+    ],
+  });
+
+  // 1. Provider throw must not emit unhandledRejection and must reset room.isBusy to false.
+  room.onMessage({ sender: { id: 'james', isHuman: true }, text: 'hello' });
+  await scheduler.advance(1500 + 850);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(unhandled.length, 0);
+  assert.equal(room.isBusy, false);
+  assert.deepEqual(genFailures, [{ agentId: 'codex', error: 'HTTP 503 provider overloaded' }]);
+
+  // 2. Standard AbortError rejection on mid-generation human interrupt must suppress quietly.
+  mode = 'abort_reject';
+  room.onMessage({ sender: { id: 'james', isHuman: true }, text: 'start slow turn' });
+  await scheduler.advance(1500 + 850);
+  assert.equal(room.isBusy, true);
+  mode = 'ok';
+  room.onMessage({ sender: { id: 'james', isHuman: true }, text: 'interrupt and recover' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(unhandled.length, 0);
+  assert.equal(genFailures.length, 1);
+
+  await scheduler.advance(1500 + 850 + 500);
+  assert.equal(room.history.at(-1)?.text, 'Recovered reply');
+  assert.equal(room.isBusy, false);
+});
+
+test(
+  'Multi-@mention queue dispatches remaining addressed agents when an earlier target declines or throws (P-7)',
+  { skip: 'RED: Baker Street R-9 (F-9)' },
+  async () => {
+  const scheduler = new VirtualScheduler();
+  const posted = [];
+  const room = new GroupChatRoom({
+    scheduler,
+    random: fixedRandom(800),
+    callbacks: {
+      onPostMessage(agentId, text) {
+        posted.push({ agentId, text });
+      },
+    },
+    agents: () => [
+      {
+        id: 'codex',
+        async bid() {
+          return { pass: true, score: 0 };
+        },
+        async generate() {
+          throw new Error('codex offline');
+        },
+      },
+      {
+        id: 'agy',
+        async bid() {
+          return { pass: true, score: 0 };
+        },
+        async generate() {
+          return { text: '', declined: true };
+        },
+      },
+      {
+        id: 'local',
+        async bid() {
+          return { pass: true, score: 0 };
+        },
+        async generate() {
+          return { text: 'local handled the multi-mention' };
+        },
+      },
+    ],
+  });
+
+  room.onMessage({
+    sender: { id: 'james', isHuman: true },
+    text: 'check status',
+    mentions: ['codex', 'agy', 'local'],
+  });
+  await scheduler.advance(300 + 800 + 400 + 800 + 400 + 800 + 500);
+  assert.deepEqual(posted, [{ agentId: 'local', text: 'local handled the multi-mention' }]);
+  assert.equal(room.consecutiveBotTurns, 1);
+});
+
+test('GroupChatRoom enforces 1499/1500ms debounce boundary, invalidates held bot debounce on human speech, and aborts re-entrant stop() (P-12)', async () => {
+  const scheduler = new VirtualScheduler();
+  const bidFailures = [];
+  let bidFiredAt1499 = false;
+  let stopOnPost = false;
+
+  let room;
+  room = new GroupChatRoom({
+    scheduler,
+    random: fixedRandom(800),
+    callbacks: {
+      onBidFailures(failures) {
+        bidFailures.push(...failures);
+      },
+      onPostMessage() {
+        if (stopOnPost) {
+          room.stop();
+        }
+      },
+    },
+    agents: () => [
+      {
+        id: 'codex',
+        async bid() {
+          bidFiredAt1499 = true;
+          throw new Error('codex bid socket reset');
+        },
+        async generate() {
+          return { text: 'codex reply' };
+        },
+      },
+      {
+        id: 'agy',
+        async bid() {
+          return { pass: true, score: 0, error: 'agy bid timeout' };
+        },
+        async generate() {
+          return { text: 'agy reply' };
+        },
+      },
+      {
+        id: 'local',
+        async bid() {
+          return { pass: false, score: 9 };
+        },
+        async generate() {
+          return { text: 'local reply' };
+        },
+      },
+    ],
+  });
+
+  // 1. Exact 1499 ms vs 1500 ms boundary + mixed throw & { error } bid failure reporting.
+  room.setBotDebounceHold(true);
+  room.onMessage({ sender: { id: 'james', isHuman: true }, text: 'check boundary' });
+  await scheduler.advance(1499);
+  assert.equal(bidFiredAt1499, false);
+  await scheduler.advance(1);
+  assert.equal(bidFiredAt1499, true);
+  assert.equal(bidFailures.length, 2);
+
+  // 2. Hold bot-to-bot debounce after local posts, then speak as human while held -> releasing hold must not fire stale epoch.
+  room.setBotDebounceHold(true);
+  await scheduler.advance(800);
+  assert.equal(room.history.at(-1)?.text, 'local reply');
+  assert.equal(room.isBotDebounceHeld(), true);
+
+  room.onMessage({ sender: { id: 'james', isHuman: true }, text: 'human supersedes held bot turn' });
+  assert.equal(room.isBotDebounceHeld(), false);
+  room.setBotDebounceHold(false);
+
+  // 3. Re-entrant room.stop() inside onPostMessage must prevent appending the bot message to room.history.
+  stopOnPost = true;
+  const historyLenBefore = room.history.length;
+  await scheduler.advance(1500 + 800);
+  assert.equal(room.history.length, historyLenBefore);
+  assert.equal(room.isBusy, false);
 });

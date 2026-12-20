@@ -909,3 +909,80 @@ test('Explicit @agent addressing skips bidding on the addressed turn and opens f
   assert.deepEqual(starts, [{ id: 'codex', prompt: 'Explain this' }]);
   assert.equal(bids.length, 3);
 });
+
+test(
+  'Ctrl+X cancellation and all-[PASS] rounds do not bleed text or turnIds into later turns, and @both continues after first failure (P-7, P-9)',
+  { skip: 'RED: Baker Street R-4 & R-9 (F-5, F-9)' },
+  async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  let roundMode = 'normal';
+  let codexFailsOnBoth = false;
+  const recordedTurns = [];
+  const starts = [];
+
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    async recordUserTurn(prompt, _agent, priorTurnId) {
+      const id = priorTurnId ?? `turn-${recordedTurns.length + 1}`;
+      recordedTurns.push({ prompt, priorTurnId, id });
+      return id;
+    },
+    async bid(profile) {
+      if (roundMode === 'all_pass') return { pass: true, score: 0 };
+      return profile.id === 'codex' ? { pass: false, score: 9 } : { pass: true, score: 0 };
+    },
+    start(profile, prompt, emit, priorTurn, required) {
+      const turnId = priorTurn ?? `start-${starts.length + 1}`;
+      starts.push({ id: profile.id, prompt, priorTurn, required, turnId });
+      if (roundMode === 'hang') {
+        return { turnId, dispose() {} };
+      }
+      if (codexFailsOnBoth && profile.id === 'codex') {
+        emit({ type: 'agent.ended', error: 'codex process exited 1' });
+        return { turnId, dispose() {} };
+      }
+      emit({ type: 'agent.ended', response: `Reply from ${profile.id}: ${prompt}` });
+      return { turnId, dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+
+  // Turn 1: start a slow draft, then cancel with Ctrl+X (\x18).
+  roundMode = 'hang';
+  for (const key of 'icancelled draft alpha\r') await runtime.press(key);
+  await runtime.pulse(0.5);
+  await runtime.press('\x18');
+  await runtime.settle();
+
+  // Turn 2: submit a remark where all agents [PASS].
+  roundMode = 'all_pass';
+  for (const key of 'iunanswered remark beta\r') await runtime.press(key);
+  await runtime.pulse(2.0);
+  assert.equal(starts.length, 0);
+
+  // Turn 3: submit a fresh question minutes later -> must receive ONLY 'what is 2+2?' under a fresh turnId!
+  roundMode = 'normal';
+  for (const key of 'iwhat is 2+2?\r') await runtime.press(key);
+  await runtime.pulse(4.5);
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].prompt, 'what is 2+2?');
+  assert.notEqual(starts[0].priorTurn, recordedTurns[0]?.id);
+  assert.notEqual(starts[0].priorTurn, recordedTurns[1]?.id);
+  assert.equal(starts[0].priorTurn, recordedTurns[2]?.id);
+
+  // Let flash clear, then submit @both where codex fails -> agy must still run and reply!
+  await runtime.pulse(6.0);
+  codexFailsOnBoth = true;
+  for (const key of 'i@both status check\r') await runtime.press(key);
+  await runtime.pulse(8.0);
+  assert.deepEqual(
+    starts.slice(1).map((s) => [s.id, s.prompt]),
+    [
+      ['codex', 'status check'],
+      ['agy', 'status check'],
+    ],
+  );
+});
