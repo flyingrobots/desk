@@ -61,6 +61,20 @@ test('parseFloorBid parses [PASS], numeric [BID] scores, JSON bids, and clamps o
     score: BID_THRESHOLD,
     reason: 'legacy raise',
   });
+  assert.deepEqual(parseFloorBid('<think>\n[PASS]\nWait — unanswered human question on DSP.\n</think>\n[BID 8.5] synth filter cutoff'), {
+    pass: false,
+    score: 8.5,
+    reason: 'synth filter cutoff',
+  });
+  assert.deepEqual(parseFloorBid('- **[BID 9]** direct follow-up'), {
+    pass: false,
+    score: 9,
+    reason: 'direct follow-up',
+  });
+  assert.deepEqual(parseFloorBid('<think>Already covered.</think>\n- `[PASS]`'), {
+    pass: true,
+    score: 0,
+  });
   assert.deepEqual(parseFloorBid('accidental conversational prose without a score'), {
     pass: true,
     score: 0,

@@ -493,7 +493,7 @@ test('DESK_CHAT_SEARCH rejects a third search instead of falling through as a no
   assert.ok(history.every((entry) => !entry.text.startsWith('DESK_CHAT_SEARCH')));
 });
 
-test('Group chat is always active with 1 or 4 agents even when defaultAgent is omitted', { skip: 'red: pending removal of Local preview' }, async (t) => {
+test('Group chat is always active with 1 or 4 agents even when defaultAgent is omitted', async (t) => {
   const ctx = initDefaultContext();
   for (const ids of [['codex'], ['codex', 'agy', 'local', 'claude']]) {
     const profiles = ids.map((id) => ({ id, command: id, args: [], input: 'stdin' }));

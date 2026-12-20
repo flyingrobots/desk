@@ -2,7 +2,7 @@
 
 ## Write a draft
 
-Press **i** to open the prompt. Use **Shift+Enter** for a new line or **Ctrl+O** if your terminal sends the same key for both Enter combinations. Press **Esc** to keep the draft and return to the workspace. **Enter** submits the prompt to the selected agent or local preview.
+Press **i** to open the prompt. Use **Shift+Enter** for a new line or **Ctrl+O** if your terminal sends the same key for both Enter combinations. Press **Esc** to keep the draft and return to the workspace. **Enter** submits your message to the group chat room.
 
 The composer starts three rows tall and grows to six editable rows with padding above and below.
 

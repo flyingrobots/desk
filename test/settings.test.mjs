@@ -143,7 +143,7 @@ test('the Display setting and tilde toggle the same FPS meter', async (t) => {
   assert.doesNotMatch(row(runtime.frame, 0), /FPS/u);
 });
 
-test('F2 Agents section lists room agents and per-agent model choices with no Local preview mode', { skip: 'red: pending removal of Local preview' }, async (t) => {
+test('F2 Agents section lists room agents and per-agent model choices with no Local preview mode', async (t) => {
   const ctx = initDefaultContext();
   const engine = { subscribeToDraft: () => ({ dispose() {} }) };
   const profiles = [
@@ -166,8 +166,11 @@ test('F2 Agents section lists room agents and per-agent model choices with no Lo
   assert.match(allText(), /@codex model/u);
   assert.match(allText(), /@local model/u);
 
-  // Navigate down to @local model and cycle from qwen-7b -> llama-8b.
+  // Navigate down to @codex model (row 12) and @local model (row 13) and cycle both.
   for (let i = 0; i < 12; i += 1) await runtime.press('\x1b[B');
+  await runtime.press('\x1b[C');
+  assert.equal(runtime.model.settings.modelChoices?.get('codex'), 'gpt-5-mini');
+  await runtime.press('\x1b[B');
   await runtime.press('\x1b[C');
   assert.equal(runtime.model.settings.modelChoices?.get('local'), 'llama-8b');
 });

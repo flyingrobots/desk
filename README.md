@@ -14,11 +14,11 @@ It's not *that* bad to get running. The main friction you'll encounter is in wra
 
 ## Try the editor
 
-Once it's running, you can test the prompt without setting up an agent account:
+Once it's running, you can test the composer even before adding an agent profile:
 
 1. Press `i` and type a draft.
 2. Press `Esc` to close the prompt, then `i` again to bring your text back.
-3. Open **F2 → Agents**, select **Local preview**, and press `Enter` in the prompt to test a submission.
+3. Press `Enter` in the prompt to submit a message to the room (once profiles are configured in `~/.config/desk/agents.json`, all room agents join the group chat automatically).
 4. Press `Ctrl+C` to quit.
 
 ## Where to go next

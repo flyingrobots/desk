@@ -71,7 +71,6 @@ export interface GroupChatRoomOptions {
   readonly random: RandomPort;
   readonly callbacks?: GroupChatCallbacks | undefined;
   readonly initialHistory?: readonly RoomMessage[] | undefined;
-  readonly biddingEnabled?: () => boolean;
 }
 
 interface ScheduledTimer {
@@ -192,12 +191,14 @@ function cleanBidReason(raw: string | undefined): string | undefined {
 }
 
 export function parseFloorBid(raw: string): FloorBid {
-  const trimmed = raw.trim();
-  if (trimmed === '') return { pass: true, score: 0 };
+  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/giu, '').trim();
+  if (withoutThink === '') return { pass: true, score: 0 };
 
-  if (trimmed.startsWith('{')) {
+  const jsonMatch = /\{[\s\S]*\}/u.exec(withoutThink);
+  if (withoutThink.startsWith('{') || (jsonMatch !== null && withoutThink.startsWith('```'))) {
     try {
-      const parsed: unknown = JSON.parse(trimmed);
+      const candidate = withoutThink.startsWith('{') ? withoutThink : (jsonMatch?.[0] ?? '');
+      const parsed: unknown = JSON.parse(candidate);
       if (isRecord(parsed)) {
         if (parsed['pass'] === true) return { pass: true, score: 0 };
         const numeric = parsed['score'];
@@ -215,7 +216,37 @@ export function parseFloorBid(raw: string): FloorBid {
     }
   }
 
-  const firstLine = trimmed.split('\n')[0]?.trim() ?? '';
+  const lines = withoutThink
+    .split('\n')
+    .map((line) => line
+      .trim()
+      .replace(/^[-*>•]+\s*/u, '')
+      .replace(/^`+|`+$/gu, '')
+      .replace(/^\*+|\*+$/gu, '')
+      .trim())
+    .filter((line) => line !== '' && !line.startsWith('```'));
+
+  if (lines.length === 0) return { pass: true, score: 0 };
+
+  // First scan all cleaned lines for an explicit [BID/SCORE/HAND N] or [PASS] tag (handles preambles).
+  for (const line of lines) {
+    const cleaned = line.replace(/`+|\*\*+/gu, '');
+    if (/^\[PASS\](?:\b|\s|$)/iu.test(cleaned)) {
+      return { pass: true, score: 0 };
+    }
+    const bracketTagged = /^\[(?:BID|SCORE|HAND)\s*[:=-]?\s*(-?\d+(?:\.\d+)?)(?:\s*\/\s*10)?\](?:[\s:=-]+(.*))?$/iu.exec(cleaned);
+    if (bracketTagged !== null) {
+      const score = clampBidScore(Number(bracketTagged[1]));
+      const reason = cleanBidReason(bracketTagged[2]);
+      return {
+        pass: false,
+        score,
+        ...(reason !== undefined ? { reason } : {}),
+      };
+    }
+  }
+
+  const firstLine = lines[0]?.replace(/`+|\*\*+/gu, '') ?? '';
   if (firstLine === '' || /^\[?PASS\]?(?:\b|\s|$)/iu.test(firstLine)) {
     return { pass: true, score: 0 };
   }
@@ -442,7 +473,6 @@ export class GroupChatRoom {
   private readonly scheduler: SchedulerPort;
   private readonly random: RandomPort;
   private readonly callbacks: GroupChatCallbacks | undefined;
-  private readonly biddingEnabled: (() => boolean) | undefined;
   private readonly historyList: RoomMessage[];
   private currentEpoch = 0;
   private botTurnCount = 0;
@@ -458,7 +488,6 @@ export class GroupChatRoom {
     this.scheduler = options.scheduler;
     this.random = options.random;
     this.callbacks = options.callbacks;
-    this.biddingEnabled = options.biddingEnabled;
     this.historyList = options.initialHistory ? [...options.initialHistory] : [];
   }
 
@@ -607,8 +636,6 @@ export class GroupChatRoom {
     if (mentioned.agents.length > 0) {
       selected = mentioned.agents;
       isMentioned = true;
-    } else if (this.biddingEnabled !== undefined && !this.biddingEnabled()) {
-      selected = [];
     } else {
       // 2. Floor selection via parallel [PASS] / 0..10 bidding.
       selected = await this.selectViaBidding(roomAgents, recentWindow, signal, expectedEpoch);
