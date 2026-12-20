@@ -20,7 +20,7 @@ For an OpenAI-compatible server such as LM Studio, set `transport` to `"openai"`
 
 _Listing 1. Example profiles for locally installed Codex and Claude CLIs, plus a local echo profile._
 
-Choose a default under **F2 → Agents**. To override it for one prompt, start with the profile ID, such as `@codex Explain this test`. **Local preview** keeps ordinary prompts inside Desk. Agent Output streams the current run’s output. Press `Ctrl+X` to stop the current agent and speech and clear queued turns. Reopen process output from **F5 → Agent Output**. Pasting multiline text adds it to the editor as one draft. Press Enter when you want to send it. Desk runs one prompt at a time and keeps the most recent output in memory.
+Choose a default under **F2 → Agents**. To override floor bidding for one prompt, mention a profile ID, such as `@codex Explain this test`. **Local preview** keeps unaddressed prompts inside Desk. Agent Output streams the current run’s output. Press `Ctrl+X` to stop active speech, typing, bidding, or generation. Reopen process output from **F5 → Agent Output**. Pasting multiline text adds it to the editor as one draft. Press Enter when you want to send it. Desk runs one speaker at a time and keeps the most recent output in memory.
 
 ## Profile settings
 
@@ -65,7 +65,9 @@ _Listing 2. Example local LM Studio Kitten profile in `~/.config/desk/agents.jso
 
 ## Shared chat and speech
 
-Desk starts in **Bid & call** floor mode, where configured agents raise hands (`[HAND]` or `[PASS]`) and Desk calls on them one at a time, so an ordinary prompt can produce several sequential replies (up to 6 per prompt) while an agent is selected (**Local preview** keeps ordinary prompts inside Desk). Press `F4` to cycle floor modes: **Bid & call** (default), **Parallel queue**, **Call on hand**, and **Turn-taking**. In **Turn-taking** mode, ordinary prompts rotate through Codex, Agy and the LM Studio profile named `local` in that order, starting with the selected speaker and skipping missing profiles; selecting another profile outside this group keeps prompts with that profile, a direct request such as `@local hello` leaves the next turn unchanged, only one speaks by default, and a speaker can request a necessary handoff by putting the other agent’s handle alone on the last line. Address one with `@codex`, `@agy`, or its name followed by a comma. Use `@both` for replies from Codex and Agy in sequence. The second agent sees the first reply and can respond to it. Press Enter during work or speech to send your message to the queue. Desk submits queued messages in order after the current exchange.
+Desk coordinates multi-agent group chat through an epoch-guarded floor controller in [src/group-chat.ts](../../../src/group-chat.ts) whenever an agent is selected under **F2 → Agents** (**Local preview** keeps unaddressed prompts inside Desk). Human messages wait 1,500 ms before floor evaluation so rapid-fire messages bundle together, or 300 ms when you `@mention` a configured agent. Submitting a new human message increments the room epoch and immediately cancels any pending debounce, bidding, typing jitter, in-flight generation, or active speech, dropping stale bot replies.
+
+When no agent is explicitly mentioned since the last bot turn, all configured agents bid in parallel (`[PASS]` or `[BID 0-10]`) against the last 15 room messages. Desk subtracts a 2-point recency penalty if an agent spoke in the last 2 turns, compares the adjusted score against an escalating threshold (`7 + consecutiveBotTurns × 1.5`), and gives the floor to the highest scoring candidate. The selected speaker shows a `Typing...` indicator for 800–2,500 ms before generating its reply. After a completed reply’s flash and speech finish, Desk waits 400 ms before evaluating follow-up bot turns and stops after at most 3 consecutive bot turns until you speak again. Address specific agents with `@codex`, `@agy`, a leading `codex,`, or `@both` to skip bidding and dispatch them in order, or end a bot reply with `@earthling` on its own final line to yield the floor immediately.
 
 Desk saves the original prompt and completed reply in `$XDG_STATE_HOME/desk/chat.jsonl` (default `~/.local/state/desk/chat.jsonl`). Use `DESK_CHAT_LOG` to select a different file. Desk includes character-bounded recent history (up to 120,000 characters) from this log in the next agent request, even when you switch agents or restart Desk, and agents can retrieve older messages on demand with `DESK_CHAT_SEARCH`.
 
@@ -79,6 +81,6 @@ Desk writes changes under its own identity in batches of up to 16. Startup repor
 
 ## Colophon
 
-Gemini 4 Hydrogen drafted the profile reference. Codex integrated the setup and chat guides on 2026-12-18. Pending human editorial review.
+Gemini 4 Hydrogen drafted the profile reference. Codex integrated the setup and chat guides on 2026-12-18. Gemini Carbon updated the group-chat floor mechanics reference on 2026-12-19. Pending human editorial review.
 
 [All Desk guides](../../README.md)

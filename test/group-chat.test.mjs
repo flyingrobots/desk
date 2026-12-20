@@ -35,9 +35,7 @@ function fixedRandom(value) {
   };
 }
 
-const RED_SKIP = { skip: 'red: pending group-chat implementation' };
-
-test('parseFloorBid parses [PASS], numeric [BID] scores, JSON bids, and clamps out-of-range scores to 0..10', RED_SKIP, () => {
+test('parseFloorBid parses [PASS], numeric [BID] scores, JSON bids, and clamps out-of-range scores to 0..10', () => {
   // Oracle: group-chat spec — bids return { pass: bool, score: 0..10 }.
   assert.deepEqual(parseFloorBid('[PASS]'), { pass: true, score: 0 });
   assert.deepEqual(parseFloorBid('  pass  nothing to add '), { pass: true, score: 0 });
@@ -69,7 +67,7 @@ test('parseFloorBid parses [PASS], numeric [BID] scores, JSON bids, and clamps o
   });
 });
 
-test('normalizeHumanInput extracts leading, multi-agent, @both, and inline mentions without matching emails', RED_SKIP, () => {
+test('normalizeHumanInput extracts leading, multi-agent, @both, and inline mentions without matching emails', () => {
   const agents = ['codex', 'agy', 'local'];
   assert.deepEqual(normalizeHumanInput('@codex Explain this', agents), {
     prompt: 'Explain this',
@@ -98,7 +96,7 @@ test('normalizeHumanInput extracts leading, multi-agent, @both, and inline menti
   });
 });
 
-test('rapid-fire human messages bundle within the 1500ms debounce window before evaluating the floor', RED_SKIP, async () => {
+test('rapid-fire human messages bundle within the 1500ms debounce window before evaluating the floor', async () => {
   // Oracle: spec DEBOUNCE_HUMAN_MS = 1500 resets on each human message so only one evaluation runs.
   const scheduler = new VirtualScheduler();
   const bidWindows = [];
@@ -135,9 +133,11 @@ test('rapid-fire human messages bundle within the 1500ms debounce window before 
   await scheduler.advance(1000);
   assert.deepEqual(generatedHistories, [['first thought', 'second thought']]);
   assert.equal(room.history.at(-1)?.text, 'Bundled reply');
+  room.stop();
+  assert.equal(scheduler.hasPendingTimers(), false);
 });
 
-test('explicit human @mention shortens debounce to 300ms and skips parallel bidding', RED_SKIP, async () => {
+test('explicit human @mention shortens debounce to 300ms and skips parallel bidding', async () => {
   // Oracle: spec delay = 300 on human @mention and evaluate_floor deterministic @mention override.
   const scheduler = new VirtualScheduler();
   let bidsCalled = 0;
@@ -170,7 +170,7 @@ test('explicit human @mention shortens debounce to 300ms and skips parallel bidd
   assert.deepEqual(generated, [{ id: 'agy', mentioned: true }]);
 });
 
-test('multiple @mentions dispatch sequentially across bot turns via on_message before falling back to bidding', RED_SKIP, async () => {
+test('multiple @mentions dispatch sequentially across bot turns via on_message before falling back to bidding', async () => {
   // Oracle: spec selected[0] dispatches first; subsequent mentioned bots trigger via on_message after DEBOUNCE_BOT_MS = 400.
   const scheduler = new VirtualScheduler();
   let bidRounds = 0;
@@ -210,7 +210,7 @@ test('multiple @mentions dispatch sequentially across bot turns via on_message b
   assert.equal(bidRounds, 3);
 });
 
-test('parallel bidding subtracts RECENCY_PENALTY over last 2 turns and escalates threshold by 1.5 per bot turn', RED_SKIP, async () => {
+test('parallel bidding subtracts RECENCY_PENALTY over last 2 turns and escalates threshold by 1.5 per bot turn', async () => {
   // Oracle: effective_threshold = 7 + consecutive_bot_turns * 1.5; penalty = 2 if agent spoke in last 2 turns.
   assert.equal(effectiveBidThreshold(0), 7);
   assert.equal(effectiveBidThreshold(1), 8.5);
@@ -254,7 +254,7 @@ test('parallel bidding subtracts RECENCY_PENALTY over last 2 turns and escalates
   assert.equal(spokeInLastNTurns('local', room.history, 2), false);
 });
 
-test('consecutive bot turns stop at MAX_CONSECUTIVE_BOTS = 3 until a human breaks the silence', RED_SKIP, async () => {
+test('consecutive bot turns stop at MAX_CONSECUTIVE_BOTS = 3 until a human breaks the silence', async () => {
   // Oracle: spec MAX_CONSECUTIVE_BOTS = 3 hard ceiling without human input; human message resets consecutive_bot_turns = 0.
   assert.equal(MAX_CONSECUTIVE_BOTS, 3);
   const scheduler = new VirtualScheduler();
@@ -290,7 +290,7 @@ test('consecutive bot turns stop at MAX_CONSECUTIVE_BOTS = 3 until a human break
   assert.equal(winners.length, 4);
 });
 
-test('human message during typing jitter aborts before generation starts and clears typing indicator', RED_SKIP, async () => {
+test('human message during typing jitter aborts before generation starts and clears typing indicator', async () => {
   // Oracle: spec sleep(jitter_ms, signal) is abortable; if aborted or epoch changed, emit_typing_indicator(agent, false) and return.
   const scheduler = new VirtualScheduler();
   const typingEvents = [];
@@ -333,7 +333,7 @@ test('human message during typing jitter aborts before generation starts and cle
   assert.equal(generateCalls, 1);
 });
 
-test('human message during generation aborts in-flight stream and drops late reply via atomic epoch guard', RED_SKIP, async () => {
+test('human message during generation aborts in-flight stream and drops late reply via atomic epoch guard', async () => {
   // Oracle: spec atomic commit guard drops reply if signal.aborted OR epoch != expected_epoch during generation.
   const scheduler = new VirtualScheduler();
   const posted = [];
@@ -391,7 +391,7 @@ test('human message during generation aborts in-flight stream and drops late rep
   assert.deepEqual(posted, [['codex', 'Fresh reply to part A + part B']]);
 });
 
-test('bot trailing @earthling handoff yields the floor while mid-sentence @agent prose does not skip bidding', RED_SKIP, () => {
+test('bot trailing @earthling handoff yields the floor while mid-sentence @agent prose does not skip bidding', () => {
   const agents = ['codex', 'agy'];
   const midSentence = extractMentionsSinceLastBotTurn([
     humanMsg('who wrote this?'),
@@ -412,7 +412,7 @@ test('bot trailing @earthling handoff yields the floor while mid-sentence @agent
   assert.deepEqual(earthlingHandoff, { agents: [], yieldToHuman: true });
 });
 
-test('generated message, interruption, and bid schedules preserve epoch atomicity, jitter bounds, and the 3-bot ceiling', RED_SKIP, async () => {
+test('generated message, interruption, and bid schedules preserve epoch atomicity, jitter bounds, and the 3-bot ceiling', async () => {
   // Quantified property test (TESTING_STANDARDS.md Rules 5 & 12):
   // Replay a single seed with: SEED=<n> node --test test/group-chat.test.mjs
   const baseSeed = Number(process.env.SEED ?? 20261219);
@@ -482,9 +482,9 @@ test('generated message, interruption, and bid schedules preserve epoch atomicit
     }
     await scheduler.advance(20_000);
 
-    // Invariant 1: Every jitter sample lies within [800, 2500].
+    // Invariant 1: Every jitter sample lies within the specified [800, 2500] ms bounds (independent literal oracle).
     for (const j of observedJitters) {
-      assert.ok(j >= TYPING_JITTER_MIN_MS && j <= TYPING_JITTER_MAX_MS, `${replayHint}: jitter ${j} out of bounds`);
+      assert.ok(j >= 800 && j <= 2500, `${replayHint}: jitter ${j} out of [800, 2500] bounds`);
     }
     // Invariant 2: Zero stale/aborted generations ever enter room history, and no >3 consecutive bot turns ever occur.
     let consecutiveBots = 0;
@@ -496,8 +496,8 @@ test('generated message, interruption, and bid schedules preserve epoch atomicit
         totalBotPosts += 1;
         consecutiveBots += 1;
         assert.ok(
-          consecutiveBots <= MAX_CONSECUTIVE_BOTS,
-          `${replayHint}: observed ${consecutiveBots} consecutive bot turns (> ${MAX_CONSECUTIVE_BOTS})`,
+          consecutiveBots <= 3,
+          `${replayHint}: observed ${consecutiveBots} consecutive bot turns (> 3)`,
         );
       }
     }

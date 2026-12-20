@@ -108,7 +108,6 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   }, undefined, speech), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
-  for (let i = 0; i < 3; i += 1) await runtime.press('\x1b[14~');
   await runtime.press('\x1bOQ');
   await runtime.press('\x1b[F');
   await runtime.press('\x1b[A');
@@ -120,6 +119,7 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   await runtime.press('i');
   for (const key of '@agy hello $(date)') await runtime.press(key);
   await runtime.press('\r');
+  await runtime.pulse(3.5);
   assert.equal((await finished).error, undefined);
   await runtime.settle();
   assert.equal(runtime.model.agentRun.id, 'agy');
@@ -183,20 +183,25 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   assert.equal(entries.at(-1).text, echoed);
 });
 
-test('Desk queues messages during speech and respects a deliberate handoff', async (t) => {
+test('Desk shows typing jitter, respects an @agent handoff after speech, and lets human messages interrupt speech and bundle', async (t) => {
   const ctx = initDefaultContext();
   const calls = [];
   const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
   let finishSpeech;
   let nextCaption;
+  let activeSpeechSignal;
   const speech = {
     engines: ['test'],
     canInstallKokoro: false,
-    speak(_source, text, _engine, _signal, level, caption) {
+    speak(_source, text, _engine, signal, level, caption) {
+      activeSpeechSignal = signal;
       nextCaption = caption;
       caption(text);
       level(0.5);
-      return new Promise((resolve) => { finishSpeech = resolve; });
+      return new Promise((resolve) => {
+        finishSpeech = resolve;
+        signal.addEventListener('abort', resolve, { once: true });
+      });
     },
   };
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
@@ -209,7 +214,6 @@ test('Desk queues messages during speech and respects a deliberate handoff', asy
   }, undefined, speech), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
-  for (let i = 0; i < 3; i += 1) await runtime.press('\x1b[14~');
 
   async function submit(prompt) {
     await runtime.press('i');
@@ -219,20 +223,18 @@ test('Desk queues messages during speech and respects a deliberate handoff', asy
 
   const rowText = (row) => runtime.frame.getRow(row).map(({ char }) => char).join('');
   await submit('first');
-  await runtime.pulse(0.1);
-  assert.doesNotMatch(rowText(23), /→ agy/u);
-  assert.doesNotMatch(rowText(Math.floor(24 * 0.27) - 1), /💬/u);
-  assert.match(rowText(24 - Math.floor(24 * 0.27)), /Working\./u);
+  // At 1.6s: past 1.5s human debounce, inside 0.8..2.5s typing jitter.
+  await runtime.pulse(1.6);
+  assert.equal(runtime.model.typingAgent, 'codex');
+  assert.match(rowText(24 - Math.floor(24 * 0.27)), /Typing\./u);
+  await runtime.pulse(2.5);
+  assert.equal(calls.length, 1);
 
   calls[0].emit({ type: 'agent.ended', response: 'The stars are out.\n@agy' });
   await runtime.settle();
   const impulse = runtime.model.spinImpulse[0];
   assert.ok(impulse > 0);
-  await submit('Codex, direct');
-  await submit('second');
   await runtime.pulse(0.1);
-  assert.match(rowText(23), /2 messages queued/u);
-  assert.equal(calls.length, 1);
   // The first 100 ms should add at least one second of idle rotation to the speaker alone.
   assert.ok(runtime.model.speechRotation[0] >= 1);
   assert.equal(runtime.model.speechRotation[1], 0);
@@ -241,22 +243,29 @@ test('Desk queues messages during speech and respects a deliberate handoff', asy
   nextCaption('Your turn.');
   await runtime.settle();
   assert.equal(runtime.model.spinImpulse[0], remaining);
+  // Bot-to-bot 400ms debounce waits until TTS and reply flash finish.
+  assert.equal(calls.length, 1);
   finishSpeech();
   await runtime.settle();
-  await runtime.pulse(3);
+  await runtime.pulse(3.5);
+  await runtime.pulse(3.5);
   assert.deepEqual(calls.map(({ id, prompt }) => [id, prompt]), [['codex', 'first'], ['agy', 'first']]);
   assert.equal(calls[1].priorTurn, calls[0].turnId);
   assert.equal(calls[1].required, true);
-  calls[1].emit({ type: 'agent.ended' });
+
+  // While agy speaks, rapid-fire human messages immediately abort speech and bundle together.
+  calls[1].emit({ type: 'agent.ended', response: 'Speaking second.' });
   await runtime.settle();
-  await runtime.pulse(3);
-  assert.equal(calls[2].prompt, 'direct');
-  assert.equal(calls[2].id, 'codex');
-  calls[2].emit({ type: 'agent.ended' });
-  await runtime.settle();
+  const agySpeechSignal = activeSpeechSignal;
+  assert.equal(agySpeechSignal.aborted, false);
+  await submit('Codex, direct');
+  assert.equal(agySpeechSignal.aborted, true);
   await runtime.pulse(0.1);
-  assert.equal(calls[3].prompt, 'second');
-  assert.equal(calls[3].id, 'agy');
+  await submit('bundled follow-up');
+  await runtime.pulse(4.5);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].id, 'codex');
+  assert.equal(calls[2].prompt, 'direct\nbundled follow-up');
 });
 
 test('F6 opens the shared tool shelf through the workspace without starting an agent', async (t) => {
@@ -310,8 +319,8 @@ test('ordinary turns stay solo and the avatar button opens a live project drawer
   }), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
-  for (let i = 0; i < 3; i += 1) await runtime.press('\x1b[14~');
   for (const key of 'ihello\r') await runtime.press(key);
+  await runtime.pulse(4.5);
   await runtime.step(mousePress('left', 24, 4));
   await runtime.pulse(0.3);
   calls[0]({ type: 'agent.output', text: 'Compiling schedule', toolProgress: true, replace: true });
@@ -384,6 +393,7 @@ for (const [outcome, expected] of [
     t.after(() => runtime.teardown());
     await runtime.resize(100, 24);
     for (const key of ['i', 'x', '\r']) await runtime.press(key);
+    await runtime.pulse(4.5);
     const block = '```desk-studio\n{"op":"ambient.stop"}\n```';
     const before = stops;
     send({ type: 'agent.output', text: block });
@@ -448,6 +458,7 @@ test('Studio starts the resolved loop once and Space stops the custom track', as
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
   for (const key of ['i', 'x', '\r']) await runtime.press(key);
+  await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Listen.', studioActions: [
     { type: 'synth.play', track: { loop: true, patches: [] } },
   ] });
@@ -458,14 +469,19 @@ test('Studio starts the resolved loop once and Space stops the custom track', as
   assert.equal(runtime.model.studio.customTrackPlaying, false);
 });
 
-test('LM Studio takes every third ordinary turn and direct requests preserve the rotation', async t => {
+test('LM Studio participates in scored bidding with recency penalty and @local direct override', async t => {
   const ctx = initDefaultContext();
   const calls = [];
   const profiles = ['codex', 'agy', 'local', 'helper'].map(id => ({
     id, command: id, args: [], input: 'stdin', transport: id === 'local' ? 'openai' : 'cli',
   }));
+  const baseScores = { codex: 8.2, agy: 8.1, local: 8.0 };
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles, defaultAgent: 'codex',
+    async bid(profile) {
+      const score = baseScores[profile.id];
+      return score === undefined ? { pass: true, score: 0 } : { pass: false, score };
+    },
     start(profile, prompt, emit, _turn, required) {
       calls.push([profile.id, prompt, required]);
       emit({ type: 'agent.ended', response: 'Ready.' });
@@ -473,15 +489,16 @@ test('LM Studio takes every third ordinary turn and direct requests preserve the
     },
   }), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
-  for (let i = 0; i < 3; i += 1) await runtime.press('\x1b[14~');
-  for (const text of ['one', '@local direct', 'two', 'three', 'four']) {
+  for (const text of ['one', 'two', '@local direct', 'three']) {
     for (const key of 'i' + text + '\r') await runtime.press(key);
-    await runtime.settle();
+    await runtime.pulse(4.5);
     await runtime.pulse(4);
   }
   assert.deepEqual(calls, [
-    ['codex', 'one', false], ['local', 'direct', true], ['agy', 'two', false],
-    ['local', 'three', false], ['codex', 'four', false],
+    ['codex', 'one', false],
+    ['agy', 'two', false],
+    ['local', 'direct', true],
+    ['codex', 'three', false],
   ]);
 });
 
@@ -550,10 +567,10 @@ test('Rejected playTrack preserves ambientMusic while replacement failure clears
     [], undefined, 0, undefined, undefined, player), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
-  for (let i = 0; i < 3; i += 1) await runtime.press('\x1b[14~');
   assert.equal(runtime.model.settings.ambientMusic, true);
 
   for (const key of ['i', 'x', '\r']) await runtime.press(key);
+  await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Try track.', studioActions: [
     { type: 'synth.play', track: { loop: true, patches: [] } },
   ] });
@@ -564,6 +581,7 @@ test('Rejected playTrack preserves ambientMusic while replacement failure clears
   await runtime.pulse(5);
   rejectNext = false;
   for (const key of ['i', 'y', '\r']) await runtime.press(key);
+  await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Replace ambient.', studioActions: [
     { type: 'synth.play', track: { loop: true, patches: [] } },
   ] });
@@ -604,9 +622,9 @@ test('Track errors notify via toast without replacing active speech flash', asyn
     [], speech, 0, undefined, undefined, player), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
-  for (let i = 0; i < 3; i += 1) await runtime.press('\x1b[14~');
 
   for (const key of ['i', 'x', '\r']) await runtime.press(key);
+  await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Spoken reply.', studioActions: [
     { type: 'synth.play', track: { loop: false, patches: [] } },
   ] });
@@ -671,9 +689,9 @@ test('Enabling Background music in Settings clears custom-track state so Space p
     [], undefined, 0, undefined, undefined, player), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
-  for (let i = 0; i < 3; i += 1) await runtime.press('\x1b[14~');
 
   for (const key of ['i', 'x', '\r']) await runtime.press(key);
+  await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Loop.', studioActions: [
     { type: 'synth.play', track: { name: 'Custom Loop', loop: true, patches: [{ waveform: 0, cutoffHz: 400 }] } },
   ] });
@@ -788,6 +806,7 @@ test('Multi-play batches, play+stop, and sync error+false preserve ambient state
 
   // Two synth.play actions where the final one synchronously reports an error and returns false.
   for (const key of ['i', 'a', '\r']) await runtime.press(key);
+  await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Try.', studioActions: [
     { type: 'synth.play', track: { name: 'Track A', patches: [] } },
     { type: 'synth.play', track: { name: 'Night Drive', patches: [] } },
@@ -799,6 +818,7 @@ test('Multi-play batches, play+stop, and sync error+false preserve ambient state
 
   // synth.play followed by synth.stop in the same batch never clears ambientMusic.
   for (const key of ['i', 'b', '\r']) await runtime.press(key);
+  await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Cancel.', studioActions: [
     { type: 'synth.play', track: { name: 'Cancelled', patches: [] } },
     { type: 'synth.stop' },
@@ -810,6 +830,7 @@ test('Multi-play batches, play+stop, and sync error+false preserve ambient state
   // Natural completion resets customTrackPlaying and restores the default title; explicit title after stop sticks.
   playBehavior = 'natural-end';
   for (const key of ['i', 'c', '\r']) await runtime.press(key);
+  await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Play.', studioActions: [
     { type: 'synth.play', track: { name: 'Night Drive', patches: [] } },
   ] });
@@ -819,12 +840,14 @@ test('Multi-play batches, play+stop, and sync error+false preserve ambient state
 
   playBehavior = 'keep-playing';
   for (const key of ['i', 'd', '\r']) await runtime.press(key);
+  await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Play 2.', studioActions: [
     { type: 'synth.play', track: { name: 'Night Drive', patches: [] } },
   ] });
   await runtime.settle();
   assert.equal(runtime.model.studio.spec.activeTrackName, 'Night Drive');
   for (const key of ['i', 'e', '\r']) await runtime.press(key);
+  await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Stop & rename.', studioActions: [
     { type: 'synth.stop' },
     { type: 'studio.configure', spec: { activeTrackName: 'Ambient Custom' } },
@@ -896,7 +919,7 @@ test('Studio hide actions after synth.play keep Studio hidden', async t => {
   await runtime.resize(100, 28);
 
   for (const key of 'i@codex play hidden\r') await runtime.press(key);
-  await runtime.settle();
+  await runtime.pulse(3.5);
   emit({ type: 'agent.ended', response: 'Playing quietly.', studioActions: [
     { type: 'synth.play', track },
     { type: 'studio.exit' },
@@ -906,7 +929,7 @@ test('Studio hide actions after synth.play keep Studio hidden', async t => {
   assert.equal(runtime.model.studio.spec.visible, false);
 
   for (const key of 'i@codex configure hidden\r') await runtime.press(key);
-  await runtime.settle();
+  await runtime.pulse(3.5);
   emit({ type: 'agent.ended', response: 'Configured hidden.', studioActions: [
     { type: 'synth.play', track },
     { type: 'studio.configure', spec: { visible: false } },
@@ -970,7 +993,7 @@ test('Unreadable saved Studio track preserves conversational reply, speech, and 
   t.after(() => runtime.teardown());
   await runtime.resize(100, 28);
   for (const key of 'i@codex play\r') await runtime.press(key);
-  await runtime.settle();
+  await runtime.pulse(3.5);
   emitUi(ended);
   await runtime.settle();
   assert.equal(runtime.model.view, 'workspace');
