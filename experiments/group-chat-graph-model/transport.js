@@ -39,6 +39,8 @@ const QUERY_DIRECTOR_STATE = 0x4351_000c;
 const QUERY_DIRECTOR_COLD_REPLAY = 0x4351_000d;
 const QUERY_TRUSTED_HOST_A1_SMOKE = 0x4351_000e;
 const QUERY_TRUSTED_HOST_A1_CAUSAL_RECOVERY = 0x4351_000f;
+const QUERY_PRESENT_EXPORT_BUNDLE = 0x4351_0010;
+const QUERY_PRESENT_RECOVER_BUNDLE = 0x4351_0011;
 
 // Tunable presentation defaults (§2 — completely independent of WASM simulation logical_time_ms!)
 export const CINEMATIC_DURATIONS_MS = {
@@ -2346,7 +2348,10 @@ async function boot() {
         QUERY_DIRECTOR_COLD_REPLAY,
         QUERY_TRUSTED_HOST_A1_SMOKE,
         QUERY_TRUSTED_HOST_A1_CAUSAL_RECOVERY,
+        QUERY_PRESENT_EXPORT_BUNDLE,
+        QUERY_PRESENT_RECOVER_BUNDLE,
       },
+      exportHonestBundleBytes: () => state.wasm.export_honest_presentation_bundle_cbor(),
       dispatchAppOp,
       observeHead,
       observeQuery,

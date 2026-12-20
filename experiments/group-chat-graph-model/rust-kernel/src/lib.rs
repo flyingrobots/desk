@@ -35,6 +35,8 @@ pub mod kernel;
 pub mod observation;
 /// Versioned floor policy parameters.
 pub mod policy;
+/// Portable `PresentationEvidenceBundleV1` canonical CBOR exporter and 4-property read-only WAL recovery (`A.1.6`).
+pub mod portable_bundle;
 /// Canonical EINT v1 operation IDs and CBOR command/query structs.
 pub mod protocol;
 /// Typed `GraphStore` readers and RFC 0007 observation assembly.
@@ -459,6 +461,50 @@ fn to_hex_slice(bytes: &[u8]) -> String {
     } else {
         hex::encode(bytes)
     }
+}
+
+/// Exports a completed honest Scene 04 [`portable_bundle::PresentationEvidenceBundleV1`] as raw
+/// canonical CBOR bytes (`Uint8Array`) inside browser WASM (`A.1.6`).
+///
+/// # Errors
+///
+/// Returns a JS string error if bundle construction or canonical CBOR encoding fails.
+#[wasm_bindgen]
+pub fn export_honest_presentation_bundle_cbor() -> Result<Uint8Array, JsValue> {
+    let bytes = portable_bundle::build_honest_scene_04_bundle_bytes()
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    Ok(to_uint8array(&bytes))
+}
+
+/// Strips `optional_bridge_diagnostics` from a canonical CBOR bundle byte slice and returns
+/// the re-encoded canonical CBOR bytes (`Uint8Array`) for clean-instance equivalence testing.
+///
+/// # Errors
+///
+/// Returns a JS string error if decoding or canonical CBOR re-encoding fails.
+#[wasm_bindgen]
+pub fn strip_bundle_bridge_diagnostics_cbor(bundle_bytes: &[u8]) -> Result<Uint8Array, JsValue> {
+    let parsed = portable_bundle::PresentationEvidenceBundleV1::from_canonical_cbor(bundle_bytes)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let stripped = parsed
+        .without_bridge_diagnostics()
+        .to_canonical_cbor()
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    Ok(to_uint8array(&stripped))
+}
+
+/// Recovers and evaluates all 4 portability properties on raw `PresentationEvidenceBundleV1` bytes
+/// inside an isolated WASM instance **without** requiring `init_chat()` or any live UI/bridge state!
+///
+/// # Errors
+///
+/// Returns a JS string error if decoding, WAL structural integrity, ACK coverage, or semantic recovery fails.
+#[wasm_bindgen]
+pub fn recover_presentation_bundle_cbor(bundle_bytes: &[u8]) -> Result<String, JsValue> {
+    let (_, report) =
+        portable_bundle::PresentationEvidenceBundleV1::decode_and_recover_read_only(bundle_bytes)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 fn to_uint8array(bytes: &[u8]) -> Uint8Array {

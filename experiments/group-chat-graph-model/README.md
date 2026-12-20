@@ -68,3 +68,18 @@ _Table 3. Semantic observation projection contracts._
 | `execute_control` (`dispatch_control_intent_trusted`) | Unsupported (`UNSUPPORTED_CAPABILITY`); synchronous deterministic stepping occurs inside `GroupChatKernel::dispatch_intent`. |
 
 _Table 4. Optional `KernelPort` methods left unimplemented._
+
+## Gate A.1 Portable WAL Evidence Bundle & Four-Property Recovery
+
+Completed two-worldline sessions (`W_chat` + `W_director` inside one private `warp_core::TrustedRuntimeHost` with `enable_in_memory_runtime_wal()`) export a canonical CBOR evidence bundle (`desk.exp.presentation_bundle/v1` in `rust-kernel/src/portable_bundle.rs`). Decoding a bundle in a fresh native process or an isolated WebAssembly instance with zero shared memory evaluates four distinct portability properties separately instead of conflating tail cleanliness with durability or writer resumption.
+
+| Property | What `decode_and_recover_read_only` Verifies | Pinned `warp-core` `845b531` Boundary |
+| --- | --- | --- |
+| **1. WAL Structural Validity** | Strict LSN monotonicity, original `header_checksum`, `payload_digest`, and `frame_checksum` integrity (`WalFrame { header, payload, trailer }`), `WalTransactionCommit::expected_digest()` hash-chain continuity, and `RecoveryTailPosture::Clean` via `causal_wal::recover_from_frames_and_commits`. | Public (`causal_wal::recover_from_frames_and_commits`). |
+| **2. Acknowledgment Coverage** | Cross-checks every recovered `WalTransactionCommit`, accepted `submission_id`, and decided `CausalTickReceiptRef` against the host-witnessed ACK boundary (`submit_intent_with_runtime_wal_ack` and completed `tick_once` passes) and reports observed `WalDurabilityMode` (`Buffered` for `InMemoryWalStore`, `strict_filesystem_sync_claimed = false`). Fails closed on any unacknowledged commit marker even when `RecoveryTailPosture::Clean` holds. | `TrustedRuntimeWal::commits()` includes unsynced/deferred markers; `TrustedRuntimeWal::last_synced_commit_digest` (`trusted_runtime_host.rs:3539`) is crate-private. |
+| **3. Semantic Evidence Recovery** | Reconstructs witnessed `IngressEnvelope`s (`SubmissionEnvelopeRetained`), `ProvenanceEntry`s (`RuntimeStateDeltaRecorded`), and `ReceiptCorrelationPersistenceRecord`s (`TickReceiptRecorded` + `ReceiptCorrelationRecorded`) directly from the exported WAL frames with **zero** rewrite-rule re-execution, restores a fresh `TrustedRuntimeHost` from genesis bases, verifies `CausalReceiptHistoryCompleteness::Established` across both worldlines, resolves `W_director`'s `CausalTickReceiptRef` parent into `W_chat`, and re-evaluates `derive_floor_award`. | Public (`restore_witnessed_submission_persistence`, `ProvenanceStore::append_local_commit`, `restore_causal_runtime_history`, `TrustedRuntimeApp::causal_receipt_history`). |
+| **4. Resumable Writer Recovery** | Reports `out_of_scope_read_only_verifier` alongside `restored_host.runtime().admission_coverage_unestablished()` (`2` worldlines). Submitting new writer mutations on a cross-instance restored host fails closed with `RuntimeError::AdmissionCoverageUnestablished` (`tests/portable_bundle_tests.rs`). | `WorldlineRuntime::attest_complete_witnessed_submissions` (`coordinator.rs:3886`) is `pub(crate)`; `TrustedRuntimeWalConfig` has no public `from_in_memory_store` constructor. |
+
+_Table 5. Four-property cross-instance WAL portability contract and pinned `warp-core` `845b531` visibility seams._
+
+Separating these four properties ensures that read-only offline verification recovers original witnessed envelopes, provenance patches, and cross-worldline `CausalTickReceiptRef` parents directly from exported WAL records without overclaiming `fsync` durability or writer-resumption authority.

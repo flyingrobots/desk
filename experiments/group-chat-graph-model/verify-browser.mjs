@@ -1913,6 +1913,144 @@ async function main() {
     }
 
     // =========================================================================
+    // 4g. T7 (`flyingrobots/desk#132`, Gate A.1 `A.1.6`): Portable Browser WAL
+    //     Bundle Export -> Producer Context Destroyed -> Fresh Isolated WASM
+    //     4-Property Read-Only Recovery (with & without bridge diagnostics)
+    // =========================================================================
+    {
+      const bundlesDir = path.join(__dirname, "traces", "bundles");
+      fs.mkdirSync(bundlesDir, { recursive: true });
+
+      // 1. Producer Browser Context: export raw canonical CBOR bundle from WASM, then CLOSE & DESTROY context!
+      const producerCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const producerPage = await producerCtx.newPage();
+      const producerGuards = await attachOfflineAndErrorGuards(producerCtx, producerPage, false);
+
+      await producerPage.goto(`${baseUrl}/index.html`, { waitUntil: "networkidle" });
+      await producerPage.waitForFunction(() => window.__ECHO_CHAT_DEBUG__?.ready === true);
+
+      const exportedByteArray = await producerPage.evaluate(() => {
+        const bytes = window.__ECHO_CHAT_DEBUG__.exportHonestBundleBytes();
+        return Array.from(bytes);
+      });
+      const exportedBuf = Buffer.from(exportedByteArray);
+      assert.ok(exportedBuf.length > 1024, "Exported canonical CBOR bundle must be non-empty");
+
+      const honestBundlePath = path.join(bundlesDir, "honest.bundle.cbor");
+      fs.writeFileSync(honestBundlePath, exportedBuf);
+
+      assert.deepEqual(producerGuards.externalRequests, []);
+      assert.deepEqual(producerGuards.consoleErrors, []);
+      assert.deepEqual(producerGuards.pageErrors, []);
+      await producerCtx.close();
+
+      // 2. Clean Isolated Receiver Browser Context: blank route loading ONLY `./pkg/group_chat_kernel.js`
+      //    WITHOUT `index.html`, WITHOUT `transport.js`, WITHOUT `bridge`, and WITHOUT calling `init_chat()`!
+      const receiverCtx = await browser.newContext({ viewport: { width: 1024, height: 768 } });
+      const receiverPage = await receiverCtx.newPage();
+      await receiverPage.route("**/clean-wasm-verifier.html", async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: "text/html",
+          body: "<!doctype html><meta charset='utf-8'><title>Clean WASM Verifier</title>",
+        });
+      });
+      const receiverGuards = await attachOfflineAndErrorGuards(receiverCtx, receiverPage, false);
+
+      await receiverPage.goto(`${baseUrl}/clean-wasm-verifier.html`, { waitUntil: "networkidle" });
+      const freshRecovery = await receiverPage.evaluate(async (rawBytes) => {
+        const wasm = await import("./pkg/group_chat_kernel.js");
+        await wasm.default();
+        // Deliberately DO NOT call `wasm.init_chat()`! Zero live kernel, zero UI, zero bridge!
+        const u8 = new Uint8Array(rawBytes);
+        const withDiagReport = JSON.parse(wasm.recover_presentation_bundle_cbor(u8));
+        const strippedBytes = wasm.strip_bundle_bridge_diagnostics_cbor(u8);
+        const strippedReport = JSON.parse(wasm.recover_presentation_bundle_cbor(strippedBytes));
+
+        // Corrupt 1 byte inside the CBOR payload and confirm fail-closed rejection in WASM
+        const corrupted = new Uint8Array(strippedBytes);
+        corrupted[Math.floor(corrupted.length / 2)] ^= 0xff;
+        let corruptedRejected = false;
+        try {
+          wasm.recover_presentation_bundle_cbor(corrupted);
+        } catch (_err) {
+          corruptedRejected = true;
+        }
+        return {
+          windowHasChatDebug: Boolean(window.__ECHO_CHAT_DEBUG__),
+          withDiagReport,
+          strippedReport,
+          strippedByteLen: strippedBytes.length,
+          corruptedRejected,
+        };
+      }, Array.from(exportedBuf));
+
+      assert.equal(freshRecovery.windowHasChatDebug, false);
+      assert.equal(freshRecovery.corruptedRejected, true);
+      assert.equal(freshRecovery.withDiagReport.bridge_diagnostics_present, true);
+      assert.equal(freshRecovery.strippedReport.bridge_diagnostics_present, false);
+
+      // Verify all 4 properties distinctly!
+      const r = freshRecovery.strippedReport;
+      assert.equal(r.wal_structural_validity.valid, true);
+      assert.equal(r.wal_structural_validity.tail_posture, "Clean");
+      assert.equal(r.acknowledgment_coverage.all_commits_acknowledged, true);
+      assert.equal(r.acknowledgment_coverage.tail_posture_alone_insufficient, true);
+      assert.equal(r.acknowledgment_coverage.strict_filesystem_sync_claimed, false);
+      assert.equal(r.semantic_evidence_recovery.recovered_from_original_wal, true);
+      assert.equal(r.semantic_evidence_recovery.simulation_rules_reexecuted, false);
+      assert.equal(r.semantic_evidence_recovery.recovered_chat_frontier_tick, "16");
+      assert.equal(r.semantic_evidence_recovery.recovered_director_frontier_tick, "2");
+      assert.equal(r.semantic_evidence_recovery.causal_history_completeness, "Established");
+      assert.equal(r.semantic_evidence_recovery.recovered_causal_chain.focus.lease_id, "w0-lease-3");
+      assert.equal(r.semantic_evidence_recovery.recovered_causal_chain.focus.winner_agent_id, "codex");
+      assert.equal(r.resumable_writer_recovery.posture, "out_of_scope_read_only_verifier");
+      assert.equal(r.resumable_writer_recovery.unestablished_writer_worldline_count, 2);
+
+      // Deleting bridge diagnostics must leave all 4 properties bit-for-bit identical!
+      assert.deepEqual(
+        freshRecovery.withDiagReport.wal_structural_validity,
+        freshRecovery.strippedReport.wal_structural_validity
+      );
+      assert.deepEqual(
+        freshRecovery.withDiagReport.acknowledgment_coverage,
+        freshRecovery.strippedReport.acknowledgment_coverage
+      );
+      assert.deepEqual(
+        freshRecovery.withDiagReport.semantic_evidence_recovery,
+        freshRecovery.strippedReport.semantic_evidence_recovery
+      );
+      assert.deepEqual(
+        freshRecovery.withDiagReport.resumable_writer_recovery,
+        freshRecovery.strippedReport.resumable_writer_recovery
+      );
+
+      assert.deepEqual(receiverGuards.externalRequests, []);
+      assert.deepEqual(receiverGuards.consoleErrors, []);
+      assert.deepEqual(receiverGuards.pageErrors, []);
+      await receiverCtx.close();
+
+      const a1PortabilityReport = {
+        schema: "desk.exp.group_chat.a1_6_portability_report/v1",
+        generated_at: new Date().toISOString(),
+        echo_commit_pinned: "845b53191fa487233b6e99f51af0c02551cdb06b",
+        exported_bundle_path: "traces/bundles/honest.bundle.cbor",
+        exported_bundle_bytes: exportedBuf.length,
+        stripped_bundle_bytes: freshRecovery.strippedByteLen,
+        producer_context_destroyed_before_recovery: true,
+        clean_receiver_context_zero_init_chat: true,
+        corrupted_bundle_rejected_in_wasm: freshRecovery.corruptedRejected,
+        four_property_report_without_bridge_diagnostics: freshRecovery.strippedReport,
+      };
+      report.a1_6_portable_bundle = a1PortabilityReport;
+      fs.writeFileSync(
+        path.join(__dirname, "traces", "a1-6-portability-report.json"),
+        `${JSON.stringify(a1PortabilityReport, null, 2)}\n`,
+        "utf8"
+      );
+    }
+
+    // =========================================================================
     // 5. Optional: Record Complete Cinematic Autoplay Demonstration (`--record-demo`)
     // =========================================================================
     if (recordDemoDest) {
