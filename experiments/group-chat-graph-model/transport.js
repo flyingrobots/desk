@@ -42,6 +42,7 @@ const QUERY_TRUSTED_HOST_A1_SMOKE = 0x4351_000e;
 const QUERY_TRUSTED_HOST_A1_CAUSAL_RECOVERY = 0x4351_000f;
 const QUERY_PRESENT_EXPORT_BUNDLE = 0x4351_0010;
 const QUERY_PRESENT_RECOVER_BUNDLE = 0x4351_0011;
+const QUERY_PRESENT_EXPORT_ACTIVE_BUNDLE = 0x4351_0012;
 
 // Tunable presentation defaults (§2 — completely independent of WASM simulation logical_time_ms!)
 export const CINEMATIC_DURATIONS_MS = {
@@ -2056,6 +2057,33 @@ function wireDomEvents() {
     state.inspectorTab = "director";
     refreshAllFromWasm({ playChoreography: false, forceCameraReframe: false });
   });
+  document.getElementById("btn-gate-a1-export-session")?.addEventListener("click", () => {
+    const statusEl = document.getElementById("gate-a1-export-status");
+    try {
+      const res = observeQuery("w0", QUERY_PRESENT_EXPORT_ACTIVE_BUNDLE);
+      const hexStr = String(res.bundle_cbor_hex || "");
+      const bytes = new Uint8Array(hexStr.length / 2);
+      for (let i = 0; i < bytes.length; i += 1) {
+        bytes[i] = parseInt(hexStr.slice(i * 2, i * 2 + 2), 16);
+      }
+      const blob = new Blob([bytes], { type: "application/cbor" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${res.session_id || "active-rehearsal"}.bundle.cbor`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      if (statusEl) {
+        statusEl.textContent = `Exported ${res.bundle_byte_len}B (${res.session_id})`;
+      }
+    } catch (err) {
+      if (statusEl) {
+        statusEl.textContent = `Export withheld: ${err?.message || String(err)}`;
+      }
+    }
+  });
   document.getElementById("btn-gate-a-deliver")?.addEventListener("click", () => {
     dispatchAppOp(APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE, {});
     refreshAllFromWasm({ playChoreography: false, forceCameraReframe: true });
@@ -2364,10 +2392,13 @@ async function boot() {
         QUERY_TRUSTED_HOST_A1_CAUSAL_RECOVERY,
         QUERY_PRESENT_EXPORT_BUNDLE,
         QUERY_PRESENT_RECOVER_BUNDLE,
+        QUERY_PRESENT_EXPORT_ACTIVE_BUNDLE,
       },
+      // Self-contained reference Scene 04 bundle generators (`exportActiveRehearsalBundle` reads live `self.rehearsal`).
       exportHonestBundleBytes: () => state.wasm.export_honest_presentation_bundle_cbor(),
       exportHonestBundleWithOrderBytes: (sessionId, evidenceFirst) =>
         state.wasm.export_honest_bundle_with_arrival_order_cbor(sessionId, evidenceFirst),
+      exportActiveRehearsalBundle: () => observeQuery("w0", QUERY_PRESENT_EXPORT_ACTIVE_BUNDLE),
       dispatchAppOp,
       observeHead,
       observeQuery,

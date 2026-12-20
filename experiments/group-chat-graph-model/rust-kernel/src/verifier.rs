@@ -10,34 +10,36 @@
 use echo_edict_canonical::{CanonicalValueV1, decode_canonical_cbor_v1, encode_canonical_cbor_v1};
 use serde::{Deserialize, Serialize};
 use warp_core::{
-    AttachmentOwner, CausalReceiptHistoryCompleteness, CausalReceiptHistoryDirection,
-    CausalReceiptHistoryRequest, Hash, IngressPayload, ProvenanceStore, TickCommitStatus,
+    AttachmentOwner, Hash, IngressPayload, ProvenanceStore, TickCommitStatus,
     TickReceiptDisposition, WarpTickPatchV1, WorldlineId, WorldlineState, WorldlineTick,
 };
 
 use crate::award_law::{
-    AppliedAwardTransition, BoundFloorAwardEnvelopeV1, CONTRACT_CMD_RESOLVE_BIDS, RoundSelectorV1,
-    derive_floor_award, warp_state_root,
+    AppliedAwardTransition, BoundFloorAwardEnvelopeV1, CONTRACT_CMD_RESOLVE_BIDS,
+    DIRECTOR_REQUEST_BINDING_SCHEMA_V1, RoundSelectorV1, derive_floor_award, warp_state_root,
 };
 use crate::bootstrap::{bootstrap_room_engine, default_room_participants};
 use crate::director::{
     DirectorConfigV1, DirectorObserveAwardVars, DirectorSnapshotV1, OP_DIRECTOR_OBSERVE_AWARD,
     build_director_genesis_store, director_cue_node_id, director_focus_node_id,
-    director_obs_node_id, director_root_node_id,
+    director_obs_node_id, director_root_node_id, director_warp_id,
 };
-use crate::ids::{U64Str, hex32};
+use crate::ids::{U64Str, hex32, worldline_bytes};
 use crate::policy::FloorPolicy;
 use crate::portable_bundle::{
-    BundleContractIdentityV1, PINNED_ECHO_REVISION_HEX, PRESENTATION_BUNDLE_SCHEMA_V1,
-    PortableBundleError, PresentationEvidenceBundleV1,
+    BundleContractIdentityV1, MAX_BUNDLE_WAL_COMMITS, PINNED_ECHO_REVISION_HEX,
+    PRESENTATION_BUNDLE_SCHEMA_V1, PortableBundleError, PresentationEvidenceBundleV1,
+    collect_all_causal_receipt_entries,
 };
 use crate::protocol::decode_eint_vars;
 use crate::room_view::RoomSnapshot;
 use crate::rules::{CMD_RESOLVE_BIDS, rule_id_for_name};
+use crate::schema::room_warp_id;
 use crate::trusted_host::{
     CHAT_CONTRACT_ARTIFACT_HASH_HEX, CHAT_CONTRACT_SCHEMA_SHA256_HEX,
-    DIRECTOR_CONTRACT_ARTIFACT_HASH_HEX, DIRECTOR_CONTRACT_SCHEMA_SHA256_HEX, TrustedGateA1Host,
-    build_fresh_host_engine, chat_contract_package, director_contract_package,
+    CONTRACT_CMD_DIRECTOR_OBSERVE_AWARD, DIRECTOR_CONTRACT_ARTIFACT_HASH_HEX,
+    DIRECTOR_CONTRACT_SCHEMA_SHA256_HEX, TrustedGateA1Host, build_fresh_host_engine,
+    chat_contract_package, director_contract_package,
 };
 
 /// Canonical schema version for [`TrustedVerificationPolicyV1`].
@@ -115,6 +117,8 @@ pub struct TrustedVerificationPolicyV1 {
     pub expected_chat_genesis_root: Hash,
     /// Trusted `W_director` genesis `state_root` computed from canonical cue config.
     pub expected_director_genesis_root: Hash,
+    /// Pinned `FloorPolicy` governing `W_chat` arbitration thresholds and recency penalties (`R-2`, `R-6`).
+    pub expected_floor_policy: FloorPolicy,
     /// Role-based round selector (`ordinal = 3, expected_consecutive_bots_before = 1`).
     pub selector: RoundSelectorV1,
     /// Optional out-of-band historical tip anchor for `W_chat` (`None` -> `INCOMPLETE` at Check 6).
@@ -264,17 +268,37 @@ fn canonical_to_json(v: &CanonicalValueV1) -> serde_json::Value {
     }
 }
 
+/// Policy anchor mode when minting an out-of-band [`TrustedVerificationPolicyV1`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnchorPolicy {
+    /// Include an independent chat-only reference historical tip anchor (`Check 6` -> `VERIFIED`).
+    Anchored,
+    /// Omit the historical tip anchor (`Check 6` -> `INCOMPLETE` control).
+    Unanchored,
+}
+
+/// Prerequisite arrival order on `W_director` when building an honest Scene 04 bundle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrerequisiteOrder {
+    /// `cmd/director/observe_award` arrives before `cmd/director/advance_time(23_600)`.
+    EvidenceFirst,
+    /// `cmd/director/advance_time(23_600)` arrives before `cmd/director/observe_award`.
+    DueTimeFirst,
+}
+
 impl TrustedVerificationPolicyV1 {
     /// Mints the canonical Scene 04 [`TrustedVerificationPolicyV1`] out of band from pinned contract
-    /// package identities, canonical genesis constructors, and (when `include_historical_tip_anchor`
-    /// is `true`) an independent chat-only reference run (`TrustedGateA1Host::boot_chat_only_control()`).
+    /// package identities, canonical genesis constructors, and (when `anchor_policy` is
+    /// [`AnchorPolicy::Anchored`]) an independent chat-only reference run (`TrustedGateA1Host::boot_chat_only_control()`).
     ///
     /// # Errors
     ///
     /// Returns an error string if reference bootstrap fails.
     pub fn mint_scene_04_out_of_band(
         session_id: &str,
-        include_historical_tip_anchor: bool,
+        anchor_policy: AnchorPolicy,
     ) -> Result<Self, String> {
         let mut sorted_p = default_room_participants();
         sorted_p.sort_by_key(|p| p.seat);
@@ -304,7 +328,7 @@ impl TrustedVerificationPolicyV1 {
         // Out-of-band historical anchor: run BOTH a standalone chat-only control host (`W_director`
         // and `director_contract_package` completely absent!) and `W_chat`-only stepping on `ref_two`
         // (zero `W_director` submissions, zero presentation bridge), asserting identical `state_root`!
-        let historical_anchor = if include_historical_tip_anchor {
+        let historical_anchor = if anchor_policy == AnchorPolicy::Anchored {
             let mut chat_only =
                 TrustedGateA1Host::boot_chat_only_control().map_err(|e| e.to_string())?;
             let (_, chat_only_ref) = chat_only
@@ -360,6 +384,7 @@ impl TrustedVerificationPolicyV1 {
             },
             expected_chat_genesis_root: chat_genesis_root,
             expected_director_genesis_root: dir_genesis_root,
+            expected_floor_policy: FloorPolicy::default(),
             selector: dir_cfg.selector,
             expected_subject_tip_anchor: historical_anchor,
         })
@@ -399,16 +424,14 @@ impl TrustedVerificationPolicyV1 {
     }
 }
 
-/// Builds an honest Scene 04 canonical CBOR bundle in either prerequisite arrival order:
-/// - `evidence_first == true`: `observeAward` -> `advanceTime(23_600)`
-/// - `evidence_first == false`: `advanceTime(23_600)` -> `observeAward`
+/// Builds an honest Scene 04 canonical CBOR bundle in either [`PrerequisiteOrder`].
 ///
 /// # Errors
 ///
 /// Returns an error string if host execution or bundle export fails.
 pub fn build_honest_bundle_with_arrival_order(
     session_id: &str,
-    evidence_first: bool,
+    order: PrerequisiteOrder,
 ) -> Result<Vec<u8>, String> {
     use warp_core::IngressCausalParent;
     use crate::portable_bundle::BridgeDiagnosticsSectionV1;
@@ -422,7 +445,7 @@ pub fn build_honest_bundle_with_arrival_order(
         .export_ticketed_bound_award(0, "req-scene-04-verify", award_ref)
         .map_err(|e| e.to_string())?;
 
-    if evidence_first {
+    if order == PrerequisiteOrder::EvidenceFirst {
         host.observe_director_award_with_verified_parent(
             &award_bytes,
             vec![IngressCausalParent::TickReceipt {
@@ -445,9 +468,9 @@ pub fn build_honest_bundle_with_arrival_order(
     }
 
     let bundle = PresentationEvidenceBundleV1::export_from_trusted_host(
-        &mut host,
+        &host,
         Some(BridgeDiagnosticsSectionV1 {
-            delivery_summary: if evidence_first {
+            delivery_summary: if order == PrerequisiteOrder::EvidenceFirst {
                 "order=evidence_first".to_owned()
             } else {
                 "order=time_first".to_owned()
@@ -510,7 +533,10 @@ fn fail_report(
 
 /// Executes all 6 ordered Gate A.1 §6 verification checks in a fresh context with zero bridge state.
 #[must_use]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "sequentially executes all 6 ordered Gate A.1 offline verification checks before Commit B2 submodule decomposition"
+)]
 pub fn verify_bundle_against_policy(
     policy_bytes: &[u8],
     bundle_bytes: &[u8],
@@ -677,6 +703,16 @@ pub fn verify_bundle_against_policy(
             bundle.director_config.cue_id.as_str(),
         ),
         (
+            "chat_package.package_name",
+            policy.expected_chat_package.package_name.as_str(),
+            bundle.chat_package.package_name.as_str(),
+        ),
+        (
+            "chat_package.package_version",
+            policy.expected_chat_package.package_version.as_str(),
+            bundle.chat_package.package_version.as_str(),
+        ),
+        (
             "chat_package.schema_sha256_hex",
             policy.expected_chat_package.schema_sha256_hex.as_str(),
             bundle.chat_package.schema_sha256_hex.as_str(),
@@ -690,6 +726,16 @@ pub fn verify_bundle_against_policy(
             "chat_package.package_id_hex",
             policy.expected_chat_package.package_id_hex.as_str(),
             bundle.chat_package.package_id_hex.as_str(),
+        ),
+        (
+            "director_package.package_name",
+            policy.expected_director_package.package_name.as_str(),
+            bundle.director_package.package_name.as_str(),
+        ),
+        (
+            "director_package.package_version",
+            policy.expected_director_package.package_version.as_str(),
+            bundle.director_package.package_version.as_str(),
         ),
         (
             "director_package.schema_sha256_hex",
@@ -724,6 +770,71 @@ pub fn verify_bundle_against_policy(
                 format!("bundle {field} disagreed with external policy"),
             );
         }
+    }
+
+    let expected_chat_wl_bytes = worldline_bytes(&policy.expected_subject_branch);
+    if bundle.chat_worldline.worldline_id != expected_chat_wl_bytes {
+        return fail_report(
+            report,
+            VerificationVerdict::Rejected,
+            1,
+            "policy_and_manifest_compatibility",
+            "chat_worldline.worldline_id",
+            hex32(&expected_chat_wl_bytes),
+            hex32(&bundle.chat_worldline.worldline_id),
+            "W_chat worldline_id disagreed with policy subject branch",
+        );
+    }
+    let expected_dir_wl_bytes = worldline_bytes(&policy.expected_director_branch);
+    if bundle.director_worldline.worldline_id != expected_dir_wl_bytes {
+        return fail_report(
+            report,
+            VerificationVerdict::Rejected,
+            1,
+            "policy_and_manifest_compatibility",
+            "director_worldline.worldline_id",
+            hex32(&expected_dir_wl_bytes),
+            hex32(&bundle.director_worldline.worldline_id),
+            "W_director worldline_id disagreed with policy director branch",
+        );
+    }
+    let expected_chat_warp = room_warp_id(&policy.expected_room_id).0;
+    if bundle.chat_worldline.warp_id != expected_chat_warp {
+        return fail_report(
+            report,
+            VerificationVerdict::Rejected,
+            1,
+            "policy_and_manifest_compatibility",
+            "chat_worldline.warp_id",
+            hex32(&expected_chat_warp),
+            hex32(&bundle.chat_worldline.warp_id),
+            "W_chat warp_id disagreed with canonical room_warp_id",
+        );
+    }
+    let expected_dir_warp = director_warp_id(&bundle.director_config.session_id).0;
+    if bundle.director_worldline.warp_id != expected_dir_warp {
+        return fail_report(
+            report,
+            VerificationVerdict::Rejected,
+            1,
+            "policy_and_manifest_compatibility",
+            "director_worldline.warp_id",
+            hex32(&expected_dir_warp),
+            hex32(&bundle.director_worldline.warp_id),
+            "W_director warp_id disagreed with canonical director_warp_id",
+        );
+    }
+    if bundle.floor_policy != policy.expected_floor_policy {
+        return fail_report(
+            report,
+            VerificationVerdict::Rejected,
+            1,
+            "policy_and_manifest_compatibility",
+            "floor_policy",
+            format!("{:?}", policy.expected_floor_policy),
+            format!("{:?}", bundle.floor_policy),
+            "bundle floor_policy disagreed with external policy",
+        );
     }
 
     if bundle.chat_worldline.genesis_state_root != policy.expected_chat_genesis_root {
@@ -816,7 +927,9 @@ pub fn verify_bundle_against_policy(
     // CHECK 2: Original-WAL Structural, ACK Coverage, & Semantic Patch Recovery
     // =========================================================================
     let (mut restored_host, portability) =
-        match PresentationEvidenceBundleV1::decode_and_recover_read_only(&stripped_bytes) {
+        match PresentationEvidenceBundleV1::decode_and_recover_read_only_unchecked_semantics(
+            &stripped_bytes,
+        ) {
             Ok(pair) => pair,
             Err(PortableBundleError::SemanticRecoveryFailed(msg))
                 if msg.contains("missing SubmissionEnvelopeRetained")
@@ -1048,9 +1161,63 @@ pub fn verify_bundle_against_policy(
                 format!("standalone W_chat reexecution diverged from WAL patch at tick {t}"),
             );
         }
+        if chat_reexec_state.state_root() != entry.expected.state_root {
+            return fail_report(
+                report,
+                VerificationVerdict::Rejected,
+                3,
+                "independent_chat_cold_reexecution",
+                "chat_tick_state_root",
+                hex32(&entry.expected.state_root),
+                hex32(&chat_reexec_state.state_root()),
+                format!("standalone W_chat reexecution state_root diverged from WAL at tick {t}"),
+            );
+        }
+        let receipt_matches = outcome.receipt.entries().len() == tr.entries().len()
+            && outcome
+                .receipt
+                .entries()
+                .iter()
+                .zip(tr.entries().iter())
+                .all(|(a, b)| a.rule_id == b.rule_id && a.disposition == b.disposition);
+        if !receipt_matches {
+            return fail_report(
+                report,
+                VerificationVerdict::Rejected,
+                3,
+                "independent_chat_cold_reexecution",
+                "chat_tick_receipt_entries",
+                format!("{} matching rule dispositions", tr.entries().len()),
+                format!("{} reexecuted entries", outcome.receipt.entries().len()),
+                format!("standalone W_chat reexecution receipt entries diverged at tick {t}"),
+            );
+        }
         reexec_chat_states.push(chat_reexec_state.clone());
         t = t.saturating_add(1);
     }
+
+    let verified_chat_tip_commit_hash = if chat_len == 0 {
+        [0u8; 32]
+    } else {
+        match restored_host.provenance().commit_summary(
+            chat_wl,
+            WorldlineTick::from_raw(chat_len.saturating_sub(1)),
+        ) {
+            Ok(summary) => summary.commit.commit_hash,
+            Err(err) => {
+                return fail_report(
+                    report,
+                    VerificationVerdict::Rejected,
+                    3,
+                    "independent_chat_cold_reexecution",
+                    "chat_tip_commit_summary",
+                    "retained commit_summary",
+                    "missing",
+                    err.to_string(),
+                );
+            }
+        }
+    };
 
     if chat_reexec_state.state_root() != bundle.chat_worldline.tip_state_root {
         return fail_report(
@@ -1079,46 +1246,37 @@ pub fn verify_bundle_against_policy(
     // =========================================================================
     let dir_wl = WorldlineId::from_bytes(bundle.director_worldline.worldline_id);
     let dir_tip_tick = WorldlineTick::from_raw(bundle.director_worldline.tip_frontier_tick);
-    let dir_page = match restored_host
-        .app()
-        .causal_receipt_history(CausalReceiptHistoryRequest {
-            worldline_id: dir_wl,
-            basis_frontier_tick: dir_tip_tick,
-            direction: CausalReceiptHistoryDirection::OldestFirst,
-            page_size: 32,
-            cursor: None,
-        }) {
-        Ok(p) => p,
-        Err(err) => {
+    let dir_entries = match collect_all_causal_receipt_entries(
+        &mut restored_host,
+        dir_wl,
+        dir_tip_tick,
+        32,
+        MAX_BUNDLE_WAL_COMMITS,
+    ) {
+        Ok(entries) => entries,
+        Err(msg) => {
+            let verdict = if msg.contains("completeness not Established") {
+                VerificationVerdict::Incomplete
+            } else {
+                VerificationVerdict::Rejected
+            };
             return fail_report(
                 report,
-                VerificationVerdict::Rejected,
+                verdict,
                 4,
                 "cross_worldline_parent_and_award_law",
                 "director.causal_receipt_history",
                 "Established",
-                format!("{err:?}"),
-                err.to_string(),
+                "pagination_or_completeness_error",
+                msg,
             );
         }
     };
-    if dir_page.completeness != CausalReceiptHistoryCompleteness::Established {
-        return fail_report(
-            report,
-            VerificationVerdict::Incomplete,
-            4,
-            "cross_worldline_parent_and_award_law",
-            "director.completeness",
-            "Established",
-            format!("{:?}", dir_page.completeness),
-            "W_director causal_receipt_history completeness not Established",
-        );
-    }
 
-    // Locate the `observeAward` entry on `W_director` by inspecting witnessed envelopes!
-    let mut observe_entry_opt = None;
-    let mut observe_envelope_opt = None;
-    for entry in &dir_page.entries {
+    // Scan ALL `W_director` entries across all cursor pages (`R-1`, `R-7`): NO first-match `break`!
+    let mut observe_matches: Vec<(warp_core::CausalReceiptHistoryEntry, Option<DirectorObserveAwardVars>)> =
+        Vec::new();
+    for entry in &dir_entries {
         if let Some(env) = restored_host
             .runtime()
             .witnessed_submission_envelope(&entry.submission_id)
@@ -1127,25 +1285,51 @@ pub fn verify_bundle_against_policy(
             if let Ok((op_id, vars_bytes)) = echo_wasm_abi::unpack_intent_v1(intent_bytes)
                 && op_id == OP_DIRECTOR_OBSERVE_AWARD
             {
-                observe_entry_opt = Some(entry.clone());
-                observe_envelope_opt = decode_eint_vars::<DirectorObserveAwardVars>(vars_bytes);
-                break;
+                observe_matches.push((
+                    entry.clone(),
+                    decode_eint_vars::<DirectorObserveAwardVars>(vars_bytes),
+                ));
             }
         }
     }
 
-    let Some(observe_entry) = observe_entry_opt else {
+    if observe_matches.is_empty() {
         return fail_report(
             report,
             VerificationVerdict::Rejected,
             4,
             "cross_worldline_parent_and_award_law",
             "director.observe_award_entry",
-            "present",
-            "missing",
+            "exactly 1 observeAward submission",
+            "0",
+            "W_director committed no observeAward submission (observation dropped or omitted)",
+        );
+    }
+    let mut observe_iter = observe_matches.into_iter();
+    let Some((observe_entry, observe_envelope_opt)) = observe_iter.next() else {
+        return fail_report(
+            report,
+            VerificationVerdict::Rejected,
+            4,
+            "cross_worldline_parent_and_award_law",
+            "director.observe_award_entry",
+            "exactly 1 observeAward submission",
+            "0",
             "W_director committed no observeAward submission (observation dropped or omitted)",
         );
     };
+    if observe_iter.next().is_some() {
+        return fail_report(
+            report,
+            VerificationVerdict::Rejected,
+            4,
+            "cross_worldline_parent_and_award_law",
+            "director.observe_award_entry.count",
+            "1",
+            "multiple",
+            "W_director committed multiple observeAward submissions (decoy or conflicting observations forbidden)",
+        );
+    }
     let Some(observe_vars) = observe_envelope_opt else {
         return fail_report(
             report,
@@ -1158,6 +1342,55 @@ pub fn verify_bundle_against_policy(
             "failed to decode DirectorObserveAwardVars from witnessed envelope",
         );
     };
+
+    // Ensure the single `observeAward` entry actually applied `cmd/director/observe_award` and mutated state (blocks no-op decoys!)
+    let obs_prov_tick = match observe_entry
+        .receipt_ref
+        .worldline_tick_after
+        .checked_sub(1)
+    {
+        Some(t) => t,
+        None => {
+            return fail_report(
+                report,
+                VerificationVerdict::Rejected,
+                4,
+                "cross_worldline_parent_and_award_law",
+                "director.observe_award_tick",
+                ">= 1",
+                "0",
+                "observeAward worldline_tick_after cannot be 0",
+            );
+        }
+    };
+    let obs_rule_a = rule_id_for_name("cmd/director/observe_award");
+    let obs_rule_b = rule_id_for_name(CONTRACT_CMD_DIRECTOR_OBSERVE_AWARD);
+    let obs_applied_with_writes = restored_host
+        .provenance()
+        .entry(dir_wl, obs_prov_tick)
+        .ok()
+        .is_some_and(|e| {
+            let applied = e.tick_receipt.as_ref().is_some_and(|tr| {
+                tr.entries().iter().any(|re| {
+                    re.disposition == TickReceiptDisposition::Applied
+                        && (re.rule_id == obs_rule_a || re.rule_id == obs_rule_b)
+                })
+            });
+            let mutated = e.patch.as_ref().is_some_and(|p| !p.ops.is_empty());
+            applied && mutated
+        });
+    if !obs_applied_with_writes {
+        return fail_report(
+            report,
+            VerificationVerdict::Rejected,
+            4,
+            "cross_worldline_parent_and_award_law",
+            "director.observe_award_applied",
+            "applied with non-empty patch",
+            "noop_or_unapplied",
+            "observeAward submission did not apply a state-mutating director observation rewrite",
+        );
+    }
     if observe_entry.causal_parent_receipts.len() != 1 {
         return fail_report(
             report,
@@ -1214,6 +1447,43 @@ pub fn verify_bundle_against_policy(
             "BoundFloorAwardEnvelopeV1 source_ref disagreed with native CausalTickReceiptRef parent",
         );
     }
+
+    // Validate `DirectorRequestBindingV1` against `policy` and bundle `director_config` (`R-1`)!
+    if claimed_bound.binding.schema_version != DIRECTOR_REQUEST_BINDING_SCHEMA_V1
+        || claimed_bound.binding.show_revision != policy.expected_show_revision
+        || claimed_bound.binding.session_id != bundle.director_config.session_id
+        || claimed_bound.binding.director_branch != policy.expected_director_branch
+        || claimed_bound.binding.cue_id != policy.expected_cue_id
+        || claimed_bound.binding.subject_branch != policy.expected_subject_branch
+        || claimed_bound.binding.expected_subject_genesis_root != policy.expected_chat_genesis_root
+        || claimed_bound.binding.selector != policy.selector
+    {
+        return fail_report(
+            report,
+            VerificationVerdict::Rejected,
+            4,
+            "cross_worldline_parent_and_award_law",
+            "bound_envelope.binding",
+            "matches TrustedVerificationPolicyV1",
+            format!("{:?}", claimed_bound.binding),
+            "BoundFloorAwardEnvelopeV1 request binding disagreed with TrustedVerificationPolicyV1",
+        );
+    }
+    let verified_bound_digest_hex = match claimed_bound.canonical_digest() {
+        Ok(d) => hex32(&d),
+        Err(err) => {
+            return fail_report(
+                report,
+                VerificationVerdict::Rejected,
+                4,
+                "cross_worldline_parent_and_award_law",
+                "bound_envelope.canonical_digest",
+                "canonical BoundFloorAwardEnvelopeV1 digest",
+                format!("{err:?}"),
+                err.to_string(),
+            );
+        }
+    };
 
     let parent_after_idx = usize::try_from(parent_ref.worldline_tick_after.as_u64()).unwrap_or(0);
     let Some(parent_before_idx) = parent_after_idx.checked_sub(1) else {
@@ -1648,6 +1918,37 @@ pub fn verify_bundle_against_policy(
                 format!("disconnected W_director reexecution diverged at tick {dt}"),
             );
         }
+        if dir_reexec_state.state_root() != entry.expected.state_root {
+            return fail_report(
+                report,
+                VerificationVerdict::Rejected,
+                5,
+                "independent_director_reexecution_and_dependency",
+                "director_tick_state_root",
+                hex32(&entry.expected.state_root),
+                hex32(&dir_reexec_state.state_root()),
+                format!("disconnected W_director state_root diverged at tick {dt}"),
+            );
+        }
+        let dir_receipt_matches = outcome.receipt.entries().len() == tr.entries().len()
+            && outcome
+                .receipt
+                .entries()
+                .iter()
+                .zip(tr.entries().iter())
+                .all(|(a, b)| a.rule_id == b.rule_id && a.disposition == b.disposition);
+        if !dir_receipt_matches {
+            return fail_report(
+                report,
+                VerificationVerdict::Rejected,
+                5,
+                "independent_director_reexecution_and_dependency",
+                "director_tick_receipt_entries",
+                format!("{} matching rule dispositions", tr.entries().len()),
+                format!("{} reexecuted entries", outcome.receipt.entries().len()),
+                format!("disconnected W_director receipt entries diverged at tick {dt}"),
+            );
+        }
 
         if !non_obs_envs.is_empty() {
             let _ = omit_obs_engine.commit_with_state(&mut omit_obs_state, &non_obs_envs);
@@ -1747,10 +2048,28 @@ pub fn verify_bundle_against_policy(
     };
     report.focused_lease_id = Some(final_focus.lease_id.clone());
 
+    if final_obs.source_posture != "ticketed_receipt"
+        || final_obs.bound_envelope_digest_hex != verified_bound_digest_hex
+    {
+        return fail_report(
+            report,
+            VerificationVerdict::Rejected,
+            5,
+            "independent_director_reexecution_and_dependency",
+            "observed_award.bound_envelope_digest_hex",
+            verified_bound_digest_hex,
+            format!(
+                "{}:{}",
+                final_obs.source_posture, final_obs.bound_envelope_digest_hex
+            ),
+            "W_director ObservedFloorAwardV1 did not originate from Check 4's parent-verified ticketed envelope",
+        );
+    }
+
     if final_focus.winner_agent_id != rederived_award.winner_agent_id
         || final_focus.lease_id != rederived_award.lease_id
         || final_focus.consumed_observation_id != final_obs.observation_id
-        || final_focus.award_observation_digest_hex != final_obs.bound_envelope_digest_hex
+        || final_focus.award_observation_digest_hex != verified_bound_digest_hex
     {
         return fail_report(
             report,
@@ -1848,7 +2167,7 @@ pub fn verify_bundle_against_policy(
         );
     };
 
-    if bundle.chat_worldline.tip_frontier_tick != anchor.expected_frontier_tick {
+    if chat_len != anchor.expected_frontier_tick {
         return fail_report(
             report,
             VerificationVerdict::Rejected,
@@ -1856,11 +2175,11 @@ pub fn verify_bundle_against_policy(
             "historical_anchor_authenticity",
             "chat_worldline.tip_frontier_tick",
             anchor.expected_frontier_tick.to_string(),
-            bundle.chat_worldline.tip_frontier_tick.to_string(),
+            chat_len.to_string(),
             "subject worldline tip frontier tick disagreed with out-of-band historical anchor",
         );
     }
-    if bundle.chat_worldline.tip_state_root != anchor.expected_tip_state_root {
+    if chat_reexec_state.state_root() != anchor.expected_tip_state_root {
         return fail_report(
             report,
             VerificationVerdict::Rejected,
@@ -1868,11 +2187,11 @@ pub fn verify_bundle_against_policy(
             "historical_anchor_authenticity",
             "chat_worldline.tip_state_root",
             hex32(&anchor.expected_tip_state_root),
-            hex32(&bundle.chat_worldline.tip_state_root),
+            hex32(&chat_reexec_state.state_root()),
             "subject worldline tip state_root disagreed with out-of-band historical anchor",
         );
     }
-    if bundle.chat_worldline.tip_commit_hash != anchor.expected_tip_commit_hash {
+    if verified_chat_tip_commit_hash != anchor.expected_tip_commit_hash {
         return fail_report(
             report,
             VerificationVerdict::Rejected,
@@ -1880,7 +2199,7 @@ pub fn verify_bundle_against_policy(
             "historical_anchor_authenticity",
             "chat_worldline.tip_commit_hash",
             hex32(&anchor.expected_tip_commit_hash),
-            hex32(&bundle.chat_worldline.tip_commit_hash),
+            hex32(&verified_chat_tip_commit_hash),
             "subject worldline tip commit_hash disagreed with out-of-band historical anchor",
         );
     }

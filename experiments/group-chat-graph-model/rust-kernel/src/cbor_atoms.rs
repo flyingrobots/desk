@@ -1,5 +1,7 @@
 //! Canonical CBOR (`edict.canonical-cbor/v1`) room node attachments (zero floats).
 
+#![deny(clippy::arithmetic_side_effects)]
+
 use echo_edict_canonical::{CanonicalValueV1, decode_canonical_cbor_v1, encode_canonical_cbor_v1};
 use serde::{Deserialize, Serialize};
 use warp_core::{AtomPayload, AttachmentValue};
@@ -151,6 +153,16 @@ pub enum RoomAtom {
         title: String,
         /// Policy version governing this room.
         policy_version: String,
+        /// Base bid threshold in integer tenths (`70`).
+        base_threshold_tenths: u32,
+        /// Escalation per consecutive bot turn in integer tenths (`15`).
+        escalation_per_bot_tenths: u32,
+        /// Recency penalty in integer tenths (`20`).
+        recency_penalty_tenths: u32,
+        /// Transcript suffix length checked for recency penalty (`2`).
+        recency_turn_window: u32,
+        /// Maximum consecutive bot turns before requiring human input (`3`).
+        max_consecutive_bots: u32,
     },
     /// `Participant` node payload.
     Participant {
@@ -355,9 +367,22 @@ impl RoomAtom {
                 room_id,
                 title,
                 policy_version,
+                base_threshold_tenths,
+                escalation_per_bot_tenths,
+                recency_penalty_tenths,
+                recency_turn_window,
+                max_consecutive_bots,
             } => cmap(vec![
+                ("base_threshold_tenths", cu32(*base_threshold_tenths)),
+                (
+                    "escalation_per_bot_tenths",
+                    cu32(*escalation_per_bot_tenths),
+                ),
                 ("k", ctext("chat")),
+                ("max_consecutive_bots", cu32(*max_consecutive_bots)),
                 ("policy_version", ctext(policy_version)),
+                ("recency_penalty_tenths", cu32(*recency_penalty_tenths)),
+                ("recency_turn_window", cu32(*recency_turn_window)),
                 ("room_id", ctext(room_id)),
                 ("title", ctext(title)),
             ]),
@@ -638,6 +663,11 @@ impl RoomAtom {
                 room_id: req_text(entries, "room_id")?.to_owned(),
                 title: req_text(entries, "title")?.to_owned(),
                 policy_version: req_text(entries, "policy_version")?.to_owned(),
+                base_threshold_tenths: req_u32(entries, "base_threshold_tenths")?,
+                escalation_per_bot_tenths: req_u32(entries, "escalation_per_bot_tenths")?,
+                recency_penalty_tenths: req_u32(entries, "recency_penalty_tenths")?,
+                recency_turn_window: req_u32(entries, "recency_turn_window")?,
+                max_consecutive_bots: req_u32(entries, "max_consecutive_bots")?,
             }),
             "participant" => Ok(Self::Participant {
                 participant_id: req_text(entries, "participant_id")?.to_owned(),
@@ -825,22 +855,23 @@ fn copt_text(s: Option<&str>) -> CanonicalValueV1 {
     }
 }
 
-const fn cu64(n: u64) -> CanonicalValueV1 {
-    CanonicalValueV1::Integer(n as i128)
+fn cu64(n: u64) -> CanonicalValueV1 {
+    CanonicalValueV1::Integer(i128::from(n))
 }
 
-const fn copt_u64(n: Option<u64>) -> CanonicalValueV1 {
+fn copt_u64(n: Option<u64>) -> CanonicalValueV1 {
     match n {
-        Some(v) => CanonicalValueV1::Integer(v as i128),
+        Some(v) => CanonicalValueV1::Integer(i128::from(v)),
         None => CanonicalValueV1::Null,
     }
 }
 
-const fn cu32(n: u32) -> CanonicalValueV1 {
-    CanonicalValueV1::Integer(n as i128)
+fn cu32(n: u32) -> CanonicalValueV1 {
+    CanonicalValueV1::Integer(i128::from(n))
 }
 
-fn cmap(pairs: Vec<(&str, CanonicalValueV1)>) -> CanonicalValueV1 {
+fn cmap(mut pairs: Vec<(&str, CanonicalValueV1)>) -> CanonicalValueV1 {
+    pairs.sort_by(|(ka, _), (kb, _)| ka.len().cmp(&kb.len()).then_with(|| ka.as_bytes().cmp(kb.as_bytes())));
     CanonicalValueV1::Map(
         pairs
             .into_iter()

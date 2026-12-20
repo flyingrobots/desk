@@ -14,7 +14,6 @@ use crate::award_law::warp_state_root;
 use crate::bridge::GateABridge;
 use crate::director::{DirectorConfigV1, DirectorUniverse};
 use crate::error::KernelError;
-use crate::fault_bridge::{LyingBridgeAttemptReportV1, attempt_live_lying_bridge_on_host};
 use crate::fixtures::{
     build_duplicate_bid_control_universe, build_empty_universe,
     build_scene_04_rehearsal_chat_universe, build_wallet_walkthrough_universe,
@@ -31,12 +30,15 @@ use crate::protocol::{
     APP_OP_REHEARSE_AWARD_INJECT_LIE, APP_OP_REHEARSE_AWARD_RECONCILE, APP_OP_REHEARSE_AWARD_SCRUB,
     APP_OP_REHEARSE_AWARD_START, APP_OP_RESET_CURSOR, APP_OP_SEEK_CUT, APP_OP_STEP_BATCH,
     ForkFromCutRequest, LoadScenarioRequest, QUERY_DIRECTOR_COLD_REPLAY, QUERY_DIRECTOR_STATE,
-    QUERY_PRESENT_EXPORT_BUNDLE, QUERY_PRESENT_RECOVER_BUNDLE,
+    QUERY_PRESENT_EXPORT_ACTIVE_BUNDLE, QUERY_PRESENT_EXPORT_BUNDLE, QUERY_PRESENT_RECOVER_BUNDLE,
     QUERY_TRUSTED_HOST_A1_CAUSAL_RECOVERY, QUERY_TRUSTED_HOST_A1_SMOKE,
     RehearseAwardDeliverRequest, RehearseAwardReconcileRequest, RehearseAwardStartRequest,
     RehearseAwardTimeRequest, SeekCutRequest, StepBatchRequest,
 };
-use crate::trusted_causal::{TrustedCausalError, VerifiedCausalFocusChainV1};
+use crate::trusted_causal::{
+    LyingBridgeAttemptReportV1, TrustedCausalError, VerifiedCausalFocusChainV1,
+    attempt_live_lying_bridge_on_host,
+};
 use crate::trusted_host::{TrustedGateA1Host, TrustedHostError};
 
 /// Isolated Gate A & Gate A.1 rehearsal session owning its own `W_chat` subject, `W_director` worldline,
@@ -182,7 +184,7 @@ impl GateARehearsalSession {
             Ok(_) => {
                 self.a1_director_cut_ordinal = self.a1_director_cut_ordinal.saturating_add(1);
             }
-            Err(TrustedCausalError::HostExecution(msg)) if msg.contains("DuplicateSubmission") => {}
+            Err(TrustedCausalError::DuplicateSubmission { .. }) => {}
             Err(err) => {
                 return Err(AbiError {
                     code: error_codes::ENGINE_ERROR,
@@ -243,6 +245,38 @@ impl GateARehearsalSession {
         Ok(())
     }
 
+    /// Exports the live active `trusted_a1` host session into a canonical CBOR
+    /// [`PresentationEvidenceBundleV1`] once `W_director` has committed `FocusLeaseV1` at a `Clean`
+    /// WAL boundary (`R-18`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if `FocusLeaseV1` has not yet committed or WAL export fails.
+    pub fn export_active_bundle_bytes(&self) -> Result<Vec<u8>, String> {
+        let dir_snap = self
+            .trusted_a1
+            .current_director_snapshot()
+            .map_err(|e| e.to_string())?;
+        if dir_snap.focus.is_none() {
+            return Err(
+                "active rehearsal session has not yet committed FocusLeaseV1 (deliver award evidence and advance clock to 23,600 ms first)"
+                    .to_owned(),
+            );
+        }
+        let bundle = PresentationEvidenceBundleV1::export_from_trusted_host(
+            &self.trusted_a1,
+            Some(BridgeDiagnosticsSectionV1 {
+                delivery_summary: format!(
+                    "live rehearsal session {}",
+                    self.director.config.session_id
+                ),
+                delivery_attempt_count: u32::try_from(self.bridge.journal.len()).unwrap_or(u32::MAX),
+            }),
+        )
+        .map_err(|e| e.to_string())?;
+        bundle.to_canonical_cbor().map_err(|e| e.to_string())
+    }
+
     /// Serializes the active Gate A rehearsal state for `QUERY_DIRECTOR_STATE`.
     #[must_use]
     pub fn to_state_json(&self) -> serde_json::Value {
@@ -252,9 +286,16 @@ impl GateARehearsalSession {
             .cuts
             .last()
             .map(|c| &c.decision);
+        let a1_focus_ready = self
+            .trusted_a1
+            .current_director_snapshot()
+            .is_ok_and(|snap| snap.focus.is_some());
         serde_json::json!({
             "active": true,
-            "provenance_posture": "application_witnessed",
+            "provenance_posture": "Gate A control: application_witnessed · Gate A.1 host: ticketed_receipt",
+            "gate_a_control_posture": "application_witnessed",
+            "gate_a1_host_posture": "ticketed_receipt",
+            "active_bundle_export_ready": a1_focus_ready,
             "session_id": self.director.config.session_id,
             "show_revision": self.director.config.show_revision,
             "director_worldline_id": self.director.config.director_worldline_id,
@@ -704,6 +745,26 @@ impl KernelPort for GroupChatKernel {
                                 delivery_attempt_count: 0,
                             };
                             serde_json::to_vec(&serde_json::json!({
+                                "bundle_cbor_hex": hex::encode(&cbor_bytes),
+                                "bundle_byte_len": cbor_bytes.len(),
+                            }))
+                            .map_err(|e| AbiError {
+                                code: error_codes::CODEC_ERROR,
+                                message: e.to_string(),
+                            })?
+                        }
+                        QUERY_PRESENT_EXPORT_ACTIVE_BUNDLE => {
+                            let reh = self.rehearsal.as_ref().ok_or_else(|| AbiError {
+                                code: error_codes::INVALID_PAYLOAD,
+                                message: "no active Gate A/A.1 rehearsal session".to_owned(),
+                            })?;
+                            let cbor_bytes =
+                                reh.export_active_bundle_bytes().map_err(|msg| AbiError {
+                                    code: error_codes::INVALID_PAYLOAD,
+                                    message: msg,
+                                })?;
+                            serde_json::to_vec(&serde_json::json!({
+                                "session_id": reh.director.config.session_id,
                                 "bundle_cbor_hex": hex::encode(&cbor_bytes),
                                 "bundle_byte_len": cbor_bytes.len(),
                             }))

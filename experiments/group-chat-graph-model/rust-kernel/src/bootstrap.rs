@@ -185,6 +185,11 @@ pub fn bootstrap_room_engine(
                 room_id: room_id.to_owned(),
                 title: title.to_owned(),
                 policy_version: policy.policy_version.clone(),
+                base_threshold_tenths: policy.base_threshold_tenths,
+                escalation_per_bot_tenths: policy.escalation_per_bot_tenths,
+                recency_penalty_tenths: policy.recency_penalty_tenths,
+                recency_turn_window: u32::try_from(policy.recency_turn_window).unwrap_or(u32::MAX),
+                max_consecutive_bots: policy.max_consecutive_bots,
             }
             .to_attachment()?,
         ),

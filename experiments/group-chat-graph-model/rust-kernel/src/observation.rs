@@ -160,7 +160,10 @@ fn to_json_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, KernelError> {
     })
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "pre-Milestone-1 inspector projection tracked in baseline decomposition issue"
+)]
 fn build_room_view(
     universe: &ChatUniverse,
     worldline_id: &str,
@@ -331,7 +334,10 @@ fn build_room_view(
     }))
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "pre-Milestone-1 inspector projection tracked in baseline decomposition issue"
+)]
 fn build_graph_views(
     universe: &ChatUniverse,
     worldline_id: &str,
@@ -434,7 +440,10 @@ fn build_graph_views(
     }))
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "pre-Milestone-1 inspector projection tracked in baseline decomposition issue"
+)]
 fn extract_room_nodes_and_edges(
     room: &RoomSnapshot,
 ) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
@@ -653,7 +662,11 @@ fn extract_room_nodes_and_edges(
     (room_nodes, room_edges)
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "pre-Milestone-1 choreography projector tracked in baseline decomposition issue"
+)]
 fn build_step_choreography(
     universe: &ChatUniverse,
     worldline_id: &str,
@@ -1131,7 +1144,10 @@ fn build_step_choreography(
     })
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "pre-Milestone-1 inspector projection tracked in baseline decomposition issue"
+)]
 fn build_deterministic_explanation(
     event_class: &str,
     decision: &crate::evidence::StepDecisionRecord,
@@ -1302,7 +1318,10 @@ fn build_deterministic_explanation(
     }
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "pre-Milestone-1 inspector projection tracked in baseline decomposition issue"
+)]
 fn build_causal_evidence_dag(
     room: &RoomSnapshot,
     ledger: &crate::evidence::EvidenceLedger,
@@ -1767,7 +1786,10 @@ fn build_causal_evidence_dag(
     })
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "pre-Milestone-1 inspector projection tracked in baseline decomposition issue"
+)]
 fn build_history_dag(universe: &ChatUniverse) -> serde_json::Value {
     use std::collections::BTreeSet;
 
@@ -1916,7 +1938,10 @@ fn build_history_dag(universe: &ChatUniverse) -> serde_json::Value {
     })
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "pre-Milestone-1 inspector projection tracked in baseline decomposition issue"
+)]
 fn build_provenance_view(
     universe: &ChatUniverse,
     worldline_id: &str,

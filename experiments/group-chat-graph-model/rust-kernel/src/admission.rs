@@ -117,7 +117,11 @@ pub struct PreparedBatchEnvelopes {
 /// # Errors
 ///
 /// Returns [`KernelError`] on backward timestamps, invalid jitter bounds, or room atom read failures.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "pre-Milestone-1 room admission pipeline tracked in baseline decomposition issue"
+)]
 pub fn prepare_worldline_batch(
     warp_id: WarpId,
     state: &WorldlineState,
@@ -478,7 +482,11 @@ pub fn prepare_worldline_batch(
 /// # Errors
 ///
 /// Returns [`KernelError`] on backward timestamps, invalid jitter bounds, footprint violations, or engine errors.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "pre-Milestone-1 room admission pipeline tracked in baseline decomposition issue"
+)]
 pub fn step_worldline_batch(
     warp_id: WarpId,
     engine: &mut Engine,
@@ -583,7 +591,11 @@ pub fn step_worldline_batch(
 /// # Errors
 ///
 /// Returns [`KernelError`] if state reading or `Engine::commit_with_state` fails.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "pre-Milestone-1 room admission pipeline tracked in baseline decomposition issue"
+)]
 pub fn run_branch_activation_step(
     warp_id: WarpId,
     engine: &mut Engine,
@@ -1102,7 +1114,10 @@ fn describe_warp_op(op: &WarpOp, node_labels: &BTreeMap<String, String>) -> Stri
     }
 }
 
-#[allow(clippy::result_large_err)]
+#[allow(
+    clippy::result_large_err,
+    reason = "RefusalRecord carries complete audit receipt without heap indirection"
+)]
 fn validate_submission(
     candidate_id: &str,
     env: &SubmissionEnvelope,
@@ -1665,7 +1680,11 @@ type PreparedHumanEnvelope = (
     BTreeMap<String, String>,
 );
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "pre-Milestone-1 room admission pipeline tracked in baseline decomposition issue"
+)]
 fn prepare_human_envelope(
     worldline_id: &str,
     cut_id: &str,
@@ -2034,7 +2053,10 @@ fn prepare_rank2_envelope(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "pre-Milestone-1 envelope builder tracked in baseline decomposition issue"
+)]
 fn prepare_retire_work_envelope(
     worldline_id: &str,
     cut_id: &str,
@@ -2287,7 +2309,11 @@ fn prepare_rank3_envelope(
     Ok((env, work, ms_tag.to_owned(), summary))
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "pre-Milestone-1 room admission pipeline tracked in baseline decomposition issue"
+)]
 fn prepare_rank4_envelope(
     worldline_id: &str,
     cut_id: &str,
@@ -2958,7 +2984,10 @@ fn to_displaced_outcome(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "pre-Milestone-1 envelope builder tracked in baseline decomposition issue"
+)]
 fn refusal_record(
     candidate_id: &str,
     env: &SubmissionEnvelope,

@@ -10,9 +10,11 @@
 //! - Timer-only and decorative observation-ID mutant calibration checks
 //! - Shipping safety invariant: `GroupChatKernel` / `init_chat` never exposes the permissive bypass.
 
+#![cfg(feature = "test-fault-harness")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::panic,
     reason = "test code fails loudly"
 )]
 
@@ -23,15 +25,41 @@ use group_chat_kernel::fault_bridge::{
     run_all_thirteen_lying_bridge_interventions,
 };
 use group_chat_kernel::verifier::{
-    TrustedVerificationPolicyV1, VerificationVerdict, verify_bundle_against_policy,
+    AnchorPolicy, TrustedVerificationPolicyV1, VerificationVerdict, verify_bundle_against_policy,
 };
 
 #[test]
-fn shipping_kernel_never_calls_permissive_lying_harness() {
+fn p4a_shipping_demo_and_verifier_exclude_fault_bridge_permissive_bypass_and_host_test() {
     let kernel_src = include_str!("../src/kernel.rs");
+    let lib_src = include_str!("../src/lib.rs");
+    let host_src = include_str!("../src/trusted_host.rs");
+    let cargo_toml = include_str!("../Cargo.toml");
+
     assert!(
-        !kernel_src.contains("build_permissive_lying_bundle_for_verifier_test"),
-        "Shipping GroupChatKernel must never invoke the test-only permissive harness!"
+        !kernel_src.contains("fault_bridge")
+            && !kernel_src.contains("build_permissive_lying_bundle_for_verifier_test"),
+        "Shipping GroupChatKernel must have zero dependency on fault_bridge!"
+    );
+    assert!(
+        lib_src.contains("#[cfg(feature = \"test-fault-harness\")]\npub mod fault_bridge;"),
+        "lib.rs must gate `pub mod fault_bridge;` behind test-fault-harness!"
+    );
+    assert!(
+        lib_src.contains(
+            "#[cfg(feature = \"test-fault-harness\")]\n#[wasm_bindgen]\npub fn export_permissive_lying_bundle_cbor"
+        ),
+        "lib.rs must gate export_permissive_lying_bundle_cbor behind test-fault-harness!"
+    );
+    assert!(
+        host_src.contains(
+            "#[cfg(feature = \"test-fault-harness\")]\n    pub fn observe_director_award_ticketed"
+        ),
+        "trusted_host.rs must gate observe_director_award_ticketed behind test-fault-harness!"
+    );
+    assert!(
+        cargo_toml.contains("default = [\"demo-kernel\"]")
+            && !cargo_toml.contains("host_test"),
+        "Cargo.toml default features must be demo-kernel only with zero warp-core/host_test!"
     );
 }
 
@@ -94,7 +122,8 @@ fn all_thirteen_lying_bridge_interventions_pass_live_and_offline_verdicts() {
 fn standalone_offline_bundles_for_permissive_lie_truncated_retention_and_agy_control_verify_cleanly()
  {
     let sid = "a1-8-standalone";
-    let wallet_pol = TrustedVerificationPolicyV1::mint_scene_04_out_of_band(sid, true)
+    let wallet_pol =
+        TrustedVerificationPolicyV1::mint_scene_04_out_of_band(sid, AnchorPolicy::Anchored)
         .unwrap()
         .to_canonical_cbor()
         .unwrap();
@@ -113,6 +142,6 @@ fn standalone_offline_bundles_for_permissive_lie_truncated_retention_and_agy_con
 
     let (agy_pol, agy_bytes) = build_agy_legally_wins_control_policy_and_bundle(sid).unwrap();
     let agy_rep = verify_bundle_against_policy(&agy_pol.to_canonical_cbor().unwrap(), &agy_bytes);
-    assert_eq!(agy_rep.verdict, VerificationVerdict::Verified);
+    assert_eq!(agy_rep.verdict, VerificationVerdict::Verified, "{agy_rep:?}");
     assert_eq!(agy_rep.derived_winner_agent_id.as_deref(), Some("agy"));
 }

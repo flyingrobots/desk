@@ -32,11 +32,13 @@ use crate::award_law::CONTRACT_CMD_RESOLVE_BIDS;
 use crate::bootstrap::{
     IdAllocator, ParticipantSeed, bootstrap_room_engine, default_room_participants,
 };
+#[cfg(feature = "test-fault-harness")]
+use crate::director::DirectorObserveAwardVars;
 use crate::director::{
-    DirectorAdvanceTimeVars, DirectorConfigV1, DirectorObserveAwardVars, DirectorSnapshotV1,
-    OP_DIRECTOR_ADVANCE_TIME, OP_DIRECTOR_OBSERVE_AWARD, build_director_genesis_store,
-    director_root_node_id, execute_advance_time, execute_observe_award, footprint_advance_time,
-    footprint_observe_award, make_director_ingress, matches_advance_time, matches_observe_award,
+    DirectorAdvanceTimeVars, DirectorConfigV1, DirectorSnapshotV1, OP_DIRECTOR_ADVANCE_TIME,
+    OP_DIRECTOR_OBSERVE_AWARD, build_director_genesis_store, director_root_node_id,
+    execute_advance_time, execute_observe_award, footprint_advance_time, footprint_observe_award,
+    make_director_ingress, matches_advance_time, matches_observe_award,
 };
 use crate::error::KernelError;
 use crate::evidence::{EvidenceLedger, InputBatch};
@@ -500,7 +502,18 @@ pub enum TrustedHostError {
 
 impl core::fmt::Display for TrustedHostError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::Bootstrap(detail) => write!(f, "trusted host bootstrap failed: {detail}"),
+            Self::SubmissionFailed(detail) => {
+                write!(f, "witnessed wal submission failed: {detail}")
+            }
+            Self::AdmissionRefused(detail) => write!(f, "contract admission refused: {detail}"),
+            Self::DuplicateSubmission { submission_id_hex } => {
+                write!(f, "duplicate submission not restaged: {submission_id_hex}")
+            }
+            Self::ExecutionFailed(detail) => write!(f, "trusted host execution failed: {detail}"),
+            Self::Kernel(detail) => write!(f, "domain kernel preparation failed: {detail}"),
+        }
     }
 }
 
@@ -820,24 +833,18 @@ impl TrustedGateA1Host {
             .runtime()
             .worldlines()
             .get(&self.chat_worldline_id)
-            .expect("W_chat worldline registered")
-            .state()
-            .state_root()
+            .map_or([0_u8; 32], |rt| rt.state().state_root())
     }
 
     /// Reads `W_director`'s current `state_root` directly from `WorldlineRuntime`.
     #[must_use]
     pub fn current_director_state_root(&self) -> Option<Hash> {
         let wl = self.director_worldline_id?;
-        Some(
-            self.host
-                .runtime()
-                .worldlines()
-                .get(&wl)
-                .expect("W_director worldline registered")
-                .state()
-                .state_root(),
-        )
+        self.host
+            .runtime()
+            .worldlines()
+            .get(&wl)
+            .map(|rt| rt.state().state_root())
     }
 
     /// Reads `W_director`'s current typed [`DirectorSnapshotV1`] from `WorldlineRuntime`.
@@ -1025,12 +1032,15 @@ impl TrustedGateA1Host {
     /// # Errors
     ///
     /// Returns [`TrustedHostError`] if preparation, admission, or ticking fails.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "prepares batch, tickets multi-envelope transaction, and records receipts"
+    )]
     pub fn step_chat_batch_ticketed(
         &mut self,
         batch: &InputBatch,
     ) -> Result<Vec<(TicketedMutationReceiptV1, CausalTickReceiptRef)>, TrustedHostError> {
-        let prepared = {
+        let mut prepared = {
             let frontier = self
                 .host
                 .runtime()
@@ -1060,8 +1070,9 @@ impl TrustedGateA1Host {
             return Ok(Vec::new());
         }
 
-        if prepared.admitted_envelopes.len() == 1 {
-            let (_, _, env) = prepared.admitted_envelopes.into_iter().next().unwrap();
+        if prepared.admitted_envelopes.len() == 1
+            && let Some((_, _, env)) = prepared.admitted_envelopes.pop()
+        {
             let pair = self.submit_admit_and_tick_one(&self.chat_branch_name.clone(), env)?;
             self.chat_cut_count = self.chat_cut_count.saturating_add(1);
             self.chat_roots_by_cut
@@ -1224,12 +1235,16 @@ impl TrustedGateA1Host {
         self.submit_admit_and_tick_one(&cfg.director_worldline_id, env)
     }
 
-    /// Submits, admits, and ticks `cmd/director/observe_award` on `W_director` through `TrustedRuntimeHost` + WAL
-    /// (with optional causal parents used in `T6`).
+    /// Test-harness-only raw submission of `cmd/director/observe_award` **without** running the
+    /// live `derive_floor_award` parent semantic guard (`R-5`).
+    ///
+    /// Excluded from shipping `demo-kernel` and `verifier-wasm` builds so shipping WASM cannot
+    /// bypass `observe_director_award_with_verified_parent`.
     ///
     /// # Errors
     ///
     /// Returns [`TrustedHostError`] if `W_director` is not configured or admission fails.
+    #[cfg(feature = "test-fault-harness")]
     pub fn observe_director_award_ticketed(
         &mut self,
         bound_envelope_cbor: &[u8],
@@ -1298,41 +1313,48 @@ impl TrustedGateA1Host {
 
         // 3. Negative controls: uninstalled `op_id`, wrong `IntentKind`, and duplicate submission!
         let chat_wl = two_world.chat_worldline_id();
+        let uninstalled_payload = echo_wasm_abi::pack_intent_v1(0xDEAD_BEEF, &[0xa0])
+            .map_err(|e| TrustedHostError::Kernel(e.to_string()))?;
         let uninstalled_env = IngressEnvelope::local_intent(
             IngressTarget::DefaultWriter {
                 worldline_id: chat_wl,
             },
             make_intent_kind("echo.intent/eint-v1"),
-            echo_wasm_abi::pack_intent_v1(0xDEAD_BEEF, &[0xa0]).unwrap(),
+            uninstalled_payload,
         );
         let uninstalled_refused = matches!(
             two_world.submit_admit_and_tick_one("w0", uninstalled_env),
             Err(TrustedHostError::AdmissionRefused(_))
         );
 
+        let wrong_kind_payload = echo_wasm_abi::pack_intent_v1(OP_RESOLVE_BIDS, &[0xa0])
+            .map_err(|e| TrustedHostError::Kernel(e.to_string()))?;
         let wrong_kind_env = IngressEnvelope::local_intent(
             IngressTarget::DefaultWriter {
                 worldline_id: chat_wl,
             },
             make_intent_kind("echo.intent/wrong-kind-v9"),
-            echo_wasm_abi::pack_intent_v1(OP_RESOLVE_BIDS, &[0xa0]).unwrap(),
+            wrong_kind_payload,
         );
         let wrong_kind_refused = matches!(
             two_world.submit_admit_and_tick_one("w0", wrong_kind_env),
             Err(TrustedHostError::AdmissionRefused(_))
         );
 
+        let dir_cfg = two_world
+            .director_config()
+            .ok_or_else(|| TrustedHostError::Kernel("missing W_director config".to_owned()))?;
         let dup_dir_env = make_director_ingress(
             "w_director",
             OP_DIRECTOR_ADVANCE_TIME,
             &DirectorAdvanceTimeVars {
-                cue_id: two_world.director_config().unwrap().cue_id.clone(),
+                cue_id: dir_cfg.cue_id.clone(),
                 playhead_ms: 20_000,
                 director_cut_ordinal: 1,
             },
             Vec::new(),
         )
-        .unwrap();
+        .map_err(|e| TrustedHostError::Kernel(e.to_string()))?;
         let duplicate_blocked = matches!(
             two_world.submit_admit_and_tick_one("w_director", dup_dir_env),
             Err(TrustedHostError::DuplicateSubmission { .. })
@@ -1345,15 +1367,21 @@ impl TrustedGateA1Host {
 
         let (wal_frames, wal_commits) = two_world.wal_frame_and_commit_counts();
         let (chat_pkg_id, dir_pkg_id) = two_world.installed_package_ids_hex();
+        let dir_wl = two_world
+            .director_worldline_id()
+            .ok_or_else(|| TrustedHostError::Kernel("missing W_director worldline".to_owned()))?;
+        let dir_wid = two_world
+            .director_warp_id()
+            .ok_or_else(|| TrustedHostError::Kernel("missing W_director warp_id".to_owned()))?;
 
         Ok(serde_json::json!({
             "in_memory_wal_active": true,
             "wal_frame_count": wal_frames,
             "wal_commit_count": wal_commits,
             "chat_worldline_id_hex": hex32(two_world.chat_worldline_id().as_bytes()),
-            "director_worldline_id_hex": hex32(two_world.director_worldline_id().unwrap().as_bytes()),
+            "director_worldline_id_hex": hex32(dir_wl.as_bytes()),
             "chat_warp_id_hex": hex32(&two_world.chat_warp_id().0),
-            "director_warp_id_hex": hex32(&two_world.director_warp_id().unwrap().0),
+            "director_warp_id_hex": hex32(&dir_wid.0),
             "chat_package_id_hex": chat_pkg_id,
             "director_package_id_hex": dir_pkg_id,
             "peer_worldline_isolation_verified": true,

@@ -717,7 +717,10 @@ impl ChatUniverse {
     /// # Errors
     ///
     /// Returns [`KernelError::UnknownWorldline`] if either branch does not exist.
-    #[allow(clippy::too_many_lines)]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "pre-Milestone-1 worldline diff projector tracked in baseline decomposition issue"
+    )]
     pub fn compare_worldlines(
         &self,
         left_id: &str,

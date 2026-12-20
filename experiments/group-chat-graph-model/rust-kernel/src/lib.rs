@@ -1,8 +1,10 @@
 //! Experiment-local WASM and native kernel crate for `"Who gets to speak?"`
 //!
-//! Installs [`kernel::GroupChatKernel`] into `warp-wasm` via `warp_wasm::install_kernel`,
-//! executing real `cmd/chat/*` rewrite rules on `warp-core::Engine` (`RuleExecutor::observed` +
-//! `footprint_enforce_release`).
+//! Under default feature `demo-kernel`, installs [`kernel::GroupChatKernel`] into `warp-wasm` via
+//! `warp_wasm::install_kernel`, executing real `cmd/chat/*` rewrite rules on `warp-core::Engine`
+//! (`RuleExecutor::observed` + `footprint_enforce_release`). Under `--no-default-features --features verifier-wasm`,
+//! builds a clean isolated browser verifier WASM (`pkg-verifier/`) with zero `GroupChatKernel`,
+//! zero `GateABridge`, and zero `fault_bridge`.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs, clippy::print_stdout, clippy::print_stderr, clippy::exit)]
@@ -14,6 +16,7 @@ pub mod award_law;
 /// Genesis room graph bootstrap, rule installation, and deterministic ID allocator.
 pub mod bootstrap;
 /// Gate A application-witnessed presentation bridge and retry-idempotent delivery journal.
+#[cfg(feature = "demo-kernel")]
 pub mod bridge;
 /// Canonical `edict.canonical-cbor/v1` room node attachments.
 pub mod cbor_atoms;
@@ -24,6 +27,9 @@ pub mod error;
 /// External batch DTOs, immutable evidence records, and decision receipts.
 pub mod evidence;
 /// Thirteen deterministic Gate A.1 §7 lying-bridge interventions and isolated permissive test harness (`A.1.8`).
+///
+/// Strictly excluded from shipping `demo-kernel` (`pkg/`) and `verifier-wasm` (`pkg-verifier/`) builds (`R-5`).
+#[cfg(feature = "test-fault-harness")]
 pub mod fault_bridge;
 /// Canonical minimal-race and Wallet Walkthrough fixtures.
 pub mod fixtures;
@@ -32,8 +38,10 @@ pub mod history;
 /// Lossless `U64Str` codecs and hash helpers.
 pub mod ids;
 /// `KernelPort` implementation installed into `warp-wasm`.
+#[cfg(feature = "demo-kernel")]
 pub mod kernel;
 /// `KernelPort::observe` query evaluators.
+#[cfg(feature = "demo-kernel")]
 pub mod observation;
 /// Versioned floor policy parameters.
 pub mod policy;
@@ -54,6 +62,7 @@ pub mod trusted_host;
 /// Pure standalone presentation evidence bundle verifier and out-of-band policy minting (`A.1.7`).
 pub mod verifier;
 
+#[cfg(feature = "demo-kernel")]
 use echo_wasm_abi::kernel_port::{
     DispatchResponse, ErrEnvelope, ObservationArtifact, ObservationAt, ObservationCoordinate,
     ObservationFrame, ObservationPayload, ObservationProjection, ObservationRequest, OkEnvelope,
@@ -62,8 +71,11 @@ use echo_wasm_abi::kernel_port::{
 use js_sys::Uint8Array;
 use wasm_bindgen::prelude::*;
 
+#[cfg(feature = "demo-kernel")]
 use crate::ids::{hex32, worldline_bytes};
+#[cfg(feature = "demo-kernel")]
 use crate::kernel::GroupChatKernel;
+#[cfg(feature = "demo-kernel")]
 use crate::protocol::{
     APP_OP_FORK_FROM_CUT, APP_OP_LOAD_SCENARIO, APP_OP_REHEARSE_AWARD_ADVANCE_TIME,
     APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE, APP_OP_REHEARSE_AWARD_EXIT,
@@ -75,6 +87,7 @@ use crate::protocol::{
 };
 
 // Re-export native `warp-wasm` byte entry points so native tests exercise the identical ABI!
+#[cfg(feature = "demo-kernel")]
 pub use warp_wasm::{
     dispatch_intent, dispatch_intent_cbor, get_registry_info, get_registry_info_cbor, observe,
     observe_cbor, scheduler_status,
@@ -90,6 +103,7 @@ pub use warp_wasm::{
 /// # Errors
 ///
 /// Returns a JS string error if bootstrap fails.
+#[cfg(feature = "demo-kernel")]
 #[wasm_bindgen]
 pub fn init_chat(scenario: Option<String>) -> Result<(), JsValue> {
     let mode = scenario.unwrap_or_else(|| "wallet".to_owned());
@@ -104,6 +118,7 @@ pub fn init_chat(scenario: Option<String>) -> Result<(), JsValue> {
 /// # Errors
 ///
 /// Returns [`error::KernelError`] if bootstrap fails.
+#[cfg(feature = "demo-kernel")]
 pub fn init_chat_native(scenario: &str) -> Result<(), error::KernelError> {
     let kernel = GroupChatKernel::with_scenario(scenario)?;
     warp_wasm::install_kernel(Box::new(kernel));
@@ -116,6 +131,7 @@ pub fn init_chat_native(scenario: &str) -> Result<(), error::KernelError> {
 /// # Errors
 ///
 /// Returns a JS string error if `json_vars` does not match `op_id`'s request schema.
+#[cfg(feature = "demo-kernel")]
 #[wasm_bindgen]
 pub fn pack_app_intent_eint(op_id: u32, json_vars: &str) -> Result<Uint8Array, JsValue> {
     let bytes = pack_app_intent_eint_bytes(op_id, json_vars)
@@ -128,6 +144,7 @@ pub fn pack_app_intent_eint(op_id: u32, json_vars: &str) -> Result<Uint8Array, J
 /// # Errors
 ///
 /// Returns [`error::KernelError`] on unknown `op_id` or malformed JSON.
+#[cfg(feature = "demo-kernel")]
 pub fn pack_app_intent_eint_bytes(
     op_id: u32,
     json_vars: &str,
@@ -223,6 +240,7 @@ pub fn pack_app_intent_eint_bytes(
 /// # Errors
 ///
 /// Returns a JS error if request construction fails.
+#[cfg(feature = "demo-kernel")]
 #[wasm_bindgen]
 pub fn pack_head_observe_cbor(worldline_name: &str) -> Result<Uint8Array, JsValue> {
     let bytes = pack_head_observe_cbor_bytes(worldline_name)
@@ -235,6 +253,7 @@ pub fn pack_head_observe_cbor(worldline_name: &str) -> Result<Uint8Array, JsValu
 /// # Errors
 ///
 /// Returns [`error::KernelError`] if CBOR encoding fails.
+#[cfg(feature = "demo-kernel")]
 pub fn pack_head_observe_cbor_bytes(worldline_name: &str) -> Result<Vec<u8>, error::KernelError> {
     let req = ObservationRequest::builtin_one_shot(
         ObservationCoordinate {
@@ -259,6 +278,7 @@ pub fn pack_head_observe_cbor_bytes(worldline_name: &str) -> Result<Vec<u8>, err
 /// # Errors
 ///
 /// Returns a JS error if `json_vars` is invalid.
+#[cfg(feature = "demo-kernel")]
 #[wasm_bindgen]
 pub fn pack_query_observe_cbor(
     worldline_name: &str,
@@ -275,6 +295,7 @@ pub fn pack_query_observe_cbor(
 /// # Errors
 ///
 /// Returns [`error::KernelError`] if vars JSON or CBOR encoding fails.
+#[cfg(feature = "demo-kernel")]
 pub fn pack_query_observe_cbor_bytes(
     worldline_name: &str,
     query_id: u32,
@@ -330,6 +351,7 @@ pub fn pack_query_observe_cbor_bytes(
 /// # Errors
 ///
 /// Returns a JS error if the CBOR bytes cannot be decoded.
+#[cfg(feature = "demo-kernel")]
 #[wasm_bindgen]
 pub fn decode_dispatch_envelope_json(cbor_bytes: &[u8]) -> Result<String, JsValue> {
     decode_dispatch_envelope_json_native(cbor_bytes).map_err(|e| JsValue::from_str(&e.to_string()))
@@ -340,6 +362,7 @@ pub fn decode_dispatch_envelope_json(cbor_bytes: &[u8]) -> Result<String, JsValu
 /// # Errors
 ///
 /// Returns [`error::KernelError`] if decoding fails.
+#[cfg(feature = "demo-kernel")]
 pub fn decode_dispatch_envelope_json_native(
     cbor_bytes: &[u8],
 ) -> Result<String, error::KernelError> {
@@ -379,6 +402,7 @@ pub fn decode_dispatch_envelope_json_native(
 /// # Errors
 ///
 /// Returns a JS error if the CBOR bytes cannot be decoded.
+#[cfg(feature = "demo-kernel")]
 #[wasm_bindgen]
 pub fn decode_observe_envelope_json(cbor_bytes: &[u8]) -> Result<String, JsValue> {
     decode_observe_envelope_json_native(cbor_bytes).map_err(|e| JsValue::from_str(&e.to_string()))
@@ -389,6 +413,7 @@ pub fn decode_observe_envelope_json(cbor_bytes: &[u8]) -> Result<String, JsValue
 /// # Errors
 ///
 /// Returns [`error::KernelError`] if decoding fails.
+#[cfg(feature = "demo-kernel")]
 pub fn decode_observe_envelope_json_native(
     cbor_bytes: &[u8],
 ) -> Result<String, error::KernelError> {
@@ -461,6 +486,7 @@ pub fn decode_observe_envelope_json_native(
     })
 }
 
+#[cfg(feature = "demo-kernel")]
 fn to_hex_slice(bytes: &[u8]) -> String {
     if let Ok(arr) = <[u8; 32]>::try_from(bytes) {
         hex32(&arr)
@@ -469,12 +495,14 @@ fn to_hex_slice(bytes: &[u8]) -> String {
     }
 }
 
-/// Exports a completed honest Scene 04 [`portable_bundle::PresentationEvidenceBundleV1`] as raw
-/// canonical CBOR bytes (`Uint8Array`) inside browser WASM (`A.1.6`).
+/// Self-contained reference generator exporting a completed honest Scene 04
+/// [`portable_bundle::PresentationEvidenceBundleV1`] as raw canonical CBOR bytes (`Uint8Array`)
+/// inside browser WASM (`A.1.6`; use `QUERY_PRESENT_EXPORT_ACTIVE_BUNDLE` for live rehearsal export).
 ///
 /// # Errors
 ///
 /// Returns a JS string error if bundle construction or canonical CBOR encoding fails.
+#[cfg(feature = "demo-kernel")]
 #[wasm_bindgen]
 pub fn export_honest_presentation_bundle_cbor() -> Result<Uint8Array, JsValue> {
     let bytes = portable_bundle::build_honest_scene_04_bundle_bytes()
@@ -513,18 +541,25 @@ pub fn recover_presentation_bundle_cbor(bundle_bytes: &[u8]) -> Result<String, J
     serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
-/// Exports an honest Scene 04 `PresentationEvidenceBundleV1` (`Uint8Array`) in either prerequisite
-/// arrival order (`evidence_first == true`: `observeAward -> advanceTime`; `false`: `advanceTime -> observeAward`).
+/// Self-contained reference generator exporting an honest Scene 04 `PresentationEvidenceBundleV1`
+/// (`Uint8Array`) in either prerequisite arrival order (`evidence_first == true`:
+/// `observeAward -> advanceTime`; `false`: `advanceTime -> observeAward`).
 ///
 /// # Errors
 ///
 /// Returns a JS string error if execution or canonical CBOR encoding fails.
+#[cfg(feature = "demo-kernel")]
 #[wasm_bindgen]
 pub fn export_honest_bundle_with_arrival_order_cbor(
     session_id: &str,
     evidence_first: bool,
 ) -> Result<Uint8Array, JsValue> {
-    let bytes = verifier::build_honest_bundle_with_arrival_order(session_id, evidence_first)
+    let order = if evidence_first {
+        verifier::PrerequisiteOrder::EvidenceFirst
+    } else {
+        verifier::PrerequisiteOrder::DueTimeFirst
+    };
+    let bytes = verifier::build_honest_bundle_with_arrival_order(session_id, order)
         .map_err(|e| JsValue::from_str(&e))?;
     Ok(to_uint8array(&bytes))
 }
@@ -544,11 +579,12 @@ pub fn verify_presentation_bundle_cbor(
     serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
-/// Executes all 13 Gate A.1 §7 lying-bridge interventions inside browser WASM and returns the JSON matrix.
+/// Executes all 13 Gate A.1 §7 lying-bridge interventions inside the isolated non-demo fault-harness WASM (`pkg-test-harness/`).
 ///
 /// # Errors
 ///
 /// Returns a JS string error if execution fails.
+#[cfg(feature = "test-fault-harness")]
 #[wasm_bindgen]
 pub fn run_all_thirteen_interventions_wasm() -> Result<String, JsValue> {
     let suite = fault_bridge::run_all_thirteen_lying_bridge_interventions()
@@ -556,11 +592,12 @@ pub fn run_all_thirteen_interventions_wasm() -> Result<String, JsValue> {
     serde_json::to_string(&suite).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
-/// Standalone non-demo offline test bundle exporter for `lying-permissive` (never invoked by `GroupChatKernel`).
+/// Standalone non-demo offline test bundle exporter for `lying-permissive` (excluded from shipping `pkg/` and `pkg-verifier/`).
 ///
 /// # Errors
 ///
 /// Returns a JS string error if bundle construction fails.
+#[cfg(feature = "test-fault-harness")]
 #[wasm_bindgen]
 pub fn export_permissive_lying_bundle_cbor(session_id: &str) -> Result<Uint8Array, JsValue> {
     let bytes = fault_bridge::build_permissive_lying_bundle_for_verifier_test(session_id)
@@ -568,11 +605,12 @@ pub fn export_permissive_lying_bundle_cbor(session_id: &str) -> Result<Uint8Arra
     Ok(to_uint8array(&bytes))
 }
 
-/// Standalone non-demo offline test bundle exporter for `truncated` retention (`INCOMPLETE` control).
+/// Standalone non-demo offline test bundle exporter for `truncated` retention (`INCOMPLETE` control; excluded from shipping `pkg/`).
 ///
 /// # Errors
 ///
 /// Returns a JS string error if bundle construction fails.
+#[cfg(feature = "test-fault-harness")]
 #[wasm_bindgen]
 pub fn export_truncated_retention_bundle_cbor(session_id: &str) -> Result<Uint8Array, JsValue> {
     let bytes = fault_bridge::build_truncated_retention_bundle_for_verifier_test(session_id)
@@ -585,6 +623,7 @@ pub fn export_truncated_retention_bundle_cbor(session_id: &str) -> Result<Uint8A
 /// # Errors
 ///
 /// Returns a JS string error if control run execution fails.
+#[cfg(feature = "test-fault-harness")]
 #[wasm_bindgen]
 pub fn export_agy_control_policy_and_bundle_json(session_id: &str) -> Result<String, JsValue> {
     let (pol, bun) = fault_bridge::build_agy_legally_wins_control_policy_and_bundle(session_id)

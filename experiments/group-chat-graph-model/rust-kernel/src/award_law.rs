@@ -6,6 +6,8 @@
 //! in a separate [`DirectorRequestBindingV1`] envelope so chat domain facts remain decoupled
 //! from presentation scheduling.
 
+#![deny(clippy::arithmetic_side_effects)]
+
 use core::fmt;
 
 use echo_edict_canonical::{CanonicalValueV1, decode_canonical_cbor_v1, encode_canonical_cbor_v1};
@@ -751,7 +753,85 @@ pub enum AwardDerivationError {
 
 impl fmt::Display for AwardDerivationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::WorldlineMismatch { expected, actual } => {
+                write!(
+                    f,
+                    "subject worldline mismatch: expected {expected:?}, got {actual:?}"
+                )
+            }
+            Self::BranchMismatch { expected, actual } => {
+                write!(
+                    f,
+                    "subject branch mismatch: expected '{expected}', got '{actual}'"
+                )
+            }
+            Self::WriterMismatch { expected, actual } => {
+                write!(
+                    f,
+                    "subject writer mismatch: expected '{expected}', got '{actual}'"
+                )
+            }
+            Self::RoomMismatch { expected, actual } => {
+                write!(f, "room id mismatch: expected '{expected}', got '{actual}'")
+            }
+            Self::InvalidSourceCoordinate(detail) => {
+                write!(f, "invalid award source coordinate: {detail}")
+            }
+            Self::PatchVerificationFailed(detail) => {
+                write!(f, "tick patch verification failed: {detail}")
+            }
+            Self::NoAppliedResolveBids { entry_count } => write!(
+                f,
+                "tick receipt contained no applied cmd/chat/resolve_bids rule across {entry_count} entries"
+            ),
+            Self::AmbiguousAppliedTransition { applied_count } => write!(
+                f,
+                "ambiguous transition with {applied_count} applied receipt entries"
+            ),
+            Self::MissingPreTransitionRound => {
+                write!(f, "pre-transition state lacked an active bidding round")
+            }
+            Self::NoLeaseAwarded { round_id } => {
+                write!(f, "round '{round_id}' resolved without awarding a lease")
+            }
+            Self::PreexistingLease { lease_id } => write!(
+                f,
+                "post-transition lease '{lease_id}' already existed before patch"
+            ),
+            Self::InconsistentLeaseState(detail) => {
+                write!(f, "inconsistent post-transition lease state: {detail}")
+            }
+            Self::SelectorMismatch(detail) => write!(f, "award selector mismatch: {detail}"),
+            Self::RoomDecode(detail) => write!(f, "room state decode failed: {detail}"),
+            Self::UnsupportedSchemaVersion(ver) => {
+                write!(f, "unsupported award schema version: {ver}")
+            }
+            Self::UnsupportedLawVersion(ver) => {
+                write!(f, "unsupported award derivation law version: {ver}")
+            }
+            Self::InvalidIdentifier { field, detail } => {
+                write!(f, "invalid identifier '{field}': {detail}")
+            }
+            Self::PayloadTooLarge { actual, limit } => {
+                write!(f, "award payload {actual} bytes exceeds {limit}-byte limit")
+            }
+            Self::CanonicalEncoding(detail) => {
+                write!(f, "canonical cbor encoding failed: {detail}")
+            }
+            Self::CanonicalDecoding(detail) => {
+                write!(f, "canonical cbor decoding failed: {detail}")
+            }
+            Self::MalformedCanonicalStructure(detail) => {
+                write!(f, "malformed canonical award structure: {detail}")
+            }
+            Self::NonCanonicalRoundTrip => {
+                write!(
+                    f,
+                    "decoded award payload did not re-encode to identical canonical bytes"
+                )
+            }
+        }
     }
 }
 
@@ -777,7 +857,10 @@ impl std::error::Error for AwardDerivationError {}
 /// # Errors
 ///
 /// Returns a typed [`AwardDerivationError`] if any precondition or invariant fails.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "sequentially enforces all 6 award derivation preconditions and bid winner recomputation"
+)]
 pub fn derive_floor_award(
     before: &WarpState,
     applied_transition: &AppliedAwardTransition<'_>,
@@ -1001,6 +1084,19 @@ pub fn derive_floor_award(
         )));
     }
 
+    // Recompute the winning bid slot from pre-transition scores, recency penalty, threshold, and seat tie-breaking (`R-6`)!
+    let recomputed_winner = pre_room
+        .recompute_round_winner()
+        .map_err(AwardDerivationError::InconsistentLeaseState)?;
+    if recomputed_winner.as_ref()
+        != Some(&(post_lease.holder_agent_id.clone(), winning_slot_id.clone()))
+    {
+        return Err(AwardDerivationError::InconsistentLeaseState(format!(
+            "awarded lease ({}, {}) disagreed with recomputed round winner {:?}",
+            post_lease.holder_agent_id, winning_slot_id, recomputed_winner
+        )));
+    }
+
     let committed_inv = match (&post_lease.active_invocation_id, &post_room.active_invocation) {
         (Some(lid_inv), Some(inv)) if lid_inv == &inv.invocation_id => Some(inv.invocation_id.clone()),
         (None, None) => None,
@@ -1065,15 +1161,16 @@ fn cbytes(bytes: &[u8]) -> CanonicalValueV1 {
     CanonicalValueV1::Bytes(bytes.to_vec())
 }
 
-const fn cu64(n: u64) -> CanonicalValueV1 {
-    CanonicalValueV1::Integer(n as i128)
+fn cu64(n: u64) -> CanonicalValueV1 {
+    CanonicalValueV1::Integer(i128::from(n))
 }
 
-const fn cu32(n: u32) -> CanonicalValueV1 {
-    CanonicalValueV1::Integer(n as i128)
+fn cu32(n: u32) -> CanonicalValueV1 {
+    CanonicalValueV1::Integer(i128::from(n))
 }
 
-fn cmap(pairs: Vec<(&str, CanonicalValueV1)>) -> CanonicalValueV1 {
+fn cmap(mut pairs: Vec<(&str, CanonicalValueV1)>) -> CanonicalValueV1 {
+    pairs.sort_by(|(ka, _), (kb, _)| ka.len().cmp(&kb.len()).then_with(|| ka.as_bytes().cmp(kb.as_bytes())));
     CanonicalValueV1::Map(
         pairs
             .into_iter()

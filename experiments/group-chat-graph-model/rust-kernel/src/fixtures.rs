@@ -276,7 +276,10 @@ pub fn run_minimal_race_suite() -> Result<MinimalRaceSuiteReport, KernelError> {
 /// # Errors
 ///
 /// Returns [`KernelError`] if any walkthrough batch fails validation or execution.
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "pre-Milestone-1 deterministic scenario builder tracked in baseline decomposition issue"
+)]
 pub fn build_wallet_walkthrough_universe() -> Result<ChatUniverse, KernelError> {
     let mut u = build_empty_universe()?;
 
@@ -773,7 +776,10 @@ pub fn build_wallet_walkthrough_universe() -> Result<ChatUniverse, KernelError> 
     Ok(u)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "pre-Milestone-1 fixture helper tracked in baseline decomposition issue"
+)]
 fn step_three_bids(
     u: &mut ChatUniverse,
     worldline_id: &str,
@@ -830,7 +836,10 @@ fn step_three_bids(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "pre-Milestone-1 fixture helper tracked in baseline decomposition issue"
+)]
 fn step_bot_reply(
     u: &mut ChatUniverse,
     worldline_id: &str,
@@ -906,7 +915,10 @@ pub fn extract_issued_invocation(
 /// # Errors
 ///
 /// Returns [`KernelError`] if any real `cmd/chat/*` step fails.
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "pre-Milestone-1 deterministic scenario builder tracked in baseline decomposition issue"
+)]
 pub fn build_scene_04_rehearsal_chat_universe() -> Result<ChatUniverse, KernelError> {
     let full = build_wallet_walkthrough_universe()?;
     let mut u = build_empty_universe()?;
@@ -932,7 +944,10 @@ pub fn build_scene_04_rehearsal_chat_universe() -> Result<ChatUniverse, KernelEr
 /// # Errors
 ///
 /// Returns [`KernelError`] if any step fails validation or execution.
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "pre-Milestone-1 deterministic scenario builder tracked in baseline decomposition issue"
+)]
 pub fn build_duplicate_bid_control_universe() -> Result<ChatUniverse, KernelError> {
     let mut u = build_empty_universe()?;
 

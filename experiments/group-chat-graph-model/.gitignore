@@ -1,5 +1,7 @@
 rust-kernel/target/
 pkg/
+pkg-verifier/
+pkg-test-harness/
 vendor/
 node_modules/
 screenshots/

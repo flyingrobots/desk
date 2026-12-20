@@ -9,10 +9,10 @@
 
 use serde::{Deserialize, Serialize};
 use warp_core::{
-    AttachmentKey, CausalReceiptHistoryCompleteness, CausalReceiptHistoryDirection,
-    CausalReceiptHistoryObstruction, ConflictPolicy, EngineBuilder, ExecutionGraphView, Footprint,
-    GraphView, IngressCausalParent, NodeId, NodeKey, PatternGraph, RewriteRule, RuleExecutor,
-    SchedulerKind, TickCommitStatus, TickDelta, WarpTickPatchV1, WorldlineState, WorldlineTick,
+    AttachmentKey, CausalReceiptHistoryDirection, CausalReceiptHistoryObstruction, ConflictPolicy,
+    EngineBuilder, ExecutionGraphView, Footprint, GraphView, IngressCausalParent, NodeId, NodeKey,
+    PatternGraph, RewriteRule, RuleExecutor, SchedulerKind, TickCommitStatus, TickDelta,
+    WarpTickPatchV1, WorldlineState, WorldlineTick,
     causal_wal::{
         AffectedFrontier, AffectedFrontierKind, PayloadCodecId, PayloadSchemaId,
         WalAppendAuthority, WalDurabilityMode, WalFrame, WalRecordKind, WalSegmentId,
@@ -39,7 +39,7 @@ use crate::evidence::{
 use crate::fixtures::{
     build_empty_universe, build_wallet_walkthrough_universe, extract_issued_invocation,
 };
-use crate::ids::{U64Str, hex32};
+use crate::ids::U64Str;
 use crate::policy::FloorPolicy;
 use crate::portable_bundle::{
     BridgeDiagnosticsSectionV1, BundleContractIdentityV1, PINNED_ECHO_REVISION_HEX,
@@ -47,6 +47,7 @@ use crate::portable_bundle::{
 };
 use crate::protocol::decode_eint_vars;
 use crate::rules::rule_id_for_name;
+pub use crate::trusted_causal::{LyingBridgeAttemptReportV1, attempt_live_lying_bridge_on_host};
 use crate::trusted_causal::TrustedCausalError;
 use crate::trusted_host::{
     CHAT_CONTRACT_ARTIFACT_HASH_HEX, CHAT_CONTRACT_SCHEMA_SHA256_HEX,
@@ -54,38 +55,10 @@ use crate::trusted_host::{
     DIRECTOR_CONTRACT_SCHEMA_SHA256_HEX, TrustedGateA1Host, TrustedHostError,
 };
 use crate::verifier::{
-    SubjectHistoricalAnchorV1, TrustedVerificationPolicyV1, VERIFICATION_POLICY_SCHEMA_V1,
-    VerificationReportV1, VerificationVerdict, build_honest_bundle_with_arrival_order,
-    verify_bundle_against_policy,
+    AnchorPolicy, PrerequisiteOrder, SubjectHistoricalAnchorV1, TrustedVerificationPolicyV1,
+    VERIFICATION_POLICY_SCHEMA_V1, VerificationReportV1, VerificationVerdict,
+    build_honest_bundle_with_arrival_order, verify_bundle_against_policy,
 };
-
-/// Live inspection record captured when the interactive Lying Bridge control attempts to deliver
-/// a genuine Codex `CausalTickReceiptRef` parent paired with a canonical payload naming `"agy"`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LyingBridgeAttemptReportV1 {
-    /// True iff the cited 176-byte `CausalTickReceiptRef` resolved cleanly in `W_chat`'s `causal_receipt_history` (GREEN check).
-    pub native_parent_resolved_green: bool,
-    /// Resolved 176-byte `CausalTickReceiptRef` in 352-char hex.
-    pub cited_parent_receipt_ref_hex: String,
-    /// `W_chat` frontier tick of the cited parent (`16`).
-    pub cited_parent_chat_tick_after: u64,
-    /// `W_chat` commit hash of the cited parent in 64-char hex.
-    pub cited_parent_commit_hash_hex: String,
-    /// True iff `derive_floor_award` on the cited parent disagreed with the courier payload (RED check).
-    pub semantic_award_mismatch_red: bool,
-    /// Actual winner re-derived by `derive_floor_award` on `W_chat` (`"codex"`).
-    pub derived_expected_winner: String,
-    /// Actual lease ID re-derived by `derive_floor_award` on `W_chat` (`"w0-lease-3"`).
-    pub derived_expected_lease_id: String,
-    /// False winner claimed inside the lying courier's canonical CBOR payload (`"agy"`).
-    pub claimed_payload_winner: String,
-    /// True iff the live `W_director` guard withheld focus (`FocusLease == None`) and created zero consumer commit!
-    pub live_focus_withheld: bool,
-    /// `W_director` frontier tick before and after the rejected lying delivery (must be equal!).
-    pub director_tick_unchanged: u64,
-    /// Typed error message returned by the live receiving guard.
-    pub guard_rejection_reason: String,
-}
 
 /// Machine-readable result for one row of the Gate A.1 §7 thirteen-intervention matrix.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,112 +100,6 @@ pub struct GateA1InterventionSuiteV1 {
     pub agy_against_wallet_policy_rejected_report: VerificationReportV1,
 }
 
-/// Evaluates a headline lying courier attempt (`winner_agent_id = "agy"`) against `host`'s live
-/// fail-closed receiving boundary (`observe_director_award_with_verified_parent`) and returns the
-/// structured green-parent / red-award / withheld-focus report without mutating `W_director`!
-///
-/// # Errors
-///
-/// Returns an error string only if exporting the baseline honest award fails.
-pub fn attempt_live_lying_bridge_on_host(
-    host: &mut TrustedGateA1Host,
-    codex_award_ref: warp_core::CausalTickReceiptRef,
-) -> Result<LyingBridgeAttemptReportV1, String> {
-    let dir_wl = host
-        .director_worldline_id()
-        .ok_or_else(|| "W_director not configured".to_owned())?;
-    let dir_tick_before = host
-        .inner_host()
-        .runtime()
-        .worldlines()
-        .get(&dir_wl)
-        .ok_or_else(|| "missing W_director frontier".to_owned())?
-        .frontier_tick()
-        .as_u64();
-
-    // 1. Check native `CausalTickReceiptRef` parent in `W_chat`'s `causal_receipt_history` -> GREEN!
-    let chat_page = host
-        .query_causal_receipt_history(
-            host.chat_worldline_id(),
-            codex_award_ref.worldline_tick_after,
-            CausalReceiptHistoryDirection::NewestFirst,
-            16,
-            None,
-        )
-        .map_err(|e| e.to_string())?;
-    let parent_green = chat_page.completeness == CausalReceiptHistoryCompleteness::Established
-        && chat_page
-            .entries
-            .iter()
-            .any(|e| e.receipt_ref == codex_award_ref);
-
-    // 2. Construct canonical `BoundFloorAwardEnvelopeV1` citing Codex's genuine `CausalTickReceiptRef`
-    //    but falsely claiming `winner_agent_id = "agy"`!
-    let (honest_bound, _) = host
-        .export_ticketed_bound_award(0, "req-lying-bridge-live", codex_award_ref)
-        .map_err(|e| e.to_string())?;
-    let expected_winner = honest_bound.award.winner_agent_id.clone();
-    let expected_lease = honest_bound.award.lease_id.clone();
-
-    let mut lying_bound = honest_bound;
-    lying_bound.award.winner_agent_id = "agy".to_owned();
-    let lying_cbor = lying_bound.to_canonical_cbor().map_err(|e| e.to_string())?;
-
-    // 3. Deliver to the shipping live receiving guard -> MUST fail closed with `SemanticParentMismatch`!
-    let res = host.observe_director_award_with_verified_parent(
-        &lying_cbor,
-        vec![IngressCausalParent::TickReceipt {
-            receipt_ref: codex_award_ref,
-        }],
-    );
-    let (mismatch_red, rejection_reason) = match res {
-        Err(TrustedCausalError::SemanticParentMismatch {
-            field: "winner_agent_id",
-            ref expected,
-            ref observed,
-        }) if expected == "codex" && observed == "agy" => (
-            true,
-            format!(
-                "SemanticParentMismatch(winner_agent_id: expected '{expected}', observed '{observed}')"
-            ),
-        ),
-        other => {
-            return Err(format!(
-                "expected SemanticParentMismatch(codex vs agy), got {other:?}"
-            ));
-        }
-    };
-
-    let dir_tick_after = host
-        .inner_host()
-        .runtime()
-        .worldlines()
-        .get(&dir_wl)
-        .ok_or_else(|| "missing W_director frontier".to_owned())?
-        .frontier_tick()
-        .as_u64();
-    let dir_snap = host
-        .current_director_snapshot()
-        .map_err(|e| e.to_string())?;
-    let withheld = dir_tick_before == dir_tick_after
-        && dir_snap.observed.is_none()
-        && dir_snap.focus.is_none();
-
-    Ok(LyingBridgeAttemptReportV1 {
-        native_parent_resolved_green: parent_green,
-        cited_parent_receipt_ref_hex: hex::encode(codex_award_ref.to_canonical_bytes()),
-        cited_parent_chat_tick_after: codex_award_ref.worldline_tick_after.as_u64(),
-        cited_parent_commit_hash_hex: hex32(&codex_award_ref.commit_hash),
-        semantic_award_mismatch_red: mismatch_red,
-        derived_expected_winner: expected_winner,
-        derived_expected_lease_id: expected_lease,
-        claimed_payload_winner: "agy".to_owned(),
-        live_focus_withheld: withheld,
-        director_tick_unchanged: dir_tick_after,
-        guard_rejection_reason: rejection_reason,
-    })
-}
-
 /// Builds the isolated non-demo `lying-permissive` bundle (real Codex `CausalTickReceiptRef` parent +
 /// canonical `agy` payload admitted with genuine fresh ticketing so ordinary `W_director` replay agrees
 /// while `echo-presentation-verify` Check 4 returns `REJECTED`).
@@ -269,7 +136,7 @@ pub fn build_permissive_lying_bundle_for_verifier_test(
         .map_err(|e| e.to_string())?;
 
     let bundle = PresentationEvidenceBundleV1::export_from_trusted_host(
-        &mut host,
+        &host,
         Some(BridgeDiagnosticsSectionV1 {
             delivery_summary: "isolated_permissive_test_harness:lying_winner_agy".to_owned(),
             delivery_attempt_count: 1,
@@ -289,7 +156,8 @@ pub fn build_permissive_lying_bundle_for_verifier_test(
 pub fn build_truncated_retention_bundle_for_verifier_test(
     session_id: &str,
 ) -> Result<Vec<u8>, String> {
-    let honest_bytes = build_honest_bundle_with_arrival_order(session_id, true)?;
+    let honest_bytes =
+        build_honest_bundle_with_arrival_order(session_id, PrerequisiteOrder::EvidenceFirst)?;
     let mut bundle = PresentationEvidenceBundleV1::from_canonical_cbor(&honest_bytes)
         .map_err(|e| e.to_string())?;
 
@@ -640,6 +508,7 @@ pub fn build_agy_legally_wins_control_policy_and_bundle(
         },
         expected_chat_genesis_root: chat_gen_root,
         expected_director_genesis_root: dir_gen_root,
+        expected_floor_policy: FloorPolicy::default(),
         selector: dir_cfg.selector,
         expected_subject_tip_anchor: Some(SubjectHistoricalAnchorV1 {
             anchor_provenance:
@@ -686,7 +555,7 @@ pub fn build_agy_legally_wins_control_policy_and_bundle(
         .advance_director_time_ticketed(23_600, 2)
         .map_err(|e| e.to_string())?;
 
-    let bundle_bytes = PresentationEvidenceBundleV1::export_from_trusted_host(&mut producer, None)
+    let bundle_bytes = PresentationEvidenceBundleV1::export_from_trusted_host(&producer, None)
         .map_err(|e| e.to_string())?
         .to_canonical_cbor()
         .map_err(|e| e.to_string())?;
@@ -778,10 +647,14 @@ fn execute_mutant_decorative_advance_time(
 /// # Errors
 ///
 /// Returns an error string if any unexpected runtime failure occurs.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "sequentially executes and audits all 13 Gate A.1 section 7 lying-bridge interventions"
+)]
 pub fn run_all_thirteen_lying_bridge_interventions() -> Result<GateA1InterventionSuiteV1, String> {
     let sid = "a1-8-matrix";
-    let wallet_policy = TrustedVerificationPolicyV1::mint_scene_04_out_of_band(sid, true)?;
+    let wallet_policy =
+        TrustedVerificationPolicyV1::mint_scene_04_out_of_band(sid, AnchorPolicy::Anchored)?;
     let wallet_policy_bytes = wallet_policy.to_canonical_cbor()?;
 
     let mut rows = Vec::with_capacity(13);
@@ -789,8 +662,8 @@ pub fn run_all_thirteen_lying_bridge_interventions() -> Result<GateA1Interventio
     // =========================================================================
     // ROW 1: Honest, evidence-first and time-first
     // =========================================================================
-    let honest_a = build_honest_bundle_with_arrival_order(sid, true)?;
-    let honest_b = build_honest_bundle_with_arrival_order(sid, false)?;
+    let honest_a = build_honest_bundle_with_arrival_order(sid, PrerequisiteOrder::EvidenceFirst)?;
+    let honest_b = build_honest_bundle_with_arrival_order(sid, PrerequisiteOrder::DueTimeFirst)?;
     let rep_a = verify_bundle_against_policy(&wallet_policy_bytes, &honest_a);
     let rep_b = verify_bundle_against_policy(&wallet_policy_bytes, &honest_b);
     let row1_ok = rep_a.verdict == VerificationVerdict::Verified
@@ -1095,7 +968,7 @@ pub fn run_all_thirteen_lying_bridge_interventions() -> Result<GateA1Interventio
         .advance_director_time_ticketed(23_600, 2)
         .map_err(|e| e.to_string())?;
     let meta_only_bundle =
-        PresentationEvidenceBundleV1::export_from_trusted_host(&mut meta_only_host, None)
+        PresentationEvidenceBundleV1::export_from_trusted_host(&meta_only_host, None)
             .map_err(|e| e.to_string())?
             .to_canonical_cbor()
             .map_err(|e| e.to_string())?;
@@ -1127,7 +1000,7 @@ pub fn run_all_thirteen_lying_bridge_interventions() -> Result<GateA1Interventio
         .advance_director_time_ticketed(23_600, 2)
         .map_err(|e| e.to_string())?;
     let changed_parent_bundle =
-        PresentationEvidenceBundleV1::export_from_trusted_host(&mut changed_parent_host, None)
+        PresentationEvidenceBundleV1::export_from_trusted_host(&changed_parent_host, None)
             .map_err(|e| e.to_string())?
             .to_canonical_cbor()
             .map_err(|e| e.to_string())?;
@@ -1205,7 +1078,7 @@ pub fn run_all_thirteen_lying_bridge_interventions() -> Result<GateA1Interventio
         .current_director_snapshot()
         .map_err(|e| e.to_string())?;
     let dropped_bundle =
-        PresentationEvidenceBundleV1::export_from_trusted_host(&mut dropped_host, None)
+        PresentationEvidenceBundleV1::export_from_trusted_host(&dropped_host, None)
             .map_err(|e| e.to_string())?
             .to_canonical_cbor()
             .map_err(|e| e.to_string())?;
@@ -1271,7 +1144,7 @@ pub fn run_all_thirteen_lying_bridge_interventions() -> Result<GateA1Interventio
     );
     let duplicate_deduped = matches!(dup_res, Err(TrustedHostError::DuplicateSubmission { .. }));
     let late_bundle =
-        PresentationEvidenceBundleV1::export_from_trusted_host(&mut dup_delay_host, None)
+        PresentationEvidenceBundleV1::export_from_trusted_host(&dup_delay_host, None)
             .map_err(|e| e.to_string())?
             .to_canonical_cbor()
             .map_err(|e| e.to_string())?;

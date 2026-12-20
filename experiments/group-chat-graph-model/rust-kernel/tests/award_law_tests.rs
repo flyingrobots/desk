@@ -1,5 +1,12 @@
 //! Unit, edge-case, and canonical-CBOR mutation tests for `derive_floor_award` (`flyingrobots/desk#127`).
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code fails loudly"
+)]
+
 use group_chat_kernel::award_law::{
     AppliedAwardTransition, AwardDerivationError, AwardSourceRefV1, BoundFloorAwardEnvelopeV1,
     DIRECTOR_REQUEST_BINDING_SCHEMA_V1, DirectorRequestBindingV1, FLOOR_AWARD_LAW_V1,

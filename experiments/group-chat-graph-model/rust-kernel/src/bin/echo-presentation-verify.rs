@@ -11,9 +11,10 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use group_chat_kernel::portable_bundle::DEFAULT_VERIFY_SESSION_ID;
 use group_chat_kernel::verifier::{
-    TrustedVerificationPolicyV1, VERIFICATION_POLICY_SCHEMA_V1, VERIFICATION_REPORT_SCHEMA_V1,
-    VerificationVerdict, verify_bundle_against_policy,
+    AnchorPolicy, TrustedVerificationPolicyV1, VERIFICATION_POLICY_SCHEMA_V1,
+    VERIFICATION_REPORT_SCHEMA_V1, VerificationVerdict, verify_bundle_against_policy,
 };
 
 const SCHEMA_CLI_REPORT: &str = "desk.exp.presentation_verify.report";
@@ -22,17 +23,51 @@ const SCHEMA_CLI_ERROR: &str = "desk.exp.presentation_verify.error";
 const SCHEMA_CLI_HELP: &str = "desk.exp.presentation_verify.help";
 const SCHEMA_VERSION: &str = "1.0.0";
 
+const RAW_SCHEMA_REPORT: &str =
+    include_str!("../../../schemas/presentation-verify-report.schema.json");
+const RAW_SCHEMA_MINTED: &str =
+    include_str!("../../../schemas/presentation-verify-policy-minted.schema.json");
+const RAW_SCHEMA_ERROR: &str =
+    include_str!("../../../schemas/presentation-verify-error.schema.json");
+const RAW_SCHEMA_HELP: &str =
+    include_str!("../../../schemas/presentation-verify-help.schema.json");
+
+fn resolve_human_flag(args: &[String]) -> bool {
+    let mut human = false;
+    for arg in args {
+        match arg.as_str() {
+            "--human" | "--humanize" => human = true,
+            "--json" => human = false,
+            _ => {}
+        }
+    }
+    human
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    let human = args.iter().any(|a| a == "--human" || a == "--humanize");
+    let human = resolve_human_flag(&args);
 
-    if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h") {
-        emit_help(human);
-        return ExitCode::from(0);
-    }
     if args.iter().any(|a| a == "--schema") {
         emit_schemas();
         return ExitCode::from(0);
+    }
+    if args.is_empty() {
+        emit_help(human, None);
+        return ExitCode::from(0);
+    }
+    if args[0] == "--help" || args[0] == "-h" {
+        emit_help(human, None);
+        return ExitCode::from(0);
+    }
+    if args.len() >= 2 && args[1..].iter().any(|a| a == "--help" || a == "-h") {
+        match args[0].as_str() {
+            "mint-policy" | "verify" => {
+                emit_help(human, Some(args[0].as_str()));
+                return ExitCode::from(0);
+            }
+            _ => {}
+        }
     }
 
     match args[0].as_str() {
@@ -51,7 +86,7 @@ fn main() -> ExitCode {
 
 fn run_mint_policy(args: &[String], human: bool) -> ExitCode {
     let mut out_path: Option<PathBuf> = None;
-    let mut session_id = "a1-6-browser-export".to_owned();
+    let mut session_id = DEFAULT_VERIFY_SESSION_ID.to_owned();
     let mut include_anchors = true;
 
     let mut i = 0;
@@ -96,9 +131,14 @@ fn run_mint_policy(args: &[String], human: bool) -> ExitCode {
         return ExitCode::from(2);
     };
 
+    let anchor_mode = if include_anchors {
+        AnchorPolicy::Anchored
+    } else {
+        AnchorPolicy::Unanchored
+    };
     let policy = match TrustedVerificationPolicyV1::mint_scene_04_out_of_band(
         &session_id,
-        include_anchors,
+        anchor_mode,
     ) {
         Ok(p) => p,
         Err(msg) => {
@@ -289,39 +329,87 @@ fn run_verify(args: &[String], human: bool) -> ExitCode {
     }
 }
 
-fn emit_help(human: bool) {
+fn emit_compact_schema_line(out: &mut impl Write, raw_json: &str) {
+    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw_json) {
+        let _ = writeln!(out, "{parsed}");
+    }
+}
+
+fn emit_help(human: bool, subcommand: Option<&str>) {
     let mut out = io::stdout().lock();
     if human {
-        let _ = writeln!(
-            out,
-            "echo-presentation-verify — standalone offline verifier for Echo Gate A.1 bundles\n\n\
-             Subcommands:\n  \
-             mint-policy --out <policy.cbor> [--session-id <id>] [--without-historical-anchors]\n  \
-             verify --policy <policy.cbor> --bundle <bundle-file-or-dir> [--json] [--human]"
-        );
+        match subcommand {
+            Some("mint-policy") => {
+                let _ = writeln!(
+                    out,
+                    "echo-presentation-verify mint-policy --out <policy.cbor> [--session-id <id>] [--without-historical-anchors] [--json] [--human]\n\
+                     Default --session-id: {DEFAULT_VERIFY_SESSION_ID}"
+                );
+            }
+            Some("verify") => {
+                let _ = writeln!(
+                    out,
+                    "echo-presentation-verify verify --policy <policy.cbor> --bundle <bundle-file-or-dir> [--json] [--human]"
+                );
+            }
+            _ => {
+                let _ = writeln!(
+                    out,
+                    "echo-presentation-verify — standalone offline verifier for Echo Gate A.1 bundles\n\n\
+                     Subcommands:\n  \
+                     mint-policy --out <policy.cbor> [--session-id <id>] [--without-historical-anchors] (default --session-id: {DEFAULT_VERIFY_SESSION_ID})\n  \
+                     verify --policy <policy.cbor> --bundle <bundle-file-or-dir> [--json] [--human]"
+                );
+            }
+        }
     } else {
-        let line = serde_json::json!({
-            "_schema": { "id": SCHEMA_CLI_HELP, "version": SCHEMA_VERSION },
-            "kind": "help",
-            "program": "echo-presentation-verify",
-            "report_schema": VERIFICATION_REPORT_SCHEMA_V1,
-            "subcommands": ["mint-policy", "verify"],
-            "flags": ["--policy", "--bundle", "--out", "--session-id", "--without-historical-anchors", "--json", "--human", "--schema", "--help"],
-            "exit_codes": { "0": "VERIFIED (or mint-policy/help/schema ok)", "1": "REJECTED / INCOMPLETE / UNSUPPORTED / IO error", "2": "usage error" },
-        });
+        let line = match subcommand {
+            Some(sub) => serde_json::json!({
+                "_schema": { "id": SCHEMA_CLI_HELP, "version": SCHEMA_VERSION },
+                "kind": "help",
+                "program": "echo-presentation-verify",
+                "subcommand": sub,
+                "default_session_id": DEFAULT_VERIFY_SESSION_ID,
+                "report_schema": VERIFICATION_REPORT_SCHEMA_V1,
+                "subcommands": ["mint-policy", "verify"],
+                "flags": ["--policy", "--bundle", "--out", "--session-id", "--without-historical-anchors", "--json", "--human", "--schema", "--help"],
+                "exit_codes": { "0": "VERIFIED (or mint-policy/help/schema ok)", "1": "REJECTED / INCOMPLETE / UNSUPPORTED / IO error", "2": "usage error" },
+            }),
+            None => serde_json::json!({
+                "_schema": { "id": SCHEMA_CLI_HELP, "version": SCHEMA_VERSION },
+                "kind": "help",
+                "program": "echo-presentation-verify",
+                "default_session_id": DEFAULT_VERIFY_SESSION_ID,
+                "report_schema": VERIFICATION_REPORT_SCHEMA_V1,
+                "subcommands": ["mint-policy", "verify"],
+                "flags": ["--policy", "--bundle", "--out", "--session-id", "--without-historical-anchors", "--json", "--human", "--schema", "--help"],
+                "exit_codes": { "0": "VERIFIED (or mint-policy/help/schema ok)", "1": "REJECTED / INCOMPLETE / UNSUPPORTED / IO error", "2": "usage error" },
+            }),
+        };
         let _ = writeln!(out, "{line}");
+        match subcommand {
+            Some("mint-policy") => {
+                emit_compact_schema_line(&mut out, RAW_SCHEMA_MINTED);
+                emit_compact_schema_line(&mut out, RAW_SCHEMA_ERROR);
+            }
+            Some("verify") => {
+                emit_compact_schema_line(&mut out, RAW_SCHEMA_REPORT);
+                emit_compact_schema_line(&mut out, RAW_SCHEMA_ERROR);
+            }
+            _ => {}
+        }
     }
 }
 
 fn emit_schemas() {
     let mut out = io::stdout().lock();
-    for id in [SCHEMA_CLI_REPORT, SCHEMA_CLI_MINTED, SCHEMA_CLI_ERROR, SCHEMA_CLI_HELP] {
-        let line = serde_json::json!({
-            "_schema": { "id": id, "version": SCHEMA_VERSION },
-            "kind": "schema_declaration",
-            "type": "object",
-        });
-        let _ = writeln!(out, "{line}");
+    for raw in [
+        RAW_SCHEMA_REPORT,
+        RAW_SCHEMA_MINTED,
+        RAW_SCHEMA_ERROR,
+        RAW_SCHEMA_HELP,
+    ] {
+        emit_compact_schema_line(&mut out, raw);
     }
 }
 

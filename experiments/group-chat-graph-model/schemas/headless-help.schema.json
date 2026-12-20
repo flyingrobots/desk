@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "desk.exp.group_chat.help/1.0.0",
+  "title": "headless structured help line",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["_schema", "kind", "program", "flags", "exit_codes"],
+  "properties": {
+    "_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version"],
+      "properties": {
+        "id": { "const": "desk.exp.group_chat.help" },
+        "version": { "const": "1.0.0" }
+      }
+    },
+    "kind": { "const": "help" },
+    "program": { "const": "headless" },
+    "flags": { "type": "array", "items": { "type": "string" } },
+    "exit_codes": { "type": "object", "additionalProperties": { "type": "string" } }
+  }
+}

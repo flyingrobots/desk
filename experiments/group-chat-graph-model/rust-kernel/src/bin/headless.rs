@@ -18,22 +18,24 @@ const SCHEMA_ERROR: &str = "desk.exp.group_chat.error";
 const SCHEMA_HELP: &str = "desk.exp.group_chat.help";
 const SCHEMA_VERSION: &str = "1.0.0";
 
+const RAW_SCHEMA_STEP: &str = include_str!("../../../schemas/headless-step.schema.json");
+const RAW_SCHEMA_SUMMARY: &str = include_str!("../../../schemas/headless-summary.schema.json");
+const RAW_SCHEMA_ERROR: &str = include_str!("../../../schemas/headless-error.schema.json");
+const RAW_SCHEMA_HELP: &str = include_str!("../../../schemas/headless-help.schema.json");
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let mut human = false;
     let mut mode = "all".to_owned();
+    let mut want_help = false;
+    let mut want_schema = false;
 
     for arg in &args {
         match arg.as_str() {
             "--human" | "--humanize" => human = true,
-            "--help" | "-h" => {
-                emit_help(human);
-                return ExitCode::from(0);
-            }
-            "--schema" => {
-                emit_schemas();
-                return ExitCode::from(0);
-            }
+            "--json" => human = false,
+            "--help" | "-h" => want_help = true,
+            "--schema" => want_schema = true,
             "--race" => mode = "race".to_owned(),
             "--wallet" => mode = "wallet".to_owned(),
             "--all" => mode = "all".to_owned(),
@@ -46,6 +48,14 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         }
+    }
+    if want_schema {
+        emit_schemas();
+        return ExitCode::from(0);
+    }
+    if want_help {
+        emit_help(human);
+        return ExitCode::from(0);
     }
 
     if let Err(msg) = run(&mode, human) {
@@ -206,14 +216,15 @@ fn emit_help(human: bool) {
 
 fn emit_schemas() {
     let mut out = io::stdout().lock();
-    for id in [SCHEMA_STEP, SCHEMA_SUMMARY, SCHEMA_ERROR, SCHEMA_HELP] {
-        let line = serde_json::json!({
-            "_schema": { "id": id, "version": SCHEMA_VERSION },
-            "kind": "schema_declaration",
-            "schema_id": id,
-            "version": SCHEMA_VERSION,
-        });
-        let _ = writeln!(out, "{line}");
+    for raw in [
+        RAW_SCHEMA_STEP,
+        RAW_SCHEMA_SUMMARY,
+        RAW_SCHEMA_ERROR,
+        RAW_SCHEMA_HELP,
+    ] {
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw) {
+            let _ = writeln!(out, "{parsed}");
+        }
     }
 }
 

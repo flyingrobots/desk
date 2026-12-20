@@ -120,7 +120,27 @@ pub enum BridgeError {
 
 impl core::fmt::Display for BridgeError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::UnauthorizedGrant(grant) => {
+                write!(f, "bridge lacks required capability grant: {grant}")
+            }
+            Self::BridgeHalted(reason) => write!(f, "bridge halted: {reason}"),
+            Self::UnreconciledPendingAction { action_id } => {
+                write!(f, "unreconciled pending bridge action: {action_id}")
+            }
+            Self::StaleSessionOrBinding(detail) => {
+                write!(f, "stale session or director binding: {detail}")
+            }
+            Self::SubjectBasisMismatch(detail) => write!(f, "subject basis mismatch: {detail}"),
+            Self::RoundNotYetResolved {
+                requested_ordinal,
+                observed_ordinals,
+            } => write!(
+                f,
+                "requested round ordinal {requested_ordinal} not yet resolved (observed {observed_ordinals})"
+            ),
+            Self::DerivationFailed(detail) => write!(f, "floor award derivation failed: {detail}"),
+        }
     }
 }
 
@@ -208,7 +228,10 @@ impl GateABridge {
     ///
     /// Returns [`BridgeError`] if subject basis mismatches, the selected round has not yet resolved,
     /// or `derive_floor_award` rejects the transition.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "validates subject basis, scans resolved round ordinal, and binds canonical envelope"
+    )]
     pub fn export_award_from_subject(
         &self,
         chat: &ChatUniverse,

@@ -16,10 +16,10 @@ use echo_edict_canonical::{CanonicalValueV1, decode_canonical_cbor_v1, encode_ca
 use serde::{Deserialize, Serialize};
 use warp_core::{
     CAUSAL_TICK_RECEIPT_REF_LEN, CausalReceiptHistoryCompleteness, CausalReceiptHistoryDirection,
-    CausalReceiptHistoryRequest, CausalTickReceiptRef, Hash, InboxPolicy, IngressCausalParent,
-    IngressEnvelope, IngressSubmissionGeneration, InstalledInvocationEvidence,
-    IntentSubmissionRecord, PlaybackMode, ProvenanceEntry, ProvenanceStore,
-    ReceiptCorrelationPersistenceRecord, TickCommitStatus, TickReceiptDisposition,
+    CausalReceiptHistoryEntry, CausalReceiptHistoryRequest, CausalTickReceiptRef, Hash, InboxPolicy,
+    IngressCausalParent, IngressEnvelope, IngressPayload, IngressSubmissionGeneration,
+    InstalledInvocationEvidence, IntentSubmissionRecord, PlaybackMode, ProvenanceEntry,
+    ProvenanceStore, ReceiptCorrelationPersistenceRecord, TickCommitStatus, TickReceiptDisposition,
     TrustedRuntimeHost, WarpTickPatchV1, WitnessedSubmissionPersistenceRecord,
     WitnessedSubmissionPersistenceSnapshot, WorldlineId, WorldlineRuntime, WorldlineState,
     WorldlineTick, WriterHead, WriterHeadKey,
@@ -41,15 +41,14 @@ use crate::award_law::{
 use crate::bootstrap::{ParticipantSeed, bootstrap_room_engine, default_room_participants};
 use crate::cbor_atoms::BidSlotState;
 use crate::director::{
-    DirectorConfigV1, DirectorSnapshotV1, build_director_genesis_store, director_root_node_id,
+    DirectorConfigV1, DirectorSnapshotV1, FocusLeaseV1, OP_DIRECTOR_OBSERVE_AWARD,
+    ObservedFloorAwardV1, build_director_genesis_store, director_root_node_id,
 };
 use crate::ids::{U64Str, hex32};
 use crate::policy::FloorPolicy;
 use crate::room_view::RoomSnapshot;
 use crate::rules::{CMD_RESOLVE_BIDS, rule_id_for_name};
-use crate::trusted_causal::{
-    ProjectedCausalHistoryEntryV1, RoundBidScoreSummaryV1, VerifiedCausalFocusChainV1,
-};
+use crate::trusted_causal::{ProjectedCausalHistoryEntryV1, RoundBidScoreSummaryV1};
 use crate::trusted_host::{
     CHAT_CONTRACT_ARTIFACT_HASH_HEX, CHAT_CONTRACT_SCHEMA_SHA256_HEX,
     DIRECTOR_CONTRACT_ARTIFACT_HASH_HEX, DIRECTOR_CONTRACT_SCHEMA_SHA256_HEX, TrustedGateA1Host,
@@ -58,6 +57,8 @@ use crate::trusted_host::{
 
 /// Canonical schema identifier for [`PresentationEvidenceBundleV1`].
 pub const PRESENTATION_BUNDLE_SCHEMA_V1: &str = "desk.exp.presentation_bundle/v1";
+/// Canonical default `session_id` shared across `echo-presentation-verify`, bundle export, and `README.md` (`R-11`).
+pub const DEFAULT_VERIFY_SESSION_ID: &str = "a1-7-browser-dual-order";
 /// Pinned `flyingrobots/echo` commit hash expected by Milestone 1 bundles.
 pub const PINNED_ECHO_REVISION_HEX: &str = "845b53191fa487233b6e99f51af0c02551cdb06b";
 /// Hard upper bound (`4 MiB`) enforced before decoding any untrusted bundle byte slice.
@@ -109,7 +110,41 @@ pub enum PortableBundleError {
 
 impl core::fmt::Display for PortableBundleError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::BundleTooLarge { actual, limit } => {
+                write!(f, "bundle size {actual} bytes exceeds {limit}-byte limit")
+            }
+            Self::CollectionExceedsCap {
+                field,
+                actual,
+                limit,
+            } => write!(f, "bundle collection '{field}' length {actual} exceeds {limit}"),
+            Self::CanonicalCodec(detail) => {
+                write!(f, "canonical cbor bundle codec failure: {detail}")
+            }
+            Self::UnsupportedSchemaVersion(ver) => {
+                write!(f, "unsupported presentation bundle schema or echo revision: {ver}")
+            }
+            Self::ExportPreconditionFailed(detail) => {
+                write!(f, "bundle export precondition failed: {detail}")
+            }
+            Self::WalStructuralInvalid(detail) => {
+                write!(f, "wal structural validation failed: {detail}")
+            }
+            Self::UnacknowledgedCommitMarker {
+                commit_index,
+                commit_digest_hex,
+            } => write!(
+                f,
+                "unacknowledged wal commit marker #{commit_index} ({commit_digest_hex})"
+            ),
+            Self::UnacknowledgedSubmissionOrReceipt(detail) => {
+                write!(f, "unacknowledged submission or receipt: {detail}")
+            }
+            Self::SemanticRecoveryFailed(detail) => {
+                write!(f, "semantic wal recovery failed: {detail}")
+            }
+        }
     }
 }
 
@@ -324,6 +359,35 @@ pub struct AcknowledgmentCoverageReportV1 {
     pub private_sync_watermark_seam: String,
 }
 
+/// Cross-worldline causal focus chain reconstructed from original WAL records (`R-8`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveredCausalFocusChainV1 {
+    /// Committed `FocusLeaseV1` read from `W_director` when present.
+    pub focus: Option<FocusLeaseV1>,
+    /// Committed `ObservedFloorAwardV1` read from `W_director` when present.
+    pub observed_award: Option<ObservedFloorAwardV1>,
+    /// Consumer entry in `W_director`'s `causal_receipt_history` when present.
+    pub director_consumer_entry: Option<ProjectedCausalHistoryEntryV1>,
+    /// Cited 176-byte `CausalTickReceiptRef` in 352-char hex when present.
+    pub cited_chat_parent_ref_hex: Option<String>,
+    /// Matching producer entry in `W_chat`'s `causal_receipt_history` when present.
+    pub chat_producer_entry: Option<ProjectedCausalHistoryEntryV1>,
+    /// `FloorAwardV1` re-derived directly from `W_chat`'s pre/post states, receipt, and patch.
+    pub rederived_chat_award: Option<crate::award_law::FloorAwardV1>,
+    /// 1-based ordinal of `cmd/chat/resolve_bids` commits up to the cited `W_chat` tick.
+    pub resolved_bid_round_ordinal: Option<u32>,
+    /// `consecutive_bots` before the cited `W_chat` round resolved.
+    pub consecutive_bots_before: Option<u32>,
+    /// Per-agent bid score breakdown read from `W_chat`'s pre-transition room state.
+    pub round_bid_scores: Vec<RoundBidScoreSummaryV1>,
+    /// Completeness status (`"Established"`).
+    pub history_completeness: String,
+    /// True iff WAL restoration succeeded in a fresh host.
+    pub in_memory_wal_fresh_restore_verified: bool,
+    /// True iff `focus` and `observed_award` match `rederived_chat_award` field-for-field (`R-8`).
+    pub semantic_award_matches_rederived_parent: bool,
+}
+
 /// Property 3 report: Cross-instance semantic evidence recovery directly from WAL frames (zero rule re-execution).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SemanticEvidenceRecoveryReportV1 {
@@ -347,8 +411,8 @@ pub struct SemanticEvidenceRecoveryReportV1 {
     pub recovered_director_state_root_hex: String,
     /// `CausalReceiptHistoryCompleteness` observed on both worlds (`"Established"`).
     pub causal_history_completeness: String,
-    /// Verified cross-worldline causal chain recovered in the fresh instance.
-    pub recovered_causal_chain: VerifiedCausalFocusChainV1,
+    /// Reconstructed cross-worldline causal chain recovered in the fresh instance.
+    pub recovered_causal_chain: RecoveredCausalFocusChainV1,
 }
 
 /// Property 4 report: Resumable writer recovery posture (explicitly separated from read-only verification).
@@ -732,9 +796,12 @@ impl PresentationEvidenceBundleV1 {
     /// # Errors
     ///
     /// Returns [`PortableBundleError`] if `W_director` or the in-memory runtime WAL is inactive or non-quiescent.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "validates clean WAL boundary and serializes frames, commits, and acknowledgment set"
+    )]
     pub fn export_from_trusted_host(
-        host: &mut TrustedGateA1Host,
+        host: &TrustedGateA1Host,
         bridge_diagnostics: Option<BridgeDiagnosticsSectionV1>,
     ) -> Result<Self, PortableBundleError> {
         let dir_wl = host.director_worldline_id().ok_or_else(|| {
@@ -961,15 +1028,36 @@ impl PresentationEvidenceBundleV1 {
     }
 
     /// Decodes `bytes` in a fresh context with zero shared state and evaluates all four portability
-    /// properties separately, returning the reconstructed read-only [`TrustedRuntimeHost`] and
-    /// [`FourPropertyPortabilityReportV1`].
+    /// properties separately, failing closed if `W_director`'s observed award or focus contradicts
+    /// the parent-derived `W_chat` award (`R-8`).
     ///
     /// # Errors
     ///
     /// Returns [`PortableBundleError`] if decoding, structural WAL validation, acknowledgment coverage,
-    /// or semantic evidence recovery fails.
-    #[allow(clippy::too_many_lines)]
+    /// or semantic evidence recovery fails, or if `W_director` focus contradicts `W_chat`'s derived award.
     pub fn decode_and_recover_read_only(
+        bytes: &[u8],
+    ) -> Result<(TrustedRuntimeHost, FourPropertyPortabilityReportV1), PortableBundleError> {
+        let (host, report) = Self::decode_and_recover_read_only_unchecked_semantics(bytes)?;
+        if !report
+            .semantic_evidence_recovery
+            .recovered_causal_chain
+            .semantic_award_matches_rederived_parent
+        {
+            return Err(PortableBundleError::SemanticRecoveryFailed(
+                "recovered W_director ObservedFloorAward / FocusLease contradicted rederived W_chat FloorAwardV1".to_owned(),
+            ));
+        }
+        Ok((host, report))
+    }
+
+    /// Internal WAL recovery entry point used by `verifier.rs` Check 2 so Check 4 can pinpoint the
+    /// exact semantic field mismatch (`award.winner_agent_id`) on permissive-lying test bundles (`R-8`).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "validates all 4 WAL portability properties and reconstructs fresh-host causal history"
+    )]
+    pub(crate) fn decode_and_recover_read_only_unchecked_semantics(
         bytes: &[u8],
     ) -> Result<(TrustedRuntimeHost, FourPropertyPortabilityReportV1), PortableBundleError> {
         let bundle = Self::from_canonical_cbor(bytes)?;
@@ -1045,6 +1133,34 @@ impl PresentationEvidenceBundleV1 {
         // ---------------------------------------------------------------------
         // PROPERTY 2: Acknowledgment Coverage (distinct from `RecoveryTailPosture::Clean`!)
         // ---------------------------------------------------------------------
+        if bundle.acknowledgment_boundary.wal_store_kind != "in_memory" {
+            return Err(PortableBundleError::UnacknowledgedSubmissionOrReceipt(
+                format!(
+                    "unsupported wal_store_kind '{}': expected 'in_memory'",
+                    bundle.acknowledgment_boundary.wal_store_kind
+                ),
+            ));
+        }
+        if bundle.acknowledgment_boundary.strict_filesystem_sync_claimed {
+            return Err(PortableBundleError::UnacknowledgedSubmissionOrReceipt(
+                "in_memory Buffered WAL cannot claim strict_filesystem_sync_claimed=true"
+                    .to_owned(),
+            ));
+        }
+        for (idx, commit) in commits.iter().enumerate() {
+            if matches!(
+                commit.durability_mode,
+                WalDurabilityMode::StrictFilesystem | WalDurabilityMode::StrictObjectStore
+            ) {
+                return Err(PortableBundleError::UnacknowledgedSubmissionOrReceipt(
+                    format!(
+                        "commit[{idx}] claimed filesystem durability {:?} on in_memory WAL",
+                        commit.durability_mode
+                    ),
+                ));
+            }
+        }
+
         let ack_commit_set: BTreeSet<Hash> = bundle
             .acknowledgment_boundary
             .acknowledged_commit_digests
@@ -1058,6 +1174,18 @@ impl PresentationEvidenceBundleV1 {
                     commit_digest_hex: hex32(&tx.commit.commit_digest),
                 });
             }
+        }
+        if bundle
+            .acknowledgment_boundary
+            .acknowledged_commit_digests
+            .len()
+            != scan.transactions.len()
+            || ack_commit_set.len() != scan.transactions.len()
+        {
+            return Err(PortableBundleError::UnacknowledgedSubmissionOrReceipt(
+                "acknowledged_commit_digests contained duplicate or phantom superset digests"
+                    .to_owned(),
+            ));
         }
 
         let submissions_idx = recover_submission_index(&scan)
@@ -1078,6 +1206,18 @@ impl PresentationEvidenceBundleV1 {
                 ));
             }
         }
+        if bundle
+            .acknowledgment_boundary
+            .acknowledged_submission_ids
+            .len()
+            != submissions_idx.len()
+            || ack_sub_set.len() != submissions_idx.len()
+        {
+            return Err(PortableBundleError::UnacknowledgedSubmissionOrReceipt(
+                "acknowledged_submission_ids contained duplicate or phantom superset IDs"
+                    .to_owned(),
+            ));
+        }
         let ack_ref_set: BTreeSet<Vec<u8>> = bundle
             .acknowledgment_boundary
             .acknowledged_receipt_refs
@@ -1093,6 +1233,17 @@ impl PresentationEvidenceBundleV1 {
                     ),
                 ));
             }
+        }
+        if bundle
+            .acknowledgment_boundary
+            .acknowledged_receipt_refs
+            .len()
+            != receipts_idx.receipt_by_submission.len()
+            || ack_ref_set.len() != receipts_idx.receipt_by_submission.len()
+        {
+            return Err(PortableBundleError::UnacknowledgedSubmissionOrReceipt(
+                "acknowledged_receipt_refs contained duplicate or phantom superset refs".to_owned(),
+            ));
         }
 
         let durability_modes: Vec<String> = commits
@@ -1179,6 +1330,12 @@ impl PresentationEvidenceBundleV1 {
                 },
                 envelope,
             });
+        }
+        if !env_by_sub.is_empty() {
+            return Err(PortableBundleError::SemanticRecoveryFailed(
+                "orphan SubmissionEnvelopeRetained frame lacked accepted submission entry"
+                    .to_owned(),
+            ));
         }
         let recovered_envelope_count = witnessed_records.len();
         let witnessed_snapshot = WitnessedSubmissionPersistenceSnapshot::new(witnessed_records);
@@ -1396,28 +1553,36 @@ impl PresentationEvidenceBundleV1 {
         let rec_chat_root = rec_chat_frontier.state().state_root();
         let rec_dir_root = rec_dir_frontier.state().state_root();
 
+        let rec_chat_commit = tip_commit_hash_for(&restored_host, chat_wl, rec_chat_tick)?;
+        let rec_dir_commit = tip_commit_hash_for(&restored_host, dir_wl, rec_dir_tick)?;
+
         if rec_chat_tick.as_u64() != bundle.chat_worldline.tip_frontier_tick
             || rec_chat_root != bundle.chat_worldline.tip_state_root
+            || rec_chat_commit != bundle.chat_worldline.tip_commit_hash
         {
             return Err(PortableBundleError::SemanticRecoveryFailed(
-                "recovered W_chat tip tick/state_root disagreed with bundle manifest".to_owned(),
+                "recovered W_chat tip tick/state_root/commit_hash disagreed with bundle manifest"
+                    .to_owned(),
             ));
         }
         if rec_dir_tick.as_u64() != bundle.director_worldline.tip_frontier_tick
             || rec_dir_root != bundle.director_worldline.tip_state_root
+            || rec_dir_commit != bundle.director_worldline.tip_commit_hash
         {
             return Err(PortableBundleError::SemanticRecoveryFailed(
-                "recovered W_director tip tick/state_root disagreed with bundle manifest"
+                "recovered W_director tip tick/state_root/commit_hash disagreed with bundle manifest"
                     .to_owned(),
             ));
         }
 
-        // Read recovered `W_director` snapshot & query `causal_receipt_history` across both worlds!
+        // Read recovered `W_director` snapshot & query paginated `causal_receipt_history` across both worlds (`R-7`)!
         let dir_store = restored_host
             .runtime()
             .worldlines()
             .get(&dir_wl)
-            .expect("checked dir wl")
+            .ok_or_else(|| {
+                PortableBundleError::SemanticRecoveryFailed("missing W_director frontier".to_owned())
+            })?
             .state()
             .warp_state()
             .store(&dir_warp_id)
@@ -1428,38 +1593,42 @@ impl PresentationEvidenceBundleV1 {
             DirectorSnapshotV1::read_from_store(dir_store, &bundle.director_config.cue_id)
                 .map_err(|e| PortableBundleError::SemanticRecoveryFailed(e.to_string()))?;
 
-        let dir_page = restored_host
-            .app()
-            .causal_receipt_history(CausalReceiptHistoryRequest {
-                worldline_id: dir_wl,
-                basis_frontier_tick: rec_dir_tick,
-                direction: CausalReceiptHistoryDirection::OldestFirst,
-                page_size: 32,
-                cursor: None,
-            })
-            .map_err(|e| PortableBundleError::SemanticRecoveryFailed(e.to_string()))?;
-        let chat_page = restored_host
-            .app()
-            .causal_receipt_history(CausalReceiptHistoryRequest {
-                worldline_id: chat_wl,
-                basis_frontier_tick: rec_chat_tick,
-                direction: CausalReceiptHistoryDirection::OldestFirst,
-                page_size: 64,
-                cursor: None,
-            })
-            .map_err(|e| PortableBundleError::SemanticRecoveryFailed(e.to_string()))?;
-        if dir_page.completeness != CausalReceiptHistoryCompleteness::Established
-            || chat_page.completeness != CausalReceiptHistoryCompleteness::Established
-        {
-            return Err(PortableBundleError::SemanticRecoveryFailed(
-                "recovered causal_receipt_history completeness was not Established".to_owned(),
-            ));
-        }
+        let dir_entries = collect_all_causal_receipt_entries(
+            &mut restored_host,
+            dir_wl,
+            rec_dir_tick,
+            32,
+            MAX_BUNDLE_WAL_COMMITS,
+        )
+        .map_err(PortableBundleError::SemanticRecoveryFailed)?;
+        let chat_entries = collect_all_causal_receipt_entries(
+            &mut restored_host,
+            chat_wl,
+            rec_chat_tick,
+            64,
+            MAX_BUNDLE_WAL_COMMITS,
+        )
+        .map_err(PortableBundleError::SemanticRecoveryFailed)?;
 
-        let consumer_opt = dir_page
-            .entries
-            .iter()
-            .find(|e| !e.causal_parent_receipts.is_empty());
+        let mut observe_entries: Vec<&CausalReceiptHistoryEntry> = Vec::new();
+        for entry in &dir_entries {
+            if let Some(env) = restored_host
+                .runtime()
+                .witnessed_submission_envelope(&entry.submission_id)
+            {
+                let IngressPayload::LocalIntent { intent_bytes, .. } = env.payload();
+                if let Ok((op_id, _)) = echo_wasm_abi::unpack_intent_v1(intent_bytes)
+                    && op_id == OP_DIRECTOR_OBSERVE_AWARD
+                {
+                    observe_entries.push(entry);
+                }
+            }
+        }
+        let consumer_opt = if observe_entries.len() == 1 && observe_entries[0].causal_parent_receipts.len() == 1 {
+            Some(observe_entries[0])
+        } else {
+            None
+        };
 
         let (
             proj_consumer,
@@ -1471,8 +1640,7 @@ impl PresentationEvidenceBundleV1 {
             bid_scores,
         ) = if let Some(ce) = consumer_opt {
             let parent_ref: CausalTickReceiptRef = ce.causal_parent_receipts[0];
-            let prod = chat_page
-                .entries
+            let prod = chat_entries
                 .iter()
                 .find(|e| e.receipt_ref == parent_ref)
                 .ok_or_else(|| {
@@ -1508,7 +1676,9 @@ impl PresentationEvidenceBundleV1 {
                 .runtime()
                 .worldlines()
                 .get(&chat_wl)
-                .expect("chat wl")
+                .ok_or_else(|| {
+                    PortableBundleError::SemanticRecoveryFailed("missing W_chat frontier".to_owned())
+                })?
                 .state();
             let before_st = prov
                 .replay_worldline_state_at(chat_wl, base_chat_state, prov_tick)
@@ -1611,6 +1781,26 @@ impl PresentationEvidenceBundleV1 {
             (None, None, None, None, None, None, Vec::new())
         };
 
+        let semantic_matches = match (&dir_snap.observed, &dir_snap.focus, &rederived_award) {
+            (None, None, None) => observe_entries.is_empty(),
+            (Some(obs), focus_opt, Some(award)) => {
+                let obs_ok = obs.source_posture == "ticketed_receipt"
+                    && obs.winner_agent_id == award.winner_agent_id
+                    && obs.lease_id == award.lease_id
+                    && obs.round_id == award.round_id
+                    && obs.winning_slot_id == award.winning_slot_id
+                    && obs.epoch == award.epoch;
+                let foc_ok = focus_opt.as_ref().is_none_or(|f| {
+                    f.winner_agent_id == award.winner_agent_id
+                        && f.lease_id == award.lease_id
+                        && f.consumed_observation_id == obs.observation_id
+                        && f.award_observation_digest_hex == obs.bound_envelope_digest_hex
+                });
+                obs_ok && foc_ok && observe_entries.len() == 1
+            }
+            _ => false,
+        };
+
         let semantic_report = SemanticEvidenceRecoveryReportV1 {
             recovered_from_original_wal: true,
             simulation_rules_reexecuted: false,
@@ -1622,7 +1812,7 @@ impl PresentationEvidenceBundleV1 {
             recovered_director_frontier_tick: U64Str(rec_dir_tick.as_u64()),
             recovered_director_state_root_hex: hex32(&rec_dir_root),
             causal_history_completeness: "Established".to_owned(),
-            recovered_causal_chain: VerifiedCausalFocusChainV1 {
+            recovered_causal_chain: RecoveredCausalFocusChainV1 {
                 focus: dir_snap.focus,
                 observed_award: dir_snap.observed,
                 director_consumer_entry: proj_consumer,
@@ -1634,6 +1824,7 @@ impl PresentationEvidenceBundleV1 {
                 round_bid_scores: bid_scores,
                 history_completeness: "Established".to_owned(),
                 in_memory_wal_fresh_restore_verified: true,
+                semantic_award_matches_rederived_parent: semantic_matches,
             },
         };
 
@@ -1669,13 +1860,71 @@ impl PresentationEvidenceBundleV1 {
     }
 }
 
+/// Paginates `causal_receipt_history` across all cursor pages at a fixed `basis_frontier_tick` (`R-7`).
+///
+/// # Errors
+///
+/// Returns an error string if any page fails, is not `Established`, stalls on `next_cursor`, or exceeds `max_entries`.
+pub fn collect_all_causal_receipt_entries(
+    host: &mut TrustedRuntimeHost,
+    worldline_id: WorldlineId,
+    basis_frontier_tick: WorldlineTick,
+    page_size: usize,
+    max_entries: usize,
+) -> Result<Vec<CausalReceiptHistoryEntry>, String> {
+    let mut all_entries: Vec<CausalReceiptHistoryEntry> = Vec::new();
+    let mut cursor = None;
+    let mut pages_fetched: usize = 0;
+    loop {
+        pages_fetched = pages_fetched.saturating_add(1);
+        if pages_fetched > max_entries.saturating_add(2) {
+            return Err("causal_receipt_history pagination exceeded max page bound".to_owned());
+        }
+        let page = host
+            .app()
+            .causal_receipt_history(CausalReceiptHistoryRequest {
+                worldline_id,
+                basis_frontier_tick,
+                direction: CausalReceiptHistoryDirection::OldestFirst,
+                page_size,
+                cursor: cursor.clone(),
+            })
+            .map_err(|e| e.to_string())?;
+        if page.completeness != CausalReceiptHistoryCompleteness::Established {
+            return Err(format!(
+                "causal_receipt_history completeness not Established: {:?}",
+                page.completeness
+            ));
+        }
+        if page.entries.is_empty() && page.next_cursor.is_some() {
+            return Err("causal_receipt_history returned empty page with Some(next_cursor)".to_owned());
+        }
+        if all_entries.len().saturating_add(page.entries.len()) > max_entries {
+            return Err(format!(
+                "causal_receipt_history entries exceeded limit {max_entries}"
+            ));
+        }
+        all_entries.extend(page.entries);
+        match page.next_cursor {
+            None => break,
+            Some(next) => {
+                if cursor.as_ref() == Some(&next) {
+                    return Err("causal_receipt_history cursor stalled without advancing".to_owned());
+                }
+                cursor = Some(next);
+            }
+        }
+    }
+    Ok(all_entries)
+}
+
 /// Runs a self-contained Scene 04 honest export and returns canonical CBOR bundle bytes.
 ///
 /// # Errors
 ///
 /// Returns [`PortableBundleError`] if export fails.
 pub fn build_honest_scene_04_bundle_bytes() -> Result<Vec<u8>, PortableBundleError> {
-    let mut producer = TrustedGateA1Host::boot_default_two_worlds("a1-6-browser-export")
+    let mut producer = TrustedGateA1Host::boot_default_two_worlds(DEFAULT_VERIFY_SESSION_ID)
         .map_err(|e| PortableBundleError::ExportPreconditionFailed(e.to_string()))?;
     let (_, award_ref) = producer
         .step_scene_04_chat_award_ticketed()
@@ -1695,7 +1944,7 @@ pub fn build_honest_scene_04_bundle_bytes() -> Result<Vec<u8>, PortableBundleErr
         .advance_director_time_ticketed(23_600, 2)
         .map_err(|e| PortableBundleError::ExportPreconditionFailed(e.to_string()))?;
     let bundle = PresentationEvidenceBundleV1::export_from_trusted_host(
-        &mut producer,
+        &producer,
         Some(BridgeDiagnosticsSectionV1 {
             delivery_summary: "honest Scene 04 ticketed courier delivery".to_owned(),
             delivery_attempt_count: 1,

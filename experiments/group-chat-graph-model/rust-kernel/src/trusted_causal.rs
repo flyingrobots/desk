@@ -77,17 +77,188 @@ pub enum TrustedCausalError {
     },
     /// Fresh-host restoration failed or diverged from live host evidence.
     FreshHostRestoreFailed(String),
+    /// Duplicate witnessed submission detected without blind restaging.
+    DuplicateSubmission {
+        /// Existing `submission_id` in hex.
+        submission_id_hex: String,
+    },
     /// Underlying `TrustedGateA1Host` admission/execution failed.
     HostExecution(String),
 }
 
 impl core::fmt::Display for TrustedCausalError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::DirectorUnavailable(detail) => {
+                write!(f, "director worldline unavailable: {detail}")
+            }
+            Self::RuntimeWalUnavailable => write!(f, "in-memory runtime wal unavailable"),
+            Self::WalRecoveryFailed(detail) => write!(f, "wal recovery failed: {detail}"),
+            Self::MissingSubmissionEnvelopes { missing_count } => write!(
+                f,
+                "wal recovery missing {missing_count} witnessed submission envelopes"
+            ),
+            Self::MissingRuntimeStateDeltas { missing_count } => write!(
+                f,
+                "wal recovery missing {missing_count} replayable runtime state deltas"
+            ),
+            Self::InvalidCausalParent(detail) => write!(f, "invalid causal parent: {detail}"),
+            Self::ReceiptHistoryObstructed(detail) => {
+                write!(f, "causal receipt history obstructed: {detail}")
+            }
+            Self::ParentAwardDerivationFailed(detail) => {
+                write!(f, "parent floor award derivation failed: {detail}")
+            }
+            Self::SemanticParentMismatch {
+                field,
+                expected,
+                observed,
+            } => write!(
+                f,
+                "semantic parent mismatch on '{field}': expected '{expected}', observed '{observed}'"
+            ),
+            Self::FreshHostRestoreFailed(detail) => {
+                write!(f, "fresh-host wal restoration failed: {detail}")
+            }
+            Self::DuplicateSubmission { submission_id_hex } => {
+                write!(f, "duplicate submission not restaged: {submission_id_hex}")
+            }
+            Self::HostExecution(detail) => write!(f, "trusted host execution failed: {detail}"),
+        }
     }
 }
 
 impl std::error::Error for TrustedCausalError {}
+
+/// Live inspection record captured when the interactive Lying Bridge control attempts to deliver
+/// a genuine Codex `CausalTickReceiptRef` parent paired with a canonical payload naming `"agy"`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyingBridgeAttemptReportV1 {
+    /// True iff the cited 176-byte `CausalTickReceiptRef` resolved cleanly in `W_chat`'s `causal_receipt_history` (GREEN check).
+    pub native_parent_resolved_green: bool,
+    /// Resolved 176-byte `CausalTickReceiptRef` in 352-char hex.
+    pub cited_parent_receipt_ref_hex: String,
+    /// `W_chat` frontier tick of the cited parent (`16`).
+    pub cited_parent_chat_tick_after: u64,
+    /// `W_chat` commit hash of the cited parent in 64-char hex.
+    pub cited_parent_commit_hash_hex: String,
+    /// True iff `derive_floor_award` on the cited parent disagreed with the courier payload (RED check).
+    pub semantic_award_mismatch_red: bool,
+    /// Actual winner re-derived by `derive_floor_award` on `W_chat` (`"codex"`).
+    pub derived_expected_winner: String,
+    /// Actual lease ID re-derived by `derive_floor_award` on `W_chat` (`"w0-lease-3"`).
+    pub derived_expected_lease_id: String,
+    /// False winner claimed inside the lying courier's canonical CBOR payload (`"agy"`).
+    pub claimed_payload_winner: String,
+    /// True iff the live `W_director` guard withheld focus (`FocusLease == None`) and created zero consumer commit!
+    pub live_focus_withheld: bool,
+    /// `W_director` frontier tick before and after the rejected lying delivery (must be equal!).
+    pub director_tick_unchanged: u64,
+    /// Typed error message returned by the live receiving guard.
+    pub guard_rejection_reason: String,
+}
+
+/// Evaluates a headline lying courier attempt (`winner_agent_id = "agy"`) against `host`'s live
+/// fail-closed receiving boundary (`observe_director_award_with_verified_parent`) and returns the
+/// structured green-parent / red-award / withheld-focus report without mutating `W_director`.
+///
+/// # Errors
+///
+/// Returns an error string only if exporting the baseline honest award fails.
+pub fn attempt_live_lying_bridge_on_host(
+    host: &mut TrustedGateA1Host,
+    codex_award_ref: warp_core::CausalTickReceiptRef,
+) -> Result<LyingBridgeAttemptReportV1, String> {
+    let dir_wl = host
+        .director_worldline_id()
+        .ok_or_else(|| "W_director not configured".to_owned())?;
+    let dir_tick_before = host
+        .inner_host()
+        .runtime()
+        .worldlines()
+        .get(&dir_wl)
+        .ok_or_else(|| "missing W_director frontier".to_owned())?
+        .frontier_tick()
+        .as_u64();
+
+    let chat_page = host
+        .query_causal_receipt_history(
+            host.chat_worldline_id(),
+            codex_award_ref.worldline_tick_after,
+            CausalReceiptHistoryDirection::NewestFirst,
+            16,
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+    let parent_green = chat_page.completeness == CausalReceiptHistoryCompleteness::Established
+        && chat_page
+            .entries
+            .iter()
+            .any(|e| e.receipt_ref == codex_award_ref);
+
+    let (honest_bound, _) = host
+        .export_ticketed_bound_award(0, "req-lying-bridge-live", codex_award_ref)
+        .map_err(|e| e.to_string())?;
+    let expected_winner = honest_bound.award.winner_agent_id.clone();
+    let expected_lease = honest_bound.award.lease_id.clone();
+
+    let mut lying_bound = honest_bound;
+    lying_bound.award.winner_agent_id = "agy".to_owned();
+    let lying_cbor = lying_bound.to_canonical_cbor().map_err(|e| e.to_string())?;
+
+    let res = host.observe_director_award_with_verified_parent(
+        &lying_cbor,
+        vec![IngressCausalParent::TickReceipt {
+            receipt_ref: codex_award_ref,
+        }],
+    );
+    let (mismatch_red, rejection_reason) = match res {
+        Err(TrustedCausalError::SemanticParentMismatch {
+            field: "winner_agent_id",
+            ref expected,
+            ref observed,
+        }) if expected == "codex" && observed == "agy" => (
+            true,
+            format!(
+                "SemanticParentMismatch(winner_agent_id: expected '{expected}', observed '{observed}')"
+            ),
+        ),
+        other => {
+            return Err(format!(
+                "expected SemanticParentMismatch(codex vs agy), got {other:?}"
+            ));
+        }
+    };
+
+    let dir_tick_after = host
+        .inner_host()
+        .runtime()
+        .worldlines()
+        .get(&dir_wl)
+        .ok_or_else(|| "missing W_director frontier".to_owned())?
+        .frontier_tick()
+        .as_u64();
+    let dir_snap = host
+        .current_director_snapshot()
+        .map_err(|e| e.to_string())?;
+    let withheld = dir_tick_before == dir_tick_after
+        && dir_snap.observed.is_none()
+        && dir_snap.focus.is_none();
+
+    Ok(LyingBridgeAttemptReportV1 {
+        native_parent_resolved_green: parent_green,
+        cited_parent_receipt_ref_hex: hex::encode(codex_award_ref.to_canonical_bytes()),
+        cited_parent_chat_tick_after: codex_award_ref.worldline_tick_after.as_u64(),
+        cited_parent_commit_hash_hex: hex32(&codex_award_ref.commit_hash),
+        semantic_award_mismatch_red: mismatch_red,
+        derived_expected_winner: expected_winner,
+        derived_expected_lease_id: expected_lease,
+        claimed_payload_winner: "agy".to_owned(),
+        live_focus_withheld: withheld,
+        director_tick_unchanged: dir_tick_after,
+        guard_rejection_reason: rejection_reason,
+    })
+}
 
 /// Per-agent bid scoring breakdown reconstructed from `W_chat`'s pre-award room state for Scene 04 inspection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -604,7 +775,12 @@ impl TrustedGateA1Host {
         }
 
         self.submit_admit_and_tick_one(&cfg.director_worldline_id, dir_env)
-            .map_err(|e| TrustedCausalError::HostExecution(e.to_string()))
+            .map_err(|e| match e {
+                crate::trusted_host::TrustedHostError::DuplicateSubmission {
+                    submission_id_hex,
+                } => TrustedCausalError::DuplicateSubmission { submission_id_hex },
+                other => TrustedCausalError::HostExecution(other.to_string()),
+            })
     }
 
     /// Runs `TrustedRuntimeWal::recover_read_only()` and restores all witnessed submissions,
@@ -615,7 +791,10 @@ impl TrustedGateA1Host {
     /// # Errors
     ///
     /// Returns [`TrustedCausalError`] if WAL recovery fails, material is missing, or fresh-host state diverges.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "restores witnessed submissions, provenance commits, correlations, and compares receipt history"
+    )]
     pub fn recover_and_verify_fresh_host_from_wal(
         &mut self,
     ) -> Result<(TrustedRuntimeHost, TrustedRuntimeWalRecovery), TrustedCausalError> {
@@ -805,7 +984,11 @@ impl TrustedGateA1Host {
                 .runtime()
                 .worldlines()
                 .get(&wl)
-                .expect("checked worldline")
+                .ok_or_else(|| {
+                    TrustedCausalError::FreshHostRestoreFailed(
+                        "restored host missing checked worldline".to_owned(),
+                    )
+                })?
                 .frontier_tick();
             for dir in [
                 CausalReceiptHistoryDirection::OldestFirst,
@@ -949,7 +1132,10 @@ impl TrustedGateA1Host {
     /// # Errors
     ///
     /// Returns [`TrustedCausalError`] if any positive check or negative control fails.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "executes positive cross-worldline causal recovery plus 6 negative controls"
+    )]
     pub fn run_a1_4_to_5_self_check() -> Result<serde_json::Value, TrustedCausalError> {
         // 1. Positive end-to-end A.1.4 + A.1.5 run + intermediate-tick WAL recovery sweep!
         let ref_u = build_wallet_walkthrough_universe()
@@ -1020,16 +1206,29 @@ impl TrustedGateA1Host {
         // Negative Control 2: Invented / unresolved `CausalTickReceiptRef` parent -> `CausalParentUnavailable`!
         let mut bad_parent_host = Self::boot_default_two_worlds("a1-invented-parent")
             .map_err(|e| TrustedCausalError::HostExecution(e.to_string()))?;
-        let dir_wl_bad = bad_parent_host.director_worldline_id().unwrap();
+        let dir_wl_bad = bad_parent_host
+            .director_worldline_id()
+            .ok_or_else(|| TrustedCausalError::DirectorUnavailable("missing dir wl".to_owned()))?;
+        let dir_cfg_bad = bad_parent_host
+            .director_config()
+            .cloned()
+            .ok_or_else(|| TrustedCausalError::DirectorUnavailable("missing dir cfg".to_owned()))?;
         let mut invented_ref = award_ref;
         invented_ref.commit_hash = [0xEE; 32];
+        let invented_env = make_director_ingress(
+            &dir_cfg_bad.director_worldline_id,
+            OP_DIRECTOR_OBSERVE_AWARD,
+            &DirectorObserveAwardVars {
+                cue_id: dir_cfg_bad.cue_id,
+                bound_envelope_cbor: honest_bytes.clone(),
+            },
+            vec![IngressCausalParent::TickReceipt {
+                receipt_ref: invented_ref,
+            }],
+        )
+        .map_err(|e| TrustedCausalError::HostExecution(e.to_string()))?;
         let _ = bad_parent_host
-            .observe_director_award_ticketed(
-                &honest_bytes,
-                vec![IngressCausalParent::TickReceipt {
-                    receipt_ref: invented_ref,
-                }],
-            )
+            .submit_admit_and_tick_one(&dir_cfg_bad.director_worldline_id, invented_env)
             .map_err(|e| TrustedCausalError::HostExecution(e.to_string()))?;
         let invented_parent_obstructed = matches!(
             bad_parent_host.query_causal_receipt_history(
@@ -1180,8 +1379,13 @@ impl TrustedGateA1Host {
             .ok_or(TrustedCausalError::RuntimeWalUnavailable)?;
         let all_frames = wal.frames();
         let all_commits = wal.commits();
-        let truncated_commits = &all_commits[..all_commits.len() - 1];
-        let last_committed_lsn = truncated_commits.last().unwrap().last_lsn;
+        let truncated_commits = &all_commits[..all_commits.len().saturating_sub(1)];
+        let last_committed_lsn = truncated_commits
+            .last()
+            .ok_or_else(|| {
+                TrustedCausalError::WalRecoveryFailed("expected non-empty truncated commits".to_owned())
+            })?
+            .last_lsn;
         let tail_scan = recover_from_frames_and_commits(
             &all_frames,
             truncated_commits,

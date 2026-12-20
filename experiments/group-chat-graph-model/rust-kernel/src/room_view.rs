@@ -26,6 +26,16 @@ pub struct RoomSnapshot {
     pub title: String,
     /// Policy version.
     pub policy_version: String,
+    /// Base bid threshold in integer tenths (`70`).
+    pub base_threshold_tenths: u32,
+    /// Escalation per consecutive bot turn in integer tenths (`15`).
+    pub escalation_per_bot_tenths: u32,
+    /// Recency penalty in integer tenths (`20`).
+    pub recency_penalty_tenths: u32,
+    /// Transcript suffix length checked for recency penalty (`2`).
+    pub recency_turn_window: u32,
+    /// Maximum consecutive bot turns before requiring human input (`3`).
+    pub max_consecutive_bots: u32,
     /// Participants ordered by seat.
     pub participants: Vec<ParticipantInfo>,
     /// Transcript count.
@@ -224,13 +234,35 @@ impl RoomSnapshot {
         store: &GraphStore,
         known_participant_ids: &[String],
     ) -> Result<Self, KernelError> {
-        let (room_id, title, policy_version) = match read_atom(store, &chat_root_node_id(), "chat")?
-        {
+        let (
+            room_id,
+            title,
+            policy_version,
+            base_threshold_tenths,
+            escalation_per_bot_tenths,
+            recency_penalty_tenths,
+            recency_turn_window,
+            max_consecutive_bots,
+        ) = match read_atom(store, &chat_root_node_id(), "chat")? {
             RoomAtom::Chat {
                 room_id,
                 title,
                 policy_version,
-            } => (room_id, title, policy_version),
+                base_threshold_tenths,
+                escalation_per_bot_tenths,
+                recency_penalty_tenths,
+                recency_turn_window,
+                max_consecutive_bots,
+            } => (
+                room_id,
+                title,
+                policy_version,
+                base_threshold_tenths,
+                escalation_per_bot_tenths,
+                recency_penalty_tenths,
+                recency_turn_window,
+                max_consecutive_bots,
+            ),
             _ => {
                 return Err(KernelError::CanonicalAtom {
                     context: "chat_root",
@@ -467,6 +499,11 @@ impl RoomSnapshot {
             room_id,
             title,
             policy_version,
+            base_threshold_tenths,
+            escalation_per_bot_tenths,
+            recency_penalty_tenths,
+            recency_turn_window,
+            max_consecutive_bots,
             participants,
             transcript_count,
             head_id,
@@ -479,6 +516,86 @@ impl RoomSnapshot {
             active_lease,
             active_invocation,
         })
+    }
+
+    /// Recomputes the canonical winning `(winner_agent_id, winning_slot_id)` for the active
+    /// `BidRound` directly from room policy parameters, recent transcript authors, slot scores,
+    /// and seat tie-breaking (`R-6`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if no round is active, if `consecutive_bots >= max_consecutive_bots`,
+    /// if `round.threshold_tenths` disagrees with the room's policy parameters, or if any slot is still `Pending`.
+    pub fn recompute_round_winner(&self) -> Result<Option<(String, String)>, String> {
+        let round = self
+            .active_round
+            .as_ref()
+            .ok_or_else(|| "no active_round in pre-transition room state".to_owned())?;
+        if self.floor.consecutive_bots >= self.max_consecutive_bots {
+            return Err(format!(
+                "consecutive_bots {} reached ceiling {}",
+                self.floor.consecutive_bots, self.max_consecutive_bots
+            ));
+        }
+        let expected_threshold = self.base_threshold_tenths.saturating_add(
+            self.escalation_per_bot_tenths
+                .saturating_mul(self.floor.consecutive_bots),
+        );
+        if round.threshold_tenths != expected_threshold {
+            return Err(format!(
+                "round threshold_tenths {} != expected policy threshold {}",
+                round.threshold_tenths, expected_threshold
+            ));
+        }
+        let window_len = usize::try_from(self.recency_turn_window).unwrap_or(0);
+        let recent_authors: Vec<&str> = self
+            .messages
+            .iter()
+            .rev()
+            .take(window_len)
+            .map(|m| m.author_id.as_str())
+            .collect();
+
+        let mut best: Option<(u32, u32, String, String)> = None;
+        for sid in &round.slot_ids {
+            let slot = self
+                .active_slots
+                .get(sid)
+                .ok_or_else(|| format!("missing BidSlot '{sid}' in active_slots"))?;
+            match &slot.state {
+                BidSlotState::Pending => {
+                    return Err(format!(
+                        "cannot resolve BidRound while slot '{sid}' is still Pending"
+                    ));
+                }
+                BidSlotState::Pass { .. } | BidSlotState::TimedOut => {}
+                BidSlotState::Score { score_tenths, .. } => {
+                    let pen = if recent_authors.contains(&slot.agent_id.as_str()) {
+                        self.recency_penalty_tenths
+                    } else {
+                        0
+                    };
+                    let adjusted = score_tenths.saturating_sub(pen);
+                    if adjusted >= expected_threshold {
+                        let replace = match &best {
+                            None => true,
+                            Some((b_adj, b_seat, _, _)) => {
+                                adjusted > *b_adj || (adjusted == *b_adj && slot.seat < *b_seat)
+                            }
+                        };
+                        if replace {
+                            best = Some((
+                                adjusted,
+                                slot.seat,
+                                slot.agent_id.clone(),
+                                slot.slot_id.clone(),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(best.map(|(_, _, agent_id, slot_id)| (agent_id, slot_id)))
     }
 
     /// Returns eligible agent participants ordered by seat.
@@ -512,7 +629,10 @@ impl RoomSnapshot {
 
     /// Assembles an immutable [`ObservationRecord`] (`Bid` or `Generation`) from the last 15 visible messages,
     /// explicitly pinning the originating direct-request human message if it fell outside the window (§2, §5).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "pre-Milestone-1 RFC 0007 observation receipt constructor tracked in baseline decomposition issue"
+    )]
     #[must_use]
     pub fn assemble_observation(
         &self,

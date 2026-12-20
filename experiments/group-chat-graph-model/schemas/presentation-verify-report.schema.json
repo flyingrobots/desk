@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "desk.exp.presentation_verify.report/1.0.0",
+  "title": "echo-presentation-verify verification report line",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["_schema", "kind", "verdict", "report"],
+  "properties": {
+    "_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version"],
+      "properties": {
+        "id": { "const": "desk.exp.presentation_verify.report" },
+        "version": { "const": "1.0.0" }
+      }
+    },
+    "kind": { "const": "verification_report" },
+    "verdict": {
+      "type": "string",
+      "enum": ["VERIFIED", "REJECTED", "INCOMPLETE", "UNSUPPORTED"]
+    },
+    "report": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "verdict",
+        "policy_digest_hex",
+        "bundle_digest_hex",
+        "bridge_diagnostics_stripped",
+        "original_wal_recovery_passed",
+        "independent_reexecution_passed",
+        "replay_self_consistent",
+        "historical_anchor_verified",
+        "checks"
+      ],
+      "properties": {
+        "schema_version": { "const": "desk.exp.verification_report/v1" },
+        "verdict": {
+          "type": "string",
+          "enum": ["VERIFIED", "REJECTED", "INCOMPLETE", "UNSUPPORTED"]
+        },
+        "policy_digest_hex": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "bundle_digest_hex": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "bridge_diagnostics_stripped": { "type": "boolean" },
+        "original_wal_recovery_passed": { "type": "boolean" },
+        "independent_reexecution_passed": { "type": "boolean" },
+        "replay_self_consistent": { "type": "boolean" },
+        "historical_anchor_verified": { "type": "boolean" },
+        "derived_winner_agent_id": { "type": ["string", "null"] },
+        "claimed_winner_agent_id": { "type": ["string", "null"] },
+        "focused_lease_id": { "type": ["string", "null"] },
+        "director_dependency_proof": { "type": ["object", "null"] },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["ordinal", "check_id", "status", "summary"],
+            "properties": {
+              "ordinal": { "type": "integer", "minimum": 1, "maximum": 6 },
+              "check_id": { "type": "string" },
+              "status": { "type": "string" },
+              "summary": { "type": "string" }
+            }
+          }
+        },
+        "first_failure": {
+          "type": ["object", "null"],
+          "properties": {
+            "check_id": { "type": "string" },
+            "field": { "type": "string" },
+            "expected": { "type": "string" },
+            "observed": { "type": "string" },
+            "detail": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}

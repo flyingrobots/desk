@@ -1520,7 +1520,7 @@ impl DirectorUniverse {
     /// Returns the frontier [`DirectorCutRecordV1`].
     #[must_use]
     pub fn tip_cut(&self) -> &DirectorCutRecordV1 {
-        self.cuts.last().expect("director always has genesis cut")
+        &self.cuts[self.cuts.len().saturating_sub(1)]
     }
 
     /// Cold-replays `W_director` from `config` + `recorded_inputs` alone with **zero** reference

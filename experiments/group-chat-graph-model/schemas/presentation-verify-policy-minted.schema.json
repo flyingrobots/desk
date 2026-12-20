@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "desk.exp.presentation_verify.policy_minted/1.0.0",
+  "title": "echo-presentation-verify mint-policy output line",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "_schema",
+    "kind",
+    "policy_schema",
+    "session_id",
+    "historical_anchors_included",
+    "byte_len",
+    "policy_digest_hex",
+    "out_path"
+  ],
+  "properties": {
+    "_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version"],
+      "properties": {
+        "id": { "const": "desk.exp.presentation_verify.policy_minted" },
+        "version": { "const": "1.0.0" }
+      }
+    },
+    "kind": { "const": "policy_minted" },
+    "policy_schema": { "const": "desk.exp.verification_policy/v1" },
+    "session_id": { "type": "string", "minLength": 1 },
+    "historical_anchors_included": { "type": "boolean" },
+    "byte_len": { "type": "integer", "minimum": 1 },
+    "policy_digest_hex": { "type": "string", "minLength": 64, "maxLength": 64 },
+    "out_path": { "type": "string", "minLength": 1 }
+  }
+}

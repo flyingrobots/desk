@@ -17,13 +17,13 @@ use crate::rules::messages::{declare_retire_round_fp, emit_retire_round_observed
 use crate::rules::{
     declare_edge_write, declare_read_node, declare_read_node_and_atom,
     declare_upsert_node_and_atom, declare_write_atom, emit_atom, emit_edge, emit_node_with_atom,
-    read_observed_atom,
+    read_observed_atom, read_view_atom,
 };
 use crate::schema::{
     EDGE_ACTIVE_LEASE, EDGE_ACTIVE_ROUND, EDGE_HAS_SLOT, EDGE_LEASE_HOLDER, EDGE_LEASE_REQUEST,
-    EDGE_SLOT_BIDDER, TY_BID_ROUND, TY_BID_SLOT, TY_FLOOR_LEASE, edge_id, floor_node_id,
-    lease_node_id, message_node_id, participant_node_id, request_node_id, round_node_id,
-    slot_node_id, ty_id,
+    EDGE_SLOT_BIDDER, TY_BID_ROUND, TY_BID_SLOT, TY_FLOOR_LEASE, chat_root_node_id, edge_id,
+    floor_node_id, lease_node_id, message_node_id, participant_node_id, request_node_id,
+    round_node_id, slot_node_id, transcript_node_id, ty_id,
 };
 
 /// Matcher for `cmd/chat/evaluate_debounce`.
@@ -466,11 +466,41 @@ pub fn footprint_resolve_bids(view: GraphView<'_>, scope: &NodeId) -> Footprint 
         return fp;
     };
     let warp_id = view.warp_id();
+    let chat_node = chat_root_node_id();
+    let tx_node = transcript_node_id();
     let fl_node = floor_node_id();
+    declare_read_node_and_atom(&mut fp, warp_id, chat_node);
+    declare_read_node_and_atom(&mut fp, warp_id, tx_node);
     declare_read_node_and_atom(&mut fp, warp_id, fl_node);
     declare_write_atom(&mut fp, warp_id, fl_node);
+
+    if let (
+        Some(RoomAtom::Chat {
+            recency_turn_window,
+            ..
+        }),
+        Some(RoomAtom::Transcript { count, .. }),
+    ) = (
+        read_view_atom(view, &chat_node),
+        read_view_atom(view, &tx_node),
+    ) && recency_turn_window > 0
+        && count > 0
+    {
+        let win = u64::from(recency_turn_window);
+        let start_seq = count.saturating_sub(win.saturating_sub(1)).max(1);
+        for seq in start_seq..=count {
+            declare_read_node_and_atom(&mut fp, warp_id, message_node_id(&format!("m{seq}")));
+        }
+    }
     for mid in &vars.recent_message_ids {
         declare_read_node_and_atom(&mut fp, warp_id, message_node_id(mid));
+    }
+    let rnode = round_node_id(&vars.round_id);
+    declare_read_node_and_atom(&mut fp, warp_id, rnode);
+    if let Some(RoomAtom::BidRound { slot_ids, .. }) = read_view_atom(view, &rnode) {
+        for sid in &slot_ids {
+            declare_read_node_and_atom(&mut fp, warp_id, slot_node_id(sid));
+        }
     }
     declare_retire_round_fp(&mut fp, view, &vars.round_id);
 
@@ -508,10 +538,29 @@ pub fn execute_resolve_bids(
         return;
     };
     let warp_id = view.warp_id();
+    let chat_node = chat_root_node_id();
+    let tx_node = transcript_node_id();
     let fl_node = floor_node_id();
+    let Some(RoomAtom::Chat {
+        base_threshold_tenths,
+        escalation_per_bot_tenths,
+        recency_penalty_tenths,
+        recency_turn_window,
+        max_consecutive_bots,
+        ..
+    }) = read_observed_atom(view, &chat_node)
+    else {
+        return;
+    };
+    let Some(RoomAtom::Transcript { count, .. }) = read_observed_atom(view, &tx_node) else {
+        return;
+    };
     let Some(RoomAtom::Floor {
         epoch,
+        phase,
         consecutive_bots,
+        active_round_id,
+        active_lease_id,
         request_queue,
         requests_suspended_at_cap,
         ..
@@ -519,9 +568,94 @@ pub fn execute_resolve_bids(
     else {
         return;
     };
+
+    if phase != FloorPhase::Bidding
+        || active_round_id.as_deref() != Some(vars.round_id.as_str())
+        || active_lease_id.is_some()
+        || consecutive_bots >= max_consecutive_bots
+    {
+        return;
+    }
+
+    let mut recent_authors: Vec<String> = Vec::new();
+    if recency_turn_window > 0 && count > 0 {
+        let win = u64::from(recency_turn_window);
+        let start_seq = count.saturating_sub(win.saturating_sub(1)).max(1);
+        for seq in start_seq..=count {
+            let Some(RoomAtom::Message { author_id, .. }) =
+                read_observed_atom(view, &message_node_id(&format!("m{seq}")))
+            else {
+                return;
+            };
+            recent_authors.push(author_id);
+        }
+    }
     for mid in &vars.recent_message_ids {
         let _ = read_observed_atom(view, &message_node_id(mid));
     }
+
+    let rnode = round_node_id(&vars.round_id);
+    let Some(RoomAtom::BidRound {
+        epoch: round_epoch,
+        threshold_tenths,
+        slot_ids,
+        ..
+    }) = read_observed_atom(view, &rnode)
+    else {
+        return;
+    };
+    let expected_threshold = base_threshold_tenths
+        .saturating_add(escalation_per_bot_tenths.saturating_mul(consecutive_bots));
+    if round_epoch != epoch || threshold_tenths != expected_threshold {
+        return;
+    }
+
+    let mut best: Option<(u32, u32, String, String)> = None;
+    for sid in &slot_ids {
+        let Some(RoomAtom::BidSlot {
+            slot_id,
+            agent_id,
+            seat,
+            state,
+            ..
+        }) = read_observed_atom(view, &slot_node_id(sid))
+        else {
+            return;
+        };
+        match state {
+            BidSlotState::Pending => return,
+            BidSlotState::Pass { .. } | BidSlotState::TimedOut => {}
+            BidSlotState::Score { score_tenths, .. } => {
+                let pen = if recent_authors.iter().any(|a| a == &agent_id) {
+                    recency_penalty_tenths
+                } else {
+                    0
+                };
+                let adjusted = score_tenths.saturating_sub(pen);
+                if adjusted >= expected_threshold {
+                    let replace = match &best {
+                        None => true,
+                        Some((b_adj, b_seat, _, _)) => {
+                            adjusted > *b_adj || (adjusted == *b_adj && seat < *b_seat)
+                        }
+                    };
+                    if replace {
+                        best = Some((adjusted, seat, agent_id, slot_id));
+                    }
+                }
+            }
+        }
+    }
+
+    let expected_winner = best.map(|(_, _, agent, slot)| (agent, slot));
+    let claimed_winner = vars
+        .winner_lease
+        .as_ref()
+        .map(|(_, agent, slot, _, _)| (agent.clone(), slot.clone()));
+    if claimed_winner != expected_winner {
+        return;
+    }
+
     emit_retire_round_observed(view, delta, warp_id, &vars.round_id);
 
     if let Some((lease_id, winner_agent, winning_slot_id, jitter_ms, typing_deadline_ms)) =

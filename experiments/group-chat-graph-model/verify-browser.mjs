@@ -1914,11 +1914,65 @@ async function main() {
     }
 
     // =========================================================================
-    // 4g. T7 (`flyingrobots/desk#132`, Gate A.1 `A.1.6`): Portable Browser WAL
-    //     Bundle Export -> Producer Context Destroyed -> Fresh Isolated WASM
-    //     4-Property Read-Only Recovery (with & without bridge diagnostics)
+    // 4g. T7 (`flyingrobots/desk#132`, Gate A.1 `A.1.6`) + `P-4b` (`R-5`):
+    //     Dynamic `WebAssembly.Module.exports` Trust-Boundary Audit + Portable
+    //     Browser WAL Bundle Export -> Fresh Isolated `pkg-verifier` WASM Recovery
     // =========================================================================
     {
+      // `P-4b`: Dynamically harvest actual `WebAssembly.Module.exports` from compiled `.wasm` artifacts!
+      const demoWasmBytes = fs.readFileSync(
+        path.join(__dirname, "pkg", "group_chat_kernel_bg.wasm")
+      );
+      const verifierWasmBytes = fs.readFileSync(
+        path.join(__dirname, "pkg-verifier", "group_chat_kernel_bg.wasm")
+      );
+      const demoExports = WebAssembly.Module.exports(new WebAssembly.Module(demoWasmBytes)).map(
+        (e) => e.name
+      );
+      const verifierExports = WebAssembly.Module.exports(
+        new WebAssembly.Module(verifierWasmBytes)
+      ).map((e) => e.name);
+
+      assert.ok(demoExports.includes("init_chat"), "Shipping demo WASM must export init_chat");
+      const leakedFaultDemoExports = demoExports.filter((name) =>
+        /permissive|fault_bridge|truncated_retention|thirteen_interventions|agy_control/i.test(name)
+      );
+      assert.deepEqual(
+        leakedFaultDemoExports,
+        [],
+        `Shipping demo pkg/group_chat_kernel_bg.wasm must exclude fault-harness symbols, found: ${leakedFaultDemoExports.join(", ")}`
+      );
+
+      assert.ok(
+        verifierExports.includes("verify_presentation_bundle_cbor") &&
+          verifierExports.includes("recover_presentation_bundle_cbor") &&
+          verifierExports.includes("strip_bundle_bridge_diagnostics_cbor"),
+        "Clean verifier pkg-verifier/group_chat_kernel_bg.wasm must export verify/recover/strip entry points"
+      );
+      const leakedRuntimeVerifierExports = verifierExports.filter((name) =>
+        /init_chat|^init$|dispatch_intent|^observe|pack_app_intent|permissive|fault_bridge|truncated_retention|thirteen_interventions|agy_control/i.test(
+          name
+        )
+      );
+      assert.deepEqual(
+        leakedRuntimeVerifierExports,
+        [],
+        `Clean verifier pkg-verifier/group_chat_kernel_bg.wasm must exclude demo kernel, warp-wasm, bridge, and fault symbols, found: ${leakedRuntimeVerifierExports.join(", ")}`
+      );
+      assert.ok(
+        !fs.readFileSync(path.join(__dirname, "index.html"), "utf8").includes("pkg-test-harness") &&
+          !fs
+            .readFileSync(path.join(__dirname, "transport.js"), "utf8")
+            .includes("pkg-test-harness"),
+        "index.html and transport.js must never reference pkg-test-harness"
+      );
+      report.wasm_target_separation_p4b = {
+        shipping_demo_export_count: demoExports.length,
+        shipping_demo_fault_symbols: leakedFaultDemoExports,
+        clean_verifier_export_count: verifierExports.length,
+        clean_verifier_runtime_or_fault_symbols: leakedRuntimeVerifierExports,
+      };
+
       const bundlesDir = path.join(__dirname, "traces", "bundles");
       fs.mkdirSync(bundlesDir, { recursive: true });
 
@@ -1930,11 +1984,42 @@ async function main() {
       await producerPage.goto(`${baseUrl}/index.html`, { waitUntil: "networkidle" });
       await producerPage.waitForFunction(() => window.__ECHO_CHAT_DEBUG__?.ready === true);
 
-      const exportedByteArray = await producerPage.evaluate(() => {
-        const bytes = window.__ECHO_CHAT_DEBUG__.exportHonestBundleBytes();
-        return Array.from(bytes);
+      const producerExport = await producerPage.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        const refBytes = Array.from(dbg.exportHonestBundleBytes());
+
+        // `R-18`: Live active rehearsal session export fails closed before focus commits,
+        // and exports the live session's WAL bundle once `FocusLeaseV1` commits!
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_START, {});
+        let prematureWithheld = false;
+        try {
+          dbg.exportActiveRehearsalBundle();
+        } catch (_err) {
+          prematureWithheld = true;
+        }
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE, {});
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_ADVANCE_TIME, { playhead_ms: 23600 });
+        const liveExport = dbg.exportActiveRehearsalBundle();
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_EXIT);
+        return {
+          refBytes,
+          prematureWithheld,
+          liveSessionId: liveExport.session_id,
+          liveBundleHex: liveExport.bundle_cbor_hex,
+          liveBundleByteLen: liveExport.bundle_byte_len,
+        };
       });
-      const exportedBuf = Buffer.from(exportedByteArray);
+      assert.equal(
+        producerExport.prematureWithheld,
+        true,
+        "Live active rehearsal export must fail closed before FocusLeaseV1 commits"
+      );
+      assert.equal(producerExport.liveSessionId, "gate-a-session-1");
+      const liveRehearsalBuf = Buffer.from(producerExport.liveBundleHex, "hex");
+      assert.equal(liveRehearsalBuf.length, producerExport.liveBundleByteLen);
+      assert.ok(liveRehearsalBuf.length > 1024);
+
+      const exportedBuf = Buffer.from(producerExport.refBytes);
       assert.ok(exportedBuf.length > 1024, "Exported canonical CBOR bundle must be non-empty");
 
       const honestBundlePath = path.join(bundlesDir, "honest.bundle.cbor");
@@ -1945,8 +2030,8 @@ async function main() {
       assert.deepEqual(producerGuards.pageErrors, []);
       await producerCtx.close();
 
-      // 2. Clean Isolated Receiver Browser Context: blank route loading ONLY `./pkg/group_chat_kernel.js`
-      //    WITHOUT `index.html`, WITHOUT `transport.js`, WITHOUT `bridge`, and WITHOUT calling `init_chat()`!
+      // 2. Clean Isolated Receiver Browser Context: blank route loading ONLY `./pkg-verifier/group_chat_kernel.js`
+      //    WITHOUT `index.html`, WITHOUT `transport.js`, WITHOUT `bridge`, and WITHOUT `init_chat` in the binary!
       const receiverCtx = await browser.newContext({ viewport: { width: 1024, height: 768 } });
       const receiverPage = await receiverCtx.newPage();
       await receiverPage.route("**/clean-wasm-verifier.html", async (route) => {
@@ -1960,7 +2045,7 @@ async function main() {
 
       await receiverPage.goto(`${baseUrl}/clean-wasm-verifier.html`, { waitUntil: "networkidle" });
       const freshRecovery = await receiverPage.evaluate(async (rawBytes) => {
-        const wasm = await import("./pkg/group_chat_kernel.js");
+        const wasm = await import("./pkg-verifier/group_chat_kernel.js");
         await wasm.default();
         // Deliberately DO NOT call `wasm.init_chat()`! Zero live kernel, zero UI, zero bridge!
         const u8 = new Uint8Array(rawBytes);
@@ -2187,7 +2272,7 @@ async function main() {
       await cleanPage.goto(`${baseUrl}/clean-offline-verifier.html`, { waitUntil: "networkidle" });
       const wasmVerdicts = await cleanPage.evaluate(
         async ({ pol, unanchoredPol, bunA, bunB }) => {
-          const wasm = await import("./pkg/group_chat_kernel.js");
+          const wasm = await import("./pkg-verifier/group_chat_kernel.js");
           await wasm.default();
           // NO `wasm.init_chat()`!
           const pBytes = new Uint8Array(pol);
@@ -2298,18 +2383,25 @@ async function main() {
       const truncatedFile = path.join(truncatedDir, "bundle.cbor");
       const agyControlFile = path.join(agyControlDir, "bundle.cbor");
 
-      // 1. Producer Browser WASM Context: run all 13 §7 interventions inside Chromium WASM,
-      //    export `lying-permissive`, `truncated`, and `agy-control` bundles (stripping bridge
-      //    diagnostics where applicable), and destroy the producer context before offline verification!
+      // 1. Isolated Non-Demo Fault-Harness Producer Context (`pkg-test-harness/`, never loaded by `index.html`):
+      //    run all 13 §7 interventions inside Chromium WASM, export `lying-permissive`, `truncated`, and
+      //    `agy-control` bundles, and destroy the producer context before offline verification!
       const prodCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       const prodPage = await prodCtx.newPage();
+      await prodPage.route("**/fault-harness-producer.html", async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: "text/html",
+          body: "<!doctype html><meta charset='utf-8'><title>Isolated Fault Harness Producer</title>",
+        });
+      });
       const prodGuards = await attachOfflineAndErrorGuards(prodCtx, prodPage, false);
 
-      await prodPage.goto(`${baseUrl}/index.html`, { waitUntil: "networkidle" });
-      await prodPage.waitForFunction(() => window.__ECHO_CHAT_DEBUG__?.ready === true);
+      await prodPage.goto(`${baseUrl}/fault-harness-producer.html`, { waitUntil: "networkidle" });
 
       const wasmT9Export = await prodPage.evaluate(async (sid) => {
-        const wasm = await import("./pkg/group_chat_kernel.js");
+        const wasm = await import("./pkg-test-harness/group_chat_kernel.js");
+        await wasm.default();
         const suite = JSON.parse(wasm.run_all_thirteen_interventions_wasm());
         const rawLying = wasm.export_permissive_lying_bundle_cbor(sid);
         const strippedLying = wasm.strip_bundle_bridge_diagnostics_cbor(rawLying);
@@ -2428,7 +2520,7 @@ async function main() {
       });
       const wasmVerdicts = await cleanPage.evaluate(
         async ({ runPol, agyPol, honA, honB, lying, trunc, agyBun }) => {
-          const wasm = await import("./pkg/group_chat_kernel.js");
+          const wasm = await import("./pkg-verifier/group_chat_kernel.js");
           await wasm.default();
           // Deliberately DO NOT call `wasm.init_chat()`!
           const rp = new Uint8Array(runPol);

@@ -11,6 +11,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::panic,
     reason = "test code fails loudly"
 )]
 
@@ -39,7 +40,7 @@ fn export_and_recover_honest_scene_04_bundle_reports_all_four_properties_distinc
     producer.advance_director_time_ticketed(23_600, 2).unwrap();
 
     let bundle_with_diag = PresentationEvidenceBundleV1::export_from_trusted_host(
-        &mut producer,
+        &producer,
         Some(BridgeDiagnosticsSectionV1 {
             delivery_summary: "1 courier delivery".to_owned(),
             delivery_attempt_count: 1,
@@ -358,4 +359,84 @@ fn recovers_browser_exported_honest_bundle_file_in_native_rust_when_present() {
         assert!(rep.acknowledgment_coverage.all_commits_acknowledged);
         assert!(rep.semantic_evidence_recovery.recovered_from_original_wal);
     }
+}
+
+#[test]
+fn p5_rejects_fake_strict_fsync_superset_ack_digests_and_lying_focus_in_public_recovery() {
+    let honest_bytes = build_honest_scene_04_bundle_bytes().unwrap();
+
+    // 1. Fake `strict_filesystem_sync_claimed = true` on in-memory Buffered WAL -> fail closed!
+    let mut fake_fsync = PresentationEvidenceBundleV1::from_canonical_cbor(&honest_bytes).unwrap();
+    fake_fsync
+        .acknowledgment_boundary
+        .strict_filesystem_sync_claimed = true;
+    assert!(
+        PresentationEvidenceBundleV1::decode_and_recover_read_only(
+            &fake_fsync.to_canonical_cbor().unwrap()
+        )
+        .is_err(),
+        "Buffered in-memory WAL claiming strict_filesystem_sync_claimed=true must fail closed"
+    );
+
+    // 2. Proper superset phantom ACK commit digest -> fail closed!
+    let mut superset_ack =
+        PresentationEvidenceBundleV1::from_canonical_cbor(&honest_bytes).unwrap();
+    superset_ack
+        .acknowledgment_boundary
+        .acknowledged_commit_digests
+        .push([0xAA; 32]);
+    assert!(
+        PresentationEvidenceBundleV1::decode_and_recover_read_only(
+            &superset_ack.to_canonical_cbor().unwrap()
+        )
+        .is_err(),
+        "Phantom superset ACK commit digest must fail closed"
+    );
+
+    // 3. Public `decode_and_recover_read_only` must reject permissive lying bundle where focus winner != derived award winner!
+    #[cfg(feature = "test-fault-harness")]
+    {
+        let lying_bytes =
+            group_chat_kernel::fault_bridge::build_permissive_lying_bundle_for_verifier_test(
+                "p5-lying-recovery",
+            )
+            .unwrap();
+        assert!(
+            PresentationEvidenceBundleV1::decode_and_recover_read_only(&lying_bytes).is_err(),
+            "Public decode_and_recover_read_only must fail closed when focus winner contradicts rederived chat award!"
+        );
+    }
+}
+
+#[test]
+fn p11_rejects_extra_canonical_cbor_map_field_and_trailing_valid_cbor_null() {
+    use echo_edict_canonical::{
+        CanonicalValueV1, decode_canonical_cbor_v1, encode_canonical_cbor_v1,
+    };
+    let honest_bytes = build_honest_scene_04_bundle_bytes().unwrap();
+
+    let mut val = decode_canonical_cbor_v1(&honest_bytes).unwrap();
+    if let CanonicalValueV1::Map(ref mut entries) = val {
+        entries.push((
+            CanonicalValueV1::Text("zz_injected_extra_field".to_owned()),
+            CanonicalValueV1::Text("smuggled".to_owned()),
+        ));
+        entries.sort_by(|(ka, _), (kb, _)| {
+            let ba = encode_canonical_cbor_v1(ka).unwrap();
+            let bb = encode_canonical_cbor_v1(kb).unwrap();
+            ba.len().cmp(&bb.len()).then_with(|| ba.cmp(&bb))
+        });
+    }
+    let extra_field_cbor = encode_canonical_cbor_v1(&val).unwrap();
+    assert!(
+        PresentationEvidenceBundleV1::from_canonical_cbor(&extra_field_cbor).is_err(),
+        "Extra unknown CBOR map field must be rejected by canonical round-trip check"
+    );
+
+    let mut trailing_null = honest_bytes;
+    trailing_null.push(0xf6);
+    assert!(
+        PresentationEvidenceBundleV1::from_canonical_cbor(&trailing_null).is_err(),
+        "Trailing valid CBOR null byte (0xf6) must be rejected"
+    );
 }

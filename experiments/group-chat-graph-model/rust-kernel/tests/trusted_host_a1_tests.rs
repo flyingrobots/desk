@@ -7,6 +7,13 @@
 //! - Interleaved `W_chat` and `W_director` mutations preserving complete semantic `W_chat` root parity
 //!   against the chat-only ticketed control run!
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code fails loudly"
+)]
+
 use group_chat_kernel::fixtures::build_wallet_walkthrough_universe;
 use group_chat_kernel::trusted_host::TrustedGateA1Host;
 

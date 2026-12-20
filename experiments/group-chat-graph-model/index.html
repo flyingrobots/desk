@@ -60,6 +60,10 @@
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     }
 
+    [hidden] {
+      display: none !important;
+    }
+
     .app-shell {
       display: flex;
       flex-direction: column;
@@ -1043,13 +1047,17 @@
       <div id="gate-a-rehearsal-bar" data-testid="gate-a-rehearsal-bar" class="inspector-box" hidden style="margin-top:0.35rem;padding:0.45rem 0.65rem;">
         <div class="brand-row" style="gap:0.5rem;">
           <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
-            <span class="badge badge-primary mono" data-testid="gate-a-posture-badge">Gate A · application_witnessed</span>
+            <span class="badge badge-primary mono" data-testid="gate-a-posture-badge">Gate A control: application_witnessed · Gate A.1 host: ticketed_receipt</span>
             <strong style="font-size:0.83rem;">Scene 04 Director Worldline (<code>w_director</code> · 19,000–27,000 ms)</strong>
             <span id="gate-a-phase-badge" data-testid="gate-a-phase-badge" class="badge mono">pre_scene_masked</span>
+            <span id="gate-a1-export-status" data-testid="gate-a1-export-status" class="mono" style="font-size:0.74rem;"></span>
           </div>
           <div class="toolbar-group" style="gap:0.35rem;">
             <button id="btn-gate-a1-inject-lie" data-testid="btn-gate-a1-inject-lie" class="btn" type="button" title="Simulate a lying bridge pairing Codex's genuine CausalTickReceiptRef parent with a payload naming Agy">
               Inject Lying Bridge (agy)
+            </button>
+            <button id="btn-gate-a1-export-session" data-testid="btn-gate-a1-export-session" class="btn" type="button" title="Export the live active rehearsal session's canonical CBOR WAL bundle once FocusLeaseV1 commits">
+              Export Active Session (.cbor)
             </button>
             <button id="btn-gate-a-deliver" data-testid="btn-gate-a-deliver" class="btn btn-primary" type="button">
               Deliver Award Evidence

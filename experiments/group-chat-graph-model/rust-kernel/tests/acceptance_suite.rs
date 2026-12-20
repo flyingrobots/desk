@@ -1,8 +1,14 @@
 //! Executable acceptance suite covering Cases 1–12 of `Echo-Group-Chat-Editors-Edition (1).md` §10
 //! plus both duplicate-bid tests (normal room admission + engine-level `FootprintConflict` negative control).
 
+#![cfg(feature = "demo-kernel")]
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code fails loudly")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code fails loudly"
+)]
 
 use group_chat_kernel::admission::run_engine_level_duplicate_bid_control;
 use group_chat_kernel::bootstrap::{default_room_participants, minimal_race_participants};

@@ -10,6 +10,14 @@
 //! - Chat-isolation differential proof: changing camera framing & due time leaves `W_chat` inputs,
 //!   decisions, patches, and `state_root`s bit-for-bit identical to the chat-only control!
 
+#![cfg(feature = "demo-kernel")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code fails loudly"
+)]
+
 use group_chat_kernel::award_law::warp_state_root;
 use group_chat_kernel::bridge::{BridgeActionStatus, BridgeError, GateABridge};
 use group_chat_kernel::director::{
