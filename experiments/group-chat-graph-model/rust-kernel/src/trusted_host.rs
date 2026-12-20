@@ -19,10 +19,10 @@ use echo_registry_api::{
 };
 use serde::{Deserialize, Serialize};
 use warp_core::{
-    CausalTickReceiptRef, ConflictPolicy, ContractMutationHandler, ContractPackageIdentity,
-    Engine, EngineBuilder, GraphStore, Hash, InboxPolicy, IngressEnvelope,
-    InstalledContractPackage, InstalledContractPackageRecord, IntentOutcome, NodeId, NodeRecord,
-    PatternGraph, PlaybackMode, ReceiptCorrelationRecord, RewriteRule, RuleExecutor, SchedulerKind,
+    CausalTickReceiptRef, ConflictPolicy, ContractMutationHandler, ContractPackageIdentity, Engine,
+    EngineBuilder, GraphStore, Hash, InboxPolicy, IngressEnvelope, InstalledContractPackage,
+    InstalledContractPackageRecord, IntentOutcome, NodeId, NodeRecord, PatternGraph, PlaybackMode,
+    ReceiptCorrelationRecord, RewriteRule, RuleExecutor, SchedulerKind,
     TicketedRuntimeIngressDisposition, TrustedRuntimeHost, WarpId, WorldlineId, WorldlineRuntime,
     WorldlineState, WriterHead, WriterHeadKey, make_head_id, make_node_id, make_type_id,
 };
@@ -44,8 +44,8 @@ use crate::fixtures::build_wallet_walkthrough_universe;
 use crate::ids::{U64Str, hex32, worldline_bytes};
 use crate::policy::FloorPolicy;
 use crate::protocol::{
-    OP_ACTIVATE_BRANCH, OP_BEGIN_GENERATION, OP_EVALUATE_DEBOUNCE, OP_EXPIRE_BIDS,
-    OP_EXPIRE_LEASE, OP_POST_BOT_REPLY, OP_POST_HUMAN_MESSAGE, OP_RECORD_BID, OP_RESOLVE_BIDS,
+    OP_ACTIVATE_BRANCH, OP_BEGIN_GENERATION, OP_EVALUATE_DEBOUNCE, OP_EXPIRE_BIDS, OP_EXPIRE_LEASE,
+    OP_POST_BOT_REPLY, OP_POST_HUMAN_MESSAGE, OP_RECORD_BID, OP_RESOLVE_BIDS,
 };
 use crate::rules::{bidding, branches, leases, messages, rule_id_for_name};
 
@@ -63,29 +63,19 @@ pub const DIRECTOR_CONTRACT_SCHEMA_SHA256_HEX: &str =
 pub const DIRECTOR_CONTRACT_ARTIFACT_HASH_HEX: &str =
     "4449525f434f4e54524143545f41525449464143545f56315f38343542353331";
 
-const CONTRACT_CMD_POST_HUMAN: &str =
-    "cmd/contract/434841545f434f4e54524143545f534348454d415f56315f3834354235333130/1128792065/postHumanMessage";
-const CONTRACT_CMD_EVALUATE_DEBOUNCE: &str =
-    "cmd/contract/434841545f434f4e54524143545f534348454d415f56315f3834354235333130/1128792066/evaluateDebounce";
-const CONTRACT_CMD_RECORD_BID: &str =
-    "cmd/contract/434841545f434f4e54524143545f534348454d415f56315f3834354235333130/1128792067/recordBid";
-const CONTRACT_CMD_BEGIN_GENERATION: &str =
-    "cmd/contract/434841545f434f4e54524143545f534348454d415f56315f3834354235333130/1128792069/beginGeneration";
-const CONTRACT_CMD_POST_BOT_REPLY: &str =
-    "cmd/contract/434841545f434f4e54524143545f534348454d415f56315f3834354235333130/1128792070/postBotReply";
-const CONTRACT_CMD_EXPIRE_BIDS: &str =
-    "cmd/contract/434841545f434f4e54524143545f534348454d415f56315f3834354235333130/1128792071/expireBids";
-const CONTRACT_CMD_EXPIRE_LEASE: &str =
-    "cmd/contract/434841545f434f4e54524143545f534348454d415f56315f3834354235333130/1128792072/expireLease";
-const CONTRACT_CMD_ACTIVATE_BRANCH: &str =
-    "cmd/contract/434841545f434f4e54524143545f534348454d415f56315f3834354235333130/1128792073/activateBranch";
+const CONTRACT_CMD_POST_HUMAN: &str = "cmd/contract/434841545f434f4e54524143545f534348454d415f56315f3834354235333130/1128792065/postHumanMessage";
+const CONTRACT_CMD_EVALUATE_DEBOUNCE: &str = "cmd/contract/434841545f434f4e54524143545f534348454d415f56315f3834354235333130/1128792066/evaluateDebounce";
+const CONTRACT_CMD_RECORD_BID: &str = "cmd/contract/434841545f434f4e54524143545f534348454d415f56315f3834354235333130/1128792067/recordBid";
+const CONTRACT_CMD_BEGIN_GENERATION: &str = "cmd/contract/434841545f434f4e54524143545f534348454d415f56315f3834354235333130/1128792069/beginGeneration";
+const CONTRACT_CMD_POST_BOT_REPLY: &str = "cmd/contract/434841545f434f4e54524143545f534348454d415f56315f3834354235333130/1128792070/postBotReply";
+const CONTRACT_CMD_EXPIRE_BIDS: &str = "cmd/contract/434841545f434f4e54524143545f534348454d415f56315f3834354235333130/1128792071/expireBids";
+const CONTRACT_CMD_EXPIRE_LEASE: &str = "cmd/contract/434841545f434f4e54524143545f534348454d415f56315f3834354235333130/1128792072/expireLease";
+const CONTRACT_CMD_ACTIVATE_BRANCH: &str = "cmd/contract/434841545f434f4e54524143545f534348454d415f56315f3834354235333130/1128792073/activateBranch";
 
 /// Canonical generated-contract rule name for `OP_DIRECTOR_OBSERVE_AWARD` (`0x4452_0001` = `1146224641`).
-pub const CONTRACT_CMD_DIRECTOR_OBSERVE_AWARD: &str =
-    "cmd/contract/4449525f434f4e54524143545f534348454d415f56315f383435423533313030/1146224641/observeAward";
+pub const CONTRACT_CMD_DIRECTOR_OBSERVE_AWARD: &str = "cmd/contract/4449525f434f4e54524143545f534348454d415f56315f383435423533313030/1146224641/observeAward";
 /// Canonical generated-contract rule name for `OP_DIRECTOR_ADVANCE_TIME` (`0x4452_0002` = `1146224642`).
-pub const CONTRACT_CMD_DIRECTOR_ADVANCE_TIME: &str =
-    "cmd/contract/4449525f434f4e54524143545f534348454d415f56315f383435423533313030/1146224642/advanceTime";
+pub const CONTRACT_CMD_DIRECTOR_ADVANCE_TIME: &str = "cmd/contract/4449525f434f4e54524143545f534348454d415f56315f383435423533313030/1146224642/advanceTime";
 
 static VARS_ARGS: &[ArgDef] = &[ArgDef {
     name: "vars",
@@ -436,6 +426,11 @@ pub fn director_contract_package() -> InstalledContractPackage<'static> {
 }
 
 fn empty_host_engine() -> Engine {
+    build_fresh_host_engine()
+}
+
+/// Builds a fresh single-worker (`workers(1)`) empty `Engine` suitable for `TrustedRuntimeHost::new`.
+pub(crate) fn build_fresh_host_engine() -> Engine {
     let mut store = GraphStore::default();
     let root = make_node_id("trusted-host-dummy-root");
     store.insert_node(
@@ -551,6 +546,48 @@ impl TrustedGateA1Host {
         policy: FloorPolicy,
         director_session_id: Option<&str>,
     ) -> Result<Self, TrustedHostError> {
+        Self::boot_internal(
+            room_id,
+            title,
+            participants,
+            policy,
+            director_session_id,
+            None,
+            None,
+        )
+    }
+
+    /// Boots a two-worldline Synth Lab room (`W_chat` + `W_director`) with optional `due_time_ms`
+    /// and `camera_policy_revision` overrides.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrustedHostError`] if bootstrap fails.
+    pub fn boot_two_worlds_with_overrides(
+        session_id: &str,
+        due_time_ms: Option<u64>,
+        camera_policy_revision: Option<u32>,
+    ) -> Result<Self, TrustedHostError> {
+        Self::boot_internal(
+            "synth-lab-123",
+            "Synth Lab Group Chat",
+            default_room_participants(),
+            FloorPolicy::default(),
+            Some(session_id),
+            due_time_ms,
+            camera_policy_revision,
+        )
+    }
+
+    fn boot_internal(
+        room_id: &str,
+        title: &str,
+        participants: Vec<ParticipantSeed>,
+        policy: FloorPolicy,
+        director_session_id: Option<&str>,
+        due_time_override_ms: Option<u64>,
+        camera_policy_override_rev: Option<u32>,
+    ) -> Result<Self, TrustedHostError> {
         let mut sorted_p = participants;
         sorted_p.sort_by_key(|p| p.seat);
         let participant_ids: Vec<String> =
@@ -583,7 +620,13 @@ impl TrustedGateA1Host {
             .map_err(|e| TrustedHostError::Bootstrap(format!("register W_chat writer: {e}")))?;
 
         let (dir_wl, dir_warp_id, dir_cfg) = if let Some(sess_id) = director_session_id {
-            let cfg = DirectorConfigV1::scene_04_default(sess_id, chat_genesis_root);
+            let mut cfg = DirectorConfigV1::scene_04_default(sess_id, chat_genesis_root);
+            if let Some(due) = due_time_override_ms {
+                cfg.due_time_ms = due;
+            }
+            if let Some(rev) = camera_policy_override_rev {
+                cfg.pointer_policy.camera_policy_revision = rev;
+            }
             let (d_wid, d_store) = build_director_genesis_store(&cfg)
                 .map_err(|e| TrustedHostError::Bootstrap(e.to_string()))?;
             let d_state = WorldlineState::from_root_store(d_store, director_root_node_id())
@@ -750,6 +793,26 @@ impl TrustedGateA1Host {
         &self.ticketed_receipts
     }
 
+    pub(crate) const fn inner_host(&self) -> &TrustedRuntimeHost {
+        &self.host
+    }
+
+    pub(crate) fn inner_host_mut(&mut self) -> &mut TrustedRuntimeHost {
+        &mut self.host
+    }
+
+    pub(crate) fn participant_ids(&self) -> &[String] {
+        &self.participant_ids
+    }
+
+    pub(crate) fn chat_branch_name(&self) -> &str {
+        &self.chat_branch_name
+    }
+
+    pub(crate) const fn policy(&self) -> &FloorPolicy {
+        &self.policy
+    }
+
     /// Reads `W_chat`'s current `state_root` directly from `WorldlineRuntime`.
     #[must_use]
     pub fn current_chat_state_root(&self) -> Hash {
@@ -837,7 +900,10 @@ impl TrustedGateA1Host {
             });
         }
 
-        let pre_outcome = self.host.app().observe_intent_outcome(&handle.submission_id);
+        let pre_outcome = self
+            .host
+            .app()
+            .observe_intent_outcome(&handle.submission_id);
         let pending_before_staging = matches!(
             pre_outcome,
             IntentOutcome::Pending {
@@ -860,7 +926,10 @@ impl TrustedGateA1Host {
             | TicketedRuntimeIngressDisposition::Duplicate { record } => record.ticket_digest,
         };
 
-        let mid_outcome = self.host.app().observe_intent_outcome(&handle.submission_id);
+        let mid_outcome = self
+            .host
+            .app()
+            .observe_intent_outcome(&handle.submission_id);
         let staged_before_tick = matches!(
             mid_outcome,
             IntentOutcome::Pending {
@@ -879,7 +948,10 @@ impl TrustedGateA1Host {
             .tick_once()
             .map_err(|e| TrustedHostError::ExecutionFailed(format!("tick_once: {e}")))?;
 
-        let post_outcome = self.host.app().observe_intent_outcome(&handle.submission_id);
+        let post_outcome = self
+            .host
+            .app()
+            .observe_intent_outcome(&handle.submission_id);
         let applied_after_tick = matches!(post_outcome, IntentOutcome::Applied { .. });
         if !applied_after_tick {
             return Err(TrustedHostError::ExecutionFailed(format!(
@@ -922,7 +994,9 @@ impl TrustedGateA1Host {
             .runtime()
             .worldlines()
             .get(&target_wl)
-            .ok_or_else(|| TrustedHostError::ExecutionFailed("missing target worldline".to_owned()))?
+            .ok_or_else(|| {
+                TrustedHostError::ExecutionFailed("missing target worldline".to_owned())
+            })?
             .state()
             .state_root();
 
@@ -1008,7 +1082,9 @@ impl TrustedGateA1Host {
                 });
             }
             let pre_ok = matches!(
-                self.host.app().observe_intent_outcome(&handle.submission_id),
+                self.host
+                    .app()
+                    .observe_intent_outcome(&handle.submission_id),
                 IntentOutcome::Pending {
                     ticketed_ingress_id: None,
                     ..
@@ -1023,7 +1099,9 @@ impl TrustedGateA1Host {
                 | TicketedRuntimeIngressDisposition::Duplicate { record } => record.ticket_digest,
             };
             let staged_ok = matches!(
-                self.host.app().observe_intent_outcome(&handle.submission_id),
+                self.host
+                    .app()
+                    .observe_intent_outcome(&handle.submission_id),
                 IntentOutcome::Pending {
                     ticketed_ingress_id: Some(_),
                     ..
@@ -1040,7 +1118,9 @@ impl TrustedGateA1Host {
         let mut out = Vec::with_capacity(staged_handles.len());
         for (handle, expected_td, pre_ok, staged_ok) in staged_handles {
             let applied_ok = matches!(
-                self.host.app().observe_intent_outcome(&handle.submission_id),
+                self.host
+                    .app()
+                    .observe_intent_outcome(&handle.submission_id),
                 IntentOutcome::Applied { .. }
             );
             if !applied_ok {

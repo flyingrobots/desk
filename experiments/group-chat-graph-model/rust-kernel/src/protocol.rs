@@ -93,6 +93,8 @@ pub const QUERY_DIRECTOR_STATE: u32 = 0x4351_000C;
 pub const QUERY_DIRECTOR_COLD_REPLAY: u32 = 0x4351_000D;
 /// Query `trusted_host.a1_smoke`: runs A.1.1–A.1.3 two-worldline `TrustedRuntimeHost` + in-memory WAL ticketed admission and isolation proof inside browser WASM.
 pub const QUERY_TRUSTED_HOST_A1_SMOKE: u32 = 0x4351_000E;
+/// Query `trusted_host.a1_causal_recovery`: runs A.1.4–A.1.5 cross-worldline `CausalTickReceiptRef` parent resolution, `causal_receipt_history` pagination, and fresh-host in-memory WAL recovery inside browser WASM.
+pub const QUERY_TRUSTED_HOST_A1_CAUSAL_RECOVERY: u32 = 0x4351_000F;
 
 /// Encodes `vars` as canonical CBOR and wraps it in an EINT v1 byte envelope.
 ///

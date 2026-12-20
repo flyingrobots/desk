@@ -27,13 +27,16 @@ use crate::protocol::{
     APP_OP_REHEARSE_AWARD_RECONCILE, APP_OP_REHEARSE_AWARD_SCRUB, APP_OP_REHEARSE_AWARD_START,
     APP_OP_RESET_CURSOR, APP_OP_SEEK_CUT, APP_OP_STEP_BATCH, ForkFromCutRequest,
     LoadScenarioRequest, QUERY_DIRECTOR_COLD_REPLAY, QUERY_DIRECTOR_STATE,
-    QUERY_TRUSTED_HOST_A1_SMOKE, RehearseAwardDeliverRequest, RehearseAwardReconcileRequest,
-    RehearseAwardStartRequest, RehearseAwardTimeRequest, SeekCutRequest, StepBatchRequest,
+    QUERY_TRUSTED_HOST_A1_CAUSAL_RECOVERY, QUERY_TRUSTED_HOST_A1_SMOKE,
+    RehearseAwardDeliverRequest, RehearseAwardReconcileRequest, RehearseAwardStartRequest,
+    RehearseAwardTimeRequest, SeekCutRequest, StepBatchRequest,
 };
-use crate::trusted_host::TrustedGateA1Host;
+use crate::trusted_causal::{TrustedCausalError, VerifiedCausalFocusChainV1};
+use crate::trusted_host::{TrustedGateA1Host, TrustedHostError};
 
-/// Isolated Gate A rehearsal session owning its own `W_chat` subject, `W_director` worldline,
-/// and journaled `GateABridge` without touching the user's interactive `ChatUniverse`.
+/// Isolated Gate A & Gate A.1 rehearsal session owning its own `W_chat` subject, `W_director` worldline,
+/// journaled `GateABridge`, and ticketed two-worldline `TrustedGateA1Host` without touching the user's
+/// interactive `ChatUniverse`.
 pub struct GateARehearsalSession {
     /// Subject `W_chat` universe stepped through Scene 04's Round 3 resolution (`w0@c16`).
     pub subject_chat: ChatUniverse,
@@ -41,6 +44,16 @@ pub struct GateARehearsalSession {
     pub director: DirectorUniverse,
     /// Journaled application-witnessed courier bridge.
     pub bridge: GateABridge,
+    /// Real ticketed two-worldline `TrustedRuntimeHost` + in-memory WAL running in lockstep (`A.1.4–A.1.5`).
+    pub trusted_a1: TrustedGateA1Host,
+    /// Exact 176-byte `CausalTickReceiptRef` of `W_chat`'s Round 3 award commit on `trusted_a1`.
+    pub chat_award_receipt_ref: warp_core::CausalTickReceiptRef,
+    /// Monotonic playhead watermark committed on `trusted_a1`'s `W_director`.
+    pub a1_last_playhead_ms: u64,
+    /// Monotonic 1-based director cut ordinal committed on `trusted_a1`'s `W_director`.
+    pub a1_director_cut_ordinal: u64,
+    /// Cached verified cross-worldline causal chain (`FocusLeaseV1 -> W_director entry -> CausalTickReceiptRef -> W_chat entry -> derive_floor_award`).
+    pub latest_a1_causal_chain: Option<VerifiedCausalFocusChainV1>,
 }
 
 impl GateARehearsalSession {
@@ -71,10 +84,34 @@ impl GateARehearsalSession {
         }
         let bridge = GateABridge::new(&cfg.session_id, &cfg.show_revision);
         let director = DirectorUniverse::new(cfg)?;
+
+        let mut trusted_a1 = TrustedGateA1Host::boot_two_worlds_with_overrides(
+            &session_id,
+            req.due_time_ms,
+            req.camera_policy_revision,
+        )
+        .map_err(|e| KernelError::EngineFailure {
+            stage: "GateARehearsalSession::trusted_a1_boot",
+            detail: e.to_string(),
+        })?;
+        let (_, chat_award_receipt_ref) =
+            trusted_a1
+                .step_scene_04_chat_award_ticketed()
+                .map_err(|e| KernelError::EngineFailure {
+                    stage: "GateARehearsalSession::trusted_a1_chat_award",
+                    detail: e.to_string(),
+                })?;
+        let latest_a1_causal_chain = trusted_a1.project_verified_causal_chain().ok();
+
         Ok(Self {
             subject_chat,
             director,
             bridge,
+            trusted_a1,
+            chat_award_receipt_ref,
+            a1_last_playhead_ms: 0,
+            a1_director_cut_ordinal: 0,
+            latest_a1_causal_chain,
         })
     }
 
@@ -120,6 +157,62 @@ impl GateARehearsalSession {
                 code: error_codes::ENGINE_ERROR,
                 message: e.to_string(),
             })?;
+
+        let (_, a1_bytes) = self
+            .trusted_a1
+            .export_ticketed_bound_award(action_index, &request_id, self.chat_award_receipt_ref)
+            .map_err(|e| AbiError {
+                code: error_codes::ENGINE_ERROR,
+                message: e.to_string(),
+            })?;
+        match self.trusted_a1.observe_director_award_with_verified_parent(
+            &a1_bytes,
+            vec![warp_core::IngressCausalParent::TickReceipt {
+                receipt_ref: self.chat_award_receipt_ref,
+            }],
+        ) {
+            Ok(_) => {
+                self.a1_director_cut_ordinal = self.a1_director_cut_ordinal.saturating_add(1);
+            }
+            Err(TrustedCausalError::HostExecution(msg)) if msg.contains("DuplicateSubmission") => {}
+            Err(err) => {
+                return Err(AbiError {
+                    code: error_codes::ENGINE_ERROR,
+                    message: err.to_string(),
+                });
+            }
+        }
+        self.latest_a1_causal_chain = self.trusted_a1.project_verified_causal_chain().ok();
+        Ok(())
+    }
+
+    /// Advances both `DirectorUniverse` and the ticketed `TrustedGateA1Host` director clock to `playhead_ms`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KernelError`] if `DirectorUniverse` or `TrustedGateA1Host` advancement fails.
+    pub fn advance_time(&mut self, playhead_ms: u64) -> Result<(), KernelError> {
+        self.director.advance_playhead_ms(playhead_ms)?;
+        if playhead_ms > self.a1_last_playhead_ms {
+            let next_ord = self.a1_director_cut_ordinal.saturating_add(1);
+            match self
+                .trusted_a1
+                .advance_director_time_ticketed(playhead_ms, next_ord)
+            {
+                Ok(_) => {
+                    self.a1_director_cut_ordinal = next_ord;
+                    self.a1_last_playhead_ms = playhead_ms;
+                }
+                Err(TrustedHostError::DuplicateSubmission { .. }) => {}
+                Err(err) => {
+                    return Err(KernelError::EngineFailure {
+                        stage: "GateARehearsalSession::advance_a1_time",
+                        detail: err.to_string(),
+                    });
+                }
+            }
+            self.latest_a1_causal_chain = self.trusted_a1.project_verified_causal_chain().ok();
+        }
         Ok(())
     }
 
@@ -153,6 +246,7 @@ impl GateARehearsalSession {
                 "actions": self.bridge.actions,
             },
             "subject_award_cut": subject_tip,
+            "trusted_a1_causal_chain": self.latest_a1_causal_chain,
         })
     }
 }
@@ -314,18 +408,17 @@ impl KernelPort for GroupChatKernel {
                 };
             }
             APP_OP_REHEARSE_AWARD_START => {
-                let req: RehearseAwardStartRequest =
-                    echo_wasm_abi::decode_cbor(vars_bytes).map_err(|err| AbiError {
+                let req: RehearseAwardStartRequest = echo_wasm_abi::decode_cbor(vars_bytes)
+                    .map_err(|err| AbiError {
                         code: error_codes::INVALID_PAYLOAD,
                         message: format!("invalid RehearseAwardStartRequest: {err}"),
                     })?;
-                let session =
-                    GateARehearsalSession::start(&req).map_err(|e| Self::map_err(&e))?;
+                let session = GateARehearsalSession::start(&req).map_err(|e| Self::map_err(&e))?;
                 self.rehearsal = Some(session);
             }
             APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE => {
-                let req: RehearseAwardDeliverRequest =
-                    echo_wasm_abi::decode_cbor(vars_bytes).map_err(|err| AbiError {
+                let req: RehearseAwardDeliverRequest = echo_wasm_abi::decode_cbor(vars_bytes)
+                    .map_err(|err| AbiError {
                         code: error_codes::INVALID_PAYLOAD,
                         message: format!("invalid RehearseAwardDeliverRequest: {err}"),
                     })?;
@@ -336,8 +429,8 @@ impl KernelPort for GroupChatKernel {
                 reh.deliver_evidence(&req)?;
             }
             APP_OP_REHEARSE_AWARD_ADVANCE_TIME => {
-                let req: RehearseAwardTimeRequest =
-                    echo_wasm_abi::decode_cbor(vars_bytes).map_err(|err| AbiError {
+                let req: RehearseAwardTimeRequest = echo_wasm_abi::decode_cbor(vars_bytes)
+                    .map_err(|err| AbiError {
                         code: error_codes::INVALID_PAYLOAD,
                         message: format!("invalid RehearseAwardTimeRequest: {err}"),
                     })?;
@@ -345,13 +438,12 @@ impl KernelPort for GroupChatKernel {
                     code: error_codes::INVALID_INTENT,
                     message: "Gate A rehearsal session is not active".to_owned(),
                 })?;
-                reh.director
-                    .advance_playhead_ms(req.playhead_ms)
+                reh.advance_time(req.playhead_ms)
                     .map_err(|e| Self::map_err(&e))?;
             }
             APP_OP_REHEARSE_AWARD_SCRUB => {
-                let req: RehearseAwardTimeRequest =
-                    echo_wasm_abi::decode_cbor(vars_bytes).map_err(|err| AbiError {
+                let req: RehearseAwardTimeRequest = echo_wasm_abi::decode_cbor(vars_bytes)
+                    .map_err(|err| AbiError {
                         code: error_codes::INVALID_PAYLOAD,
                         message: format!("invalid RehearseAwardTimeRequest: {err}"),
                     })?;
@@ -362,8 +454,8 @@ impl KernelPort for GroupChatKernel {
                 let _ = reh.director.select_cut_for_playhead(req.playhead_ms);
             }
             APP_OP_REHEARSE_AWARD_RECONCILE => {
-                let req: RehearseAwardReconcileRequest =
-                    echo_wasm_abi::decode_cbor(vars_bytes).map_err(|err| AbiError {
+                let req: RehearseAwardReconcileRequest = echo_wasm_abi::decode_cbor(vars_bytes)
+                    .map_err(|err| AbiError {
                         code: error_codes::INVALID_PAYLOAD,
                         message: format!("invalid RehearseAwardReconcileRequest: {err}"),
                     })?;
@@ -406,18 +498,18 @@ impl KernelPort for GroupChatKernel {
         })
     }
 
-    fn observe(&self, request: echo_wasm_abi::kernel_port::ObservationRequest) -> Result<ObservationArtifact, AbiError> {
+    fn observe(
+        &self,
+        request: echo_wasm_abi::kernel_port::ObservationRequest,
+    ) -> Result<ObservationArtifact, AbiError> {
         let active_u = self.universe();
         let wl_name = self
             .resolve_worldline_name(&request.coordinate.worldline_id)
             .unwrap_or_else(|| active_u.cursor.0.clone());
-        let branch = active_u
-            .branches
-            .get(&wl_name)
-            .ok_or_else(|| AbiError {
-                code: error_codes::INVALID_WORLDLINE,
-                message: format!("unknown worldline '{wl_name}'"),
-            })?;
+        let branch = active_u.branches.get(&wl_name).ok_or_else(|| AbiError {
+            code: error_codes::INVALID_WORLDLINE,
+            message: format!("unknown worldline '{wl_name}'"),
+        })?;
 
         let cut_index = match request.coordinate.at {
             ObservationAt::Frontier => {
@@ -443,9 +535,7 @@ impl KernelPort for GroupChatKernel {
             .native_echo
             .as_ref()
             .and_then(|n| hex::decode(&n.commit_hash_hex).ok())
-            .unwrap_or_else(|| {
-                domain_hash("desk:exp:u0-commit:v1", &[&state_root]).to_vec()
-            });
+            .unwrap_or_else(|| domain_hash("desk:exp:u0-commit:v1", &[&state_root]).to_vec());
         let echo_tick = cp.decision.echo_tick_after.0;
         let commit_global = (echo_tick > 0).then_some(GlobalTick(echo_tick));
         let abi_wl = WorldlineId::from_bytes(worldline_bytes(&wl_name));
@@ -478,124 +568,139 @@ impl KernelPort for GroupChatKernel {
             }
         };
 
-        let (observer_basis, observer_plan, query_identity, payload) = match (&request.frame, &request.projection) {
-            (ObservationFrame::CommitBoundary, ObservationProjection::Head) => (
-                ReadingObserverBasis::CommitBoundary,
-                ReadingObserverPlan::Builtin {
-                    plan: BuiltinObserverPlan::CommitBoundaryHead,
-                },
-                None,
-                ObservationPayload::Head {
-                    head: HeadObservation {
-                        worldline_tick: WorldlineTick(echo_tick),
-                        commit_global_tick: commit_global,
-                        state_root,
-                        commit_id: commit_hash,
-                    },
-                },
-            ),
-            (ObservationFrame::CommitBoundary, ObservationProjection::Snapshot) => (
-                ReadingObserverBasis::CommitBoundary,
-                ReadingObserverPlan::Builtin {
-                    plan: BuiltinObserverPlan::CommitBoundarySnapshot,
-                },
-                None,
-                ObservationPayload::Snapshot {
-                    snapshot: SnapshotObservation {
-                        worldline_tick: WorldlineTick(echo_tick),
-                        commit_global_tick: commit_global,
-                        state_root,
-                        commit_id: commit_hash,
-                    },
-                },
-            ),
-            (
-                ObservationFrame::QueryView,
-                ObservationProjection::Query {
-                    query_id,
-                    vars_bytes,
-                },
-            ) => {
-                let data = match *query_id {
-                    QUERY_DIRECTOR_STATE => {
-                        let val = self.rehearsal.as_ref().map_or_else(
-                            || serde_json::json!({ "active": false }),
-                            GateARehearsalSession::to_state_json,
-                        );
-                        serde_json::to_vec(&val).map_err(|e| AbiError {
-                            code: error_codes::CODEC_ERROR,
-                            message: e.to_string(),
-                        })?
-                    }
-                    QUERY_DIRECTOR_COLD_REPLAY => {
-                        let reh = self.rehearsal.as_ref().ok_or_else(|| AbiError {
-                            code: error_codes::INVALID_INTENT,
-                            message: "Gate A rehearsal session is not active".to_owned(),
-                        })?;
-                        let rep = reh
-                            .director
-                            .cold_replay_disconnected()
-                            .map_err(|e| Self::map_err(&e))?;
-                        serde_json::to_vec(&rep).map_err(|e| AbiError {
-                            code: error_codes::CODEC_ERROR,
-                            message: e.to_string(),
-                        })?
-                    }
-                    QUERY_TRUSTED_HOST_A1_SMOKE => {
-                        let rep = TrustedGateA1Host::run_a1_0_to_3_self_check().map_err(|e| {
-                            AbiError {
-                                code: error_codes::ENGINE_ERROR,
-                                message: e.to_string(),
-                            }
-                        })?;
-                        serde_json::to_vec(&rep).map_err(|e| AbiError {
-                            code: error_codes::CODEC_ERROR,
-                            message: e.to_string(),
-                        })?
-                    }
-                    _ => evaluate_query_bytes(active_u, *query_id, vars_bytes)
-                        .map_err(|e| Self::map_err(&e))?,
-                };
-                let vars_digest = echo_wasm_abi::query_vars_digest_v1(vars_bytes);
-                let basis_digest = domain_hash(
-                    "desk:exp:query-basis:v1",
-                    &[wl_name.as_bytes(), &cut_index.to_le_bytes(), &state_root],
-                )
-                .to_vec();
-                let aperture_digest =
-                    domain_hash("desk:exp:aperture:v1", &[b"unbounded-public"]).to_vec();
-                let reading_id = domain_hash(
-                    "desk:exp:reading-id:v1",
-                    &[
-                        &query_id.to_le_bytes(),
-                        &vars_digest,
-                        &basis_digest,
-                        &aperture_digest,
-                    ],
-                )
-                .to_vec();
-                (
-                    ReadingObserverBasis::QueryView,
+        let (observer_basis, observer_plan, query_identity, payload) =
+            match (&request.frame, &request.projection) {
+                (ObservationFrame::CommitBoundary, ObservationProjection::Head) => (
+                    ReadingObserverBasis::CommitBoundary,
                     ReadingObserverPlan::Builtin {
-                        plan: BuiltinObserverPlan::QueryBytes,
+                        plan: BuiltinObserverPlan::CommitBoundaryHead,
                     },
-                    Some(QueryReadingIdentity {
-                        reading_id,
-                        query_id: *query_id,
-                        vars_digest,
-                        basis_digest,
-                        aperture_digest,
-                    }),
-                    ObservationPayload::QueryBytes { data },
-                )
-            }
-            _ => {
-                return Err(AbiError {
-                    code: error_codes::UNSUPPORTED_FRAME_PROJECTION,
-                    message: "unsupported frame/projection pairing".to_owned(),
-                });
-            }
-        };
+                    None,
+                    ObservationPayload::Head {
+                        head: HeadObservation {
+                            worldline_tick: WorldlineTick(echo_tick),
+                            commit_global_tick: commit_global,
+                            state_root,
+                            commit_id: commit_hash,
+                        },
+                    },
+                ),
+                (ObservationFrame::CommitBoundary, ObservationProjection::Snapshot) => (
+                    ReadingObserverBasis::CommitBoundary,
+                    ReadingObserverPlan::Builtin {
+                        plan: BuiltinObserverPlan::CommitBoundarySnapshot,
+                    },
+                    None,
+                    ObservationPayload::Snapshot {
+                        snapshot: SnapshotObservation {
+                            worldline_tick: WorldlineTick(echo_tick),
+                            commit_global_tick: commit_global,
+                            state_root,
+                            commit_id: commit_hash,
+                        },
+                    },
+                ),
+                (
+                    ObservationFrame::QueryView,
+                    ObservationProjection::Query {
+                        query_id,
+                        vars_bytes,
+                    },
+                ) => {
+                    let data = match *query_id {
+                        QUERY_DIRECTOR_STATE => {
+                            let val = self.rehearsal.as_ref().map_or_else(
+                                || serde_json::json!({ "active": false }),
+                                GateARehearsalSession::to_state_json,
+                            );
+                            serde_json::to_vec(&val).map_err(|e| AbiError {
+                                code: error_codes::CODEC_ERROR,
+                                message: e.to_string(),
+                            })?
+                        }
+                        QUERY_DIRECTOR_COLD_REPLAY => {
+                            let reh = self.rehearsal.as_ref().ok_or_else(|| AbiError {
+                                code: error_codes::INVALID_INTENT,
+                                message: "Gate A rehearsal session is not active".to_owned(),
+                            })?;
+                            let rep = reh
+                                .director
+                                .cold_replay_disconnected()
+                                .map_err(|e| Self::map_err(&e))?;
+                            serde_json::to_vec(&rep).map_err(|e| AbiError {
+                                code: error_codes::CODEC_ERROR,
+                                message: e.to_string(),
+                            })?
+                        }
+                        QUERY_TRUSTED_HOST_A1_SMOKE => {
+                            let rep =
+                                TrustedGateA1Host::run_a1_0_to_3_self_check().map_err(|e| {
+                                    AbiError {
+                                        code: error_codes::ENGINE_ERROR,
+                                        message: e.to_string(),
+                                    }
+                                })?;
+                            serde_json::to_vec(&rep).map_err(|e| AbiError {
+                                code: error_codes::CODEC_ERROR,
+                                message: e.to_string(),
+                            })?
+                        }
+                        QUERY_TRUSTED_HOST_A1_CAUSAL_RECOVERY => {
+                            let rep =
+                                TrustedGateA1Host::run_a1_4_to_5_self_check().map_err(|e| {
+                                    AbiError {
+                                        code: error_codes::ENGINE_ERROR,
+                                        message: e.to_string(),
+                                    }
+                                })?;
+                            serde_json::to_vec(&rep).map_err(|e| AbiError {
+                                code: error_codes::CODEC_ERROR,
+                                message: e.to_string(),
+                            })?
+                        }
+                        _ => evaluate_query_bytes(active_u, *query_id, vars_bytes)
+                            .map_err(|e| Self::map_err(&e))?,
+                    };
+                    let vars_digest = echo_wasm_abi::query_vars_digest_v1(vars_bytes);
+                    let basis_digest = domain_hash(
+                        "desk:exp:query-basis:v1",
+                        &[wl_name.as_bytes(), &cut_index.to_le_bytes(), &state_root],
+                    )
+                    .to_vec();
+                    let aperture_digest =
+                        domain_hash("desk:exp:aperture:v1", &[b"unbounded-public"]).to_vec();
+                    let reading_id = domain_hash(
+                        "desk:exp:reading-id:v1",
+                        &[
+                            &query_id.to_le_bytes(),
+                            &vars_digest,
+                            &basis_digest,
+                            &aperture_digest,
+                        ],
+                    )
+                    .to_vec();
+                    (
+                        ReadingObserverBasis::QueryView,
+                        ReadingObserverPlan::Builtin {
+                            plan: BuiltinObserverPlan::QueryBytes,
+                        },
+                        Some(QueryReadingIdentity {
+                            reading_id,
+                            query_id: *query_id,
+                            vars_digest,
+                            basis_digest,
+                            aperture_digest,
+                        }),
+                        ObservationPayload::QueryBytes { data },
+                    )
+                }
+                _ => {
+                    return Err(AbiError {
+                        code: error_codes::UNSUPPORTED_FRAME_PROJECTION,
+                        message: "unsupported frame/projection pairing".to_owned(),
+                    });
+                }
+            };
 
         let reading = ReadingEnvelope {
             observer_plan,
