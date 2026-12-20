@@ -493,43 +493,32 @@ test('DESK_CHAT_SEARCH rejects a third search instead of falling through as a no
   assert.ok(history.every((entry) => !entry.text.startsWith('DESK_CHAT_SEARCH')));
 });
 
-test('Local preview keeps unaddressed prompts inside Desk while @agent overrides for that exchange', async (t) => {
+test('Group chat is always active with 1 or 4 agents even when defaultAgent is omitted', { skip: 'red: pending removal of Local preview' }, async (t) => {
   const ctx = initDefaultContext();
-  const profiles = [
-    { id: 'codex', command: 'codex', args: [], input: 'stdin' },
-    { id: 'local', command: '', args: [], input: 'stdin', transport: 'openai', baseUrl: 'http://127.0.0.1:1234/v1' },
-  ];
-  const bids = [];
-  const starts = [];
-  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
-    profiles,
-    async bid(profile) {
-      bids.push(profile.id);
-      return { pass: false, score: 9 };
-    },
-    start(profile, prompt, emit) {
-      starts.push({ id: profile.id, prompt });
-      emit({ type: 'agent.ended', response: 'Direct reply' });
-      return { turnId: 'direct-1', dispose() {} };
-    },
-  }), { ctx, pulseFps: false });
-  t.after(() => runtime.teardown());
-  await runtime.resize(100, 24);
-  assert.equal(runtime.model.settings.agent, undefined);
+  for (const ids of [['codex'], ['codex', 'agy', 'local', 'claude']]) {
+    const profiles = ids.map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+    const bids = [];
+    const starts = [];
+    const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+      profiles,
+      async bid(profile) {
+        bids.push(profile.id);
+        return profile.id === ids[ids.length - 1] ? { pass: false, score: 9 } : { pass: false, score: 7.5 };
+      },
+      start(profile, prompt, emit) {
+        starts.push({ id: profile.id, prompt });
+        emit({ type: 'agent.ended', response: `Reply from ${profile.id}` });
+        return { turnId: 'always-on-1', dispose() {} };
+      },
+    }), { ctx, pulseFps: false });
+    t.after(() => runtime.teardown());
+    await runtime.resize(100, 24);
 
-  for (const key of 'iprivate note\r') await runtime.press(key);
-  await runtime.settle();
-  assert.equal(runtime.model.flash?.text, 'private note');
-  await runtime.pulse(5);
-  assert.deepEqual(bids, []);
-  assert.deepEqual(starts, []);
-
-  // Explicit @mention overrides Local preview for that prompt without triggering open bidding afterward.
-  for (const key of 'i@codex hello\r') await runtime.press(key);
-  await runtime.pulse(3.5);
-  await runtime.pulse(5);
-  assert.deepEqual(starts, [{ id: 'codex', prompt: 'hello' }]);
-  assert.deepEqual(bids, []);
+    for (const key of 'ihello room\r') await runtime.press(key);
+    await runtime.pulse(4.5);
+    assert.deepEqual(bids, ids);
+    assert.deepEqual(starts, [{ id: ids[ids.length - 1], prompt: 'hello room' }]);
+  }
 });
 
 test('Bid failures stay distinct from deliberate passes, honor AbortSignal, and surface in Desk', async (t) => {
