@@ -20,7 +20,7 @@ For an OpenAI-compatible server such as LM Studio, set `transport` to `"openai"`
 
 _Listing 1. Example profiles for locally installed Codex and Claude CLIs, plus a local echo profile._
 
-Choose a default under **F2 → Agents**. To override floor bidding for one prompt, mention a profile ID, such as `@codex Explain this test`. **Local preview** keeps unaddressed prompts inside Desk. Agent Output streams the current run’s output. Press `Ctrl+X` to stop active speech, typing, bidding, or generation. Reopen process output from **F5 → Agent Output**. Pasting multiline text adds it to the editor as one draft. Press Enter when you want to send it. Desk runs one speaker at a time and keeps the most recent output in memory.
+Every configured profile joins the group chat room automatically on startup. To override floor bidding and address a specific agent directly, mention its profile ID, such as `@codex Explain this test`. Open **F2 → Agents** to see the active room agents and switch models on multi-model profiles. Agent Output streams the current run’s output. Press `Ctrl+X` to stop active speech, typing, bidding, or generation. Reopen process output from **F5 → Agent Output**. Pasting multiline text adds it to the editor as one draft. Press Enter when you want to send it. Desk runs one speaker at a time and keeps the most recent output in memory.
 
 ## Profile settings
 
@@ -43,11 +43,10 @@ Every entry in `~/.config/desk/agents.json` (or `DESK_AGENTS_CONFIG`) accepts bo
 
 _Table 1. Unified Kitten profile fields in `agents.json`._
 
-To use LM Studio, start its local server and load a model. The following profile makes that server the default. You can include CLI profiles in the same agents array.
+To use LM Studio, start its local server and load a model. You can include CLI and HTTP profiles together in the same `agents` array, and all of them participate in the room simultaneously.
 
 ```json
 {
-  "defaultAgent": "local",
   "agents": [
     {
       "id": "local",
@@ -65,7 +64,7 @@ _Listing 2. Example local LM Studio Kitten profile in `~/.config/desk/agents.jso
 
 ## Shared chat and speech
 
-Desk coordinates multi-agent group chat through an epoch-guarded floor controller in [src/group-chat.ts](../../../src/group-chat.ts) whenever an agent is selected under **F2 → Agents** (**Local preview** keeps unaddressed prompts inside Desk). Human messages wait 1,500 ms before floor evaluation so rapid-fire messages bundle together, or 300 ms when you `@mention` a configured agent. Submitting a new human message increments the room epoch and immediately cancels any pending debounce, bidding, typing jitter, in-flight generation, or active speech, dropping stale bot replies.
+Desk coordinates group chat through an epoch-guarded floor controller in [src/group-chat.ts](../../../src/group-chat.ts); group chat is always active whenever one or more agents are configured in the room. Human messages wait 1,500 ms before floor evaluation so rapid-fire messages bundle together, or 300 ms when you `@mention` a configured agent. Submitting a new human message increments the room epoch and immediately cancels any pending debounce, bidding, typing jitter, in-flight generation, or active speech, dropping stale bot replies.
 
 When no agent is explicitly mentioned since the last bot turn, all configured agents bid in parallel (`[PASS]` or `[BID 0-10]`) against the last 15 room messages. Desk subtracts a 2-point recency penalty if an agent spoke in the last 2 turns, compares the adjusted score against an escalating threshold (`7 + consecutiveBotTurns × 1.5`), and gives the floor to the highest scoring candidate. The selected speaker shows a `Typing...` indicator for 800–2,500 ms before generating its reply. After a completed reply’s flash and speech finish, Desk waits 400 ms before evaluating follow-up bot turns and stops after at most 3 consecutive bot turns until you speak again. Address specific agents with `@codex`, `@agy`, a leading `codex,`, or `@both` to skip bidding and dispatch them in order, or end a bot reply with `@earthling` on its own final line to yield the floor immediately.
 

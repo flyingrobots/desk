@@ -176,7 +176,6 @@ export function createDeskApp(
 
   let currentSettings: SettingsPanel = {
     ...initialSettings,
-    agent: agents?.defaultAgent,
     modelChoices: new Map(agents?.profiles.flatMap((p) => (p.model ? [[p.id, p.model]] : []))),
     agentModels: new Map(agents?.profiles.flatMap(({ id, models }) => (models === undefined ? [] : [[id, models]]))),
   };
@@ -210,7 +209,7 @@ export function createDeskApp(
       if (agents?.bid !== undefined) {
         return await agents.bid(configuredAgent(profile, currentSettings), annotateWindow(window), signal);
       }
-      const preferred = currentSettings.agent ?? agents?.defaultAgent ?? agents?.profiles[0]?.id;
+      const preferred = agents?.defaultAgent ?? agents?.profiles[0]?.id;
       return profile.id === preferred ? { pass: false, score: 10 } : { pass: true, score: 0 };
     },
     async generate(history, signal, options) {
@@ -338,7 +337,6 @@ export function createDeskApp(
     agents: () => roomAgents,
     scheduler: roomScheduler,
     random: roomRandom,
-    biddingEnabled: () => currentSettings.agent !== undefined,
     callbacks: {
       onTypingIndicator(agentId, typing) {
         emitFromRoom({ type: 'floor.typing', epoch: room.epoch, id: agentId, typing });
@@ -544,15 +542,15 @@ export function createDeskApp(
     }, commands];
   }
 
-  function submitPrompt(model: Model, text: string, selected: string | undefined, clearDraft: boolean): [Model, Cmd<Message>[]] {
+  function submitPrompt(model: Model, text: string, clearDraft: boolean): [Model, Cmd<Message>[]] {
     currentSettings = model.settings;
     const { id: prefix, prompt: routedPrompt } = routePrompt(text, undefined);
     if (prefix === undefined && routedPrompt.trim() === '/tools') return openTools(model, clearDraft);
 
     if (isToolCommand(routedPrompt)) {
-      const id = prefix ?? selected;
+      const id = prefix ?? agents?.defaultAgent ?? agents?.profiles[0]?.id;
       if (id === undefined) {
-        return [{ ...model, view: 'agent-output', agentNotice: `Choose a configured agent. ${TOOL_HELP}` }, []];
+        return [{ ...model, view: 'agent-output', agentNotice: `Add profiles to desk/agents.json. ${TOOL_HELP}` }, []];
       }
       const profile = agents?.profiles.find((candidate) => candidate.id === id);
       if (model.agentRun?.running && model.agentRun.tool !== undefined) {
@@ -603,8 +601,7 @@ export function createDeskApp(
       return [{ ...model, view: 'agent-output', agentNotice: 'Enter a prompt for the agent.' }, []];
     }
 
-    // Local preview: when no agent is selected and no configured agent is @mentioned, keep the prompt local.
-    if (agents === undefined || profileIds.length === 0 || (selected === undefined && normalized.mentions.length === 0)) {
+    if (agents === undefined || profileIds.length === 0) {
       room.stop();
       presentedReplies.clear();
       if (clearDraft && model.editorLayer !== undefined) input.remove(model.editorLayer);
@@ -877,7 +874,6 @@ export function createDeskApp(
           speechSetup: speech.canInstallKokoro,
         }),
         agentNames: agents?.profiles.map(({ id }) => id) ?? [], agentConfigError: agents?.configError,
-        agent: agents?.defaultAgent,
         modelChoices: new Map(agents?.profiles.flatMap((p) => (p.model ? [[p.id, p.model]] : []))),
         agentModels: new Map(agents?.profiles.flatMap(({ id, models }) => (models === undefined ? [] : [[id, models]]))),
       };
@@ -1187,6 +1183,7 @@ export function createDeskApp(
           }, []];
         }
         const [presented, commands] = presentReply({ ...model, typingAgent: undefined }, msg.id, msg.event, false);
+        if (presented.chat.open) refreshChat(commands);
         room.setBotDebounceHold(msg.event.error === undefined && presented.flash?.reply === true);
         return [presented, commands];
       }
@@ -1254,8 +1251,10 @@ export function createDeskApp(
         return [model, []];
       }
       if (msg.type === 'prompt.submitted') {
-        if (model.flash?.speechId !== undefined) return [model, []];
-        return [{ ...model, flash: { text: msg.text, age: 0 } }, []];
+        const commands: Cmd<Message>[] = [];
+        if (model.chat.open) refreshChat(commands);
+        if (model.flash?.speechId !== undefined) return [model, commands];
+        return [{ ...model, flash: { text: msg.text, age: 0 } }, commands];
       }
       if (msg.type === 'chat.snapshot') {
         chatReadPending = false;
@@ -1363,7 +1362,7 @@ export function createDeskApp(
         editor = new ProjectEditor(agents.project, openJim);
         return [{ ...model, focus: focusView(model.focus, 'jim') }, [editor.load()]];
       }
-      if (msg.key === 'f7') return toggleProject(model, model.agentRun?.id ?? model.settings.agent ?? 'codex');
+      if (msg.key === 'f7') return toggleProject(model, model.agentRun?.id ?? agents?.defaultAgent ?? agents?.profiles[0]?.id ?? 'codex');
       if (msg.key === 'escape' && model.editorLayer === undefined && model.project.open && active === 'main') {
         return [{ ...model, project: { ...model.project, open: false } }, []];
       }
@@ -1545,7 +1544,7 @@ export function createDeskApp(
             : { ...base, action: 'comment', line: compose.line ?? 0, text: model.text };
           return [{ ...model, project: { ...model.project, saving: true, notice: 'Saving through Echo…' } }, [refreshProject(change)]];
         }
-        return submitPrompt(model, model.text, model.settings.agent, true);
+        return submitPrompt(model, model.text, true);
       }
 
       const editingKey = action.ctrl && !action.alt && action.key === 'o'

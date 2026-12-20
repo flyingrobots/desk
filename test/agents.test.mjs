@@ -108,13 +108,6 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   }, undefined, speech), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
-  await runtime.press('\x1bOQ');
-  await runtime.press('\x1b[F');
-  await runtime.press('\x1b[A');
-  await runtime.press('\x1b[A');
-  await runtime.press('\r');
-  assert.equal(runtime.model.settings.agent, 'echo');
-  await runtime.press('\x1b');
 
   await runtime.press('i');
   for (const key of '@agy hello $(date)') await runtime.press(key);
@@ -125,7 +118,6 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   assert.equal(runtime.model.agentRun.id, 'agy');
   assert.equal(runtime.model.agentRun.output.includes('diagnostic'), true);
   assert.equal(runtime.model.agentRun.running, false);
-  assert.equal(runtime.model.settings.agent, 'echo');
   assert.equal(runtime.model.text, '');
   assert.equal(runtime.model.view, 'workspace');
   assert.equal(runtime.model.flash.text, '[AI] agy\nReply: hello $(date)');
