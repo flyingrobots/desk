@@ -847,4 +847,51 @@ test('GroupChatRoom falls back to parallel bidding after partial multi-@mention 
   seededRoom.onMessage({ sender: { id: 'james', isHuman: true }, text: '@Codex ping' });
   await scheduler.advance(300 + 800);
   assert.equal(spoken.at(-1), 'Codex-mixed');
+
+  // >15-line rapid-fire human burst preserves @mention from line 1, and late-settling cancelled generate() does not clear new typing indicator.
+  let releaseStaleGenerate;
+  const typingEvents = [];
+  const dispatched = [];
+  let holdFirst = true;
+  const burstRoom = new GroupChatRoom({
+    scheduler,
+    random: fixedRandom(800),
+    callbacks: {
+      onTypingIndicator(id, typing) {
+        typingEvents.push([id, typing]);
+      },
+    },
+    agents: () => [
+      {
+        id: 'codex',
+        async bid() { return { pass: true, score: 0 }; },
+        async generate() {
+          dispatched.push('codex');
+          if (holdFirst) {
+            holdFirst = false;
+            await new Promise((resolve) => { releaseStaleGenerate = resolve; });
+            return { text: 'stale reply' };
+          }
+          return { text: 'fresh reply' };
+        },
+      },
+    ],
+  });
+
+  burstRoom.onMessage({ sender: { id: 'james', isHuman: true }, text: '@codex line 1' });
+  for (let i = 2; i <= 17; i += 1) {
+    await scheduler.advance(100);
+    burstRoom.onMessage({ sender: { id: 'james', isHuman: true }, text: `line ${i}` });
+  }
+  await scheduler.advance(1500 + 800);
+  assert.deepEqual(dispatched, ['codex'], '17-line burst must preserve @codex mention from line 1');
+
+  // Interrupt while codex's first generate() is still in flight, enter new typing jitter for codex, then settle old generate() -> typingAgent must stay 'codex'!
+  burstRoom.onMessage({ sender: { id: 'james', isHuman: true }, text: '@codex second turn' });
+  await scheduler.advance(350); // past 300ms mention debounce, inside 800ms typing jitter
+  assert.equal(burstRoom.typingAgent, 'codex');
+  releaseStaleGenerate();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(burstRoom.typingAgent, 'codex', 'late-settling cancelled generate() must not clear new epoch typingAgent');
 });

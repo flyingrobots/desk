@@ -493,8 +493,12 @@ function startChatAgent(
               emit({ type: 'agent.ended', error: 'The mentioned agent returned [PASS] instead of a reply.' });
               return;
             }
-            void recordTurn('Pass', reply).then(() => appendChatMessage(path, { turn, role: 'assistant', agent, text: 'Declined to speak.', disposition: 'declined' }))
-              .then(() => emit({ type: 'agent.ended', declined: true }), reportError);
+            void (async () => {
+              await recordTurn('Pass', reply);
+              if (cancelled) return;
+              await appendChatMessage(path, { turn, role: 'assistant', agent, text: 'Declined to speak.', disposition: 'declined' });
+              if (!cancelled) emit({ type: 'agent.ended', declined: true });
+            })().catch(reportError);
             return;
           }
           const studio = event.result || event.declined || event.error !== undefined
@@ -511,6 +515,7 @@ function startChatAgent(
             }
             if (cancelled) return;
             await recordTurn('Reply', display);
+            if (cancelled) return;
             await appendChatMessage(path, { turn, role: 'assistant', agent, text: display, spoken: rendered });
             if (!cancelled) {
               emit({

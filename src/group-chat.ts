@@ -711,8 +711,7 @@ export class GroupChatRoom {
   }
 
   private mentionWindow(): readonly RoomMessage[] {
-    const start = Math.max(this.burstStartIndex, this.historyList.length - RECENT_WINDOW_SIZE);
-    return this.historyList.slice(start);
+    return this.historyList.slice(this.burstStartIndex);
   }
 
   private async evaluateFloor(expectedEpoch: number): Promise<void> {
@@ -830,7 +829,7 @@ export class GroupChatRoom {
     await this.scheduler.sleep(jitterMs, signal);
 
     if (signal.aborted || this.currentEpoch !== expectedEpoch) {
-      if (this.typingAgentId === agent.id) {
+      if (this.currentEpoch === expectedEpoch && this.typingAgentId === agent.id) {
         this.typingAgentId = null;
         this.callbacks?.onTypingIndicator?.(agent.id, false);
       }
@@ -852,7 +851,7 @@ export class GroupChatRoom {
         );
       }
     } finally {
-      if (this.typingAgentId === agent.id) {
+      if (this.currentEpoch === expectedEpoch && this.typingAgentId === agent.id) {
         this.typingAgentId = null;
         this.callbacks?.onTypingIndicator?.(agent.id, false);
       }
