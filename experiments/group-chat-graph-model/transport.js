@@ -2352,6 +2352,8 @@ async function boot() {
         QUERY_PRESENT_RECOVER_BUNDLE,
       },
       exportHonestBundleBytes: () => state.wasm.export_honest_presentation_bundle_cbor(),
+      exportHonestBundleWithOrderBytes: (sessionId, evidenceFirst) =>
+        state.wasm.export_honest_bundle_with_arrival_order_cbor(sessionId, evidenceFirst),
       dispatchAppOp,
       observeHead,
       observeQuery,

@@ -13,6 +13,10 @@ crate-type = ["cdylib", "rlib"]
 name = "headless"
 path = "src/bin/headless.rs"
 
+[[bin]]
+name = "echo-presentation-verify"
+path = "src/bin/echo-presentation-verify.rs"
+
 [dependencies]
 blake3 = { version = "1.0", default-features = false }
 echo-edict-canonical = { git = "https://github.com/flyingrobots/echo.git", rev = "845b53191fa487233b6e99f51af0c02551cdb06b", default-features = false }

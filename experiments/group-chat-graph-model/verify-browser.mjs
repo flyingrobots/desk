@@ -17,6 +17,7 @@
 // - Optional `--record-demo <output.webm>` flag records a complete Cinematic autoplay demonstration!
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -2046,6 +2047,213 @@ async function main() {
       fs.writeFileSync(
         path.join(__dirname, "traces", "a1-6-portability-report.json"),
         `${JSON.stringify(a1PortabilityReport, null, 2)}\n`,
+        "utf8"
+      );
+    }
+
+    // =========================================================================
+    // 4h. T8 (`flyingrobots/desk#133`, Gate A.1 §6 & `A.1.7`): Standalone
+    //     `echo-presentation-verify` CLI vs Clean Browser WASM Verifier Parity
+    //     Across Both Prerequisite Arrival Orders (with Bridge Deleted!)
+    // =========================================================================
+    {
+      const verifyBin = path.join(
+        __dirname,
+        "rust-kernel",
+        "target",
+        "release",
+        "echo-presentation-verify"
+      );
+      assert.ok(
+        fs.existsSync(verifyBin),
+        `echo-presentation-verify binary must exist at ${verifyBin}`
+      );
+
+      const trustedDir = path.join(__dirname, "traces", "trusted");
+      const honestDir = path.join(__dirname, "traces", "bundles", "honest");
+      const timeFirstDir = path.join(__dirname, "traces", "bundles", "honest-time-first");
+      fs.mkdirSync(trustedDir, { recursive: true });
+      fs.mkdirSync(honestDir, { recursive: true });
+      fs.mkdirSync(timeFirstDir, { recursive: true });
+
+      const policyPath = path.join(trustedDir, "run-policy.cbor");
+      const unanchoredPolicyPath = path.join(trustedDir, "unanchored-policy.cbor");
+      const honestBundleFile = path.join(honestDir, "bundle.cbor");
+      const timeFirstBundleFile = path.join(timeFirstDir, "bundle.cbor");
+      const sessionId = "a1-7-browser-dual-order";
+
+      // 1. Mint external trusted policy OUT OF BAND via standalone `echo-presentation-verify` CLI (no bundle input!)
+      const mintRes = spawnSync(
+        verifyBin,
+        ["mint-policy", "--session-id", sessionId, "--out", policyPath],
+        { encoding: "utf8" }
+      );
+      assert.equal(mintRes.status, 0, `mint-policy failed: ${mintRes.stderr}`);
+      const mintUnanchoredRes = spawnSync(
+        verifyBin,
+        [
+          "mint-policy",
+          "--session-id",
+          sessionId,
+          "--without-historical-anchors",
+          "--out",
+          unanchoredPolicyPath,
+        ],
+        { encoding: "utf8" }
+      );
+      assert.equal(mintUnanchoredRes.status, 0);
+
+      const policyBuf = fs.readFileSync(policyPath);
+      const unanchoredPolicyBuf = fs.readFileSync(unanchoredPolicyPath);
+
+      // 2. Producer Browser Context: export BOTH arrival orders from browser WASM, strip bridge diagnostics, and CLOSE context!
+      const prodCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const prodPage = await prodCtx.newPage();
+      const prodGuards = await attachOfflineAndErrorGuards(prodCtx, prodPage, false);
+
+      await prodPage.goto(`${baseUrl}/index.html`, { waitUntil: "networkidle" });
+      await prodPage.waitForFunction(() => window.__ECHO_CHAT_DEBUG__?.ready === true);
+
+      const exportedDual = await prodPage.evaluate(async (sid) => {
+        const wasm = await import("./pkg/group_chat_kernel.js");
+        const rawEvidenceFirst = window.__ECHO_CHAT_DEBUG__.exportHonestBundleWithOrderBytes(
+          sid,
+          true
+        );
+        const rawTimeFirst = window.__ECHO_CHAT_DEBUG__.exportHonestBundleWithOrderBytes(
+          sid,
+          false
+        );
+        // Delete bridge diagnostics completely before saving!
+        const strippedEvidenceFirst = wasm.strip_bundle_bridge_diagnostics_cbor(rawEvidenceFirst);
+        const strippedTimeFirst = wasm.strip_bundle_bridge_diagnostics_cbor(rawTimeFirst);
+        return {
+          evidenceFirst: Array.from(strippedEvidenceFirst),
+          timeFirst: Array.from(strippedTimeFirst),
+        };
+      }, sessionId);
+
+      assert.deepEqual(prodGuards.externalRequests, []);
+      assert.deepEqual(prodGuards.consoleErrors, []);
+      assert.deepEqual(prodGuards.pageErrors, []);
+      await prodCtx.close();
+
+      const evidenceFirstBuf = Buffer.from(exportedDual.evidenceFirst);
+      const timeFirstBuf = Buffer.from(exportedDual.timeFirst);
+      fs.writeFileSync(honestBundleFile, evidenceFirstBuf);
+      fs.writeFileSync(timeFirstBundleFile, timeFirstBuf);
+
+      // 3. Verify BOTH browser-exported bundles via native `echo-presentation-verify` CLI!
+      const cliOrderA = spawnSync(
+        verifyBin,
+        ["verify", "--policy", policyPath, "--bundle", honestDir, "--json"],
+        { encoding: "utf8" }
+      );
+      assert.equal(cliOrderA.status, 0, `CLI Order A failed: ${cliOrderA.stdout} ${cliOrderA.stderr}`);
+      const cliOrderAReport = JSON.parse(cliOrderA.stdout.trim()).report;
+      assert.equal(cliOrderAReport.verdict, "VERIFIED");
+
+      const cliOrderB = spawnSync(
+        verifyBin,
+        ["verify", "--policy", policyPath, "--bundle", timeFirstDir, "--json"],
+        { encoding: "utf8" }
+      );
+      assert.equal(cliOrderB.status, 0, `CLI Order B failed: ${cliOrderB.stdout} ${cliOrderB.stderr}`);
+      const cliOrderBReport = JSON.parse(cliOrderB.stdout.trim()).report;
+      assert.equal(cliOrderBReport.verdict, "VERIFIED");
+
+      const cliIncomplete = spawnSync(
+        verifyBin,
+        ["verify", "--policy", unanchoredPolicyPath, "--bundle", honestDir, "--json"],
+        { encoding: "utf8" }
+      );
+      assert.equal(cliIncomplete.status, 1);
+      const cliIncompleteReport = JSON.parse(cliIncomplete.stdout.trim()).report;
+      assert.equal(cliIncompleteReport.verdict, "INCOMPLETE");
+
+      // 4. Clean Isolated Browser WASM Verifier (zero `init_chat()`, zero UI, zero bridge):
+      //    assert exact field-for-field JSON report parity with the native CLI!
+      const cleanCtx = await browser.newContext({ viewport: { width: 1024, height: 768 } });
+      const cleanPage = await cleanCtx.newPage();
+      await cleanPage.route("**/clean-offline-verifier.html", async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: "text/html",
+          body: "<!doctype html><meta charset='utf-8'><title>Isolated Verifier</title>",
+        });
+      });
+      const cleanGuards = await attachOfflineAndErrorGuards(cleanCtx, cleanPage, false);
+
+      await cleanPage.goto(`${baseUrl}/clean-offline-verifier.html`, { waitUntil: "networkidle" });
+      const wasmVerdicts = await cleanPage.evaluate(
+        async ({ pol, unanchoredPol, bunA, bunB }) => {
+          const wasm = await import("./pkg/group_chat_kernel.js");
+          await wasm.default();
+          // NO `wasm.init_chat()`!
+          const pBytes = new Uint8Array(pol);
+          const upBytes = new Uint8Array(unanchoredPol);
+          const aBytes = new Uint8Array(bunA);
+          const bBytes = new Uint8Array(bunB);
+          return {
+            hasChatDebug: Boolean(window.__ECHO_CHAT_DEBUG__),
+            orderA: JSON.parse(wasm.verify_presentation_bundle_cbor(pBytes, aBytes)),
+            orderB: JSON.parse(wasm.verify_presentation_bundle_cbor(pBytes, bBytes)),
+            incomplete: JSON.parse(wasm.verify_presentation_bundle_cbor(upBytes, aBytes)),
+          };
+        },
+        {
+          pol: Array.from(policyBuf),
+          unanchoredPol: Array.from(unanchoredPolicyBuf),
+          bunA: Array.from(evidenceFirstBuf),
+          bunB: Array.from(timeFirstBuf),
+        }
+      );
+
+      assert.equal(wasmVerdicts.hasChatDebug, false);
+      assert.deepEqual(
+        wasmVerdicts.orderA,
+        cliOrderAReport,
+        "Browser WASM verifier and native CLI must produce field-for-field identical JSON report on Order A"
+      );
+      assert.deepEqual(
+        wasmVerdicts.orderB,
+        cliOrderBReport,
+        "Browser WASM verifier and native CLI must produce field-for-field identical JSON report on Order B"
+      );
+      assert.deepEqual(
+        wasmVerdicts.incomplete,
+        cliIncompleteReport,
+        "Browser WASM verifier and native CLI must produce field-for-field identical INCOMPLETE report"
+      );
+      assert.equal(
+        cliOrderAReport.director_dependency_proof.prerequisite_arrival_order,
+        "evidence_before_due_time"
+      );
+      assert.equal(
+        cliOrderBReport.director_dependency_proof.prerequisite_arrival_order,
+        "due_time_before_evidence"
+      );
+
+      assert.deepEqual(cleanGuards.externalRequests, []);
+      assert.deepEqual(cleanGuards.consoleErrors, []);
+      assert.deepEqual(cleanGuards.pageErrors, []);
+      await cleanCtx.close();
+
+      const a1VerifierReport = {
+        schema: "desk.exp.group_chat.a1_7_verifier_report/v1",
+        generated_at: new Date().toISOString(),
+        echo_commit_pinned: "845b53191fa487233b6e99f51af0c02551cdb06b",
+        policy_path: "traces/trusted/run-policy.cbor",
+        bridge_diagnostics_deleted_on_disk: true,
+        native_cli_vs_browser_wasm_deep_equal: true,
+        order_a_evidence_before_due_time: cliOrderAReport,
+        order_b_due_time_before_evidence: cliOrderBReport,
+        unanchored_policy_incomplete_control: cliIncompleteReport,
+      };
+      report.a1_7_standalone_verifier = a1VerifierReport;
+      fs.writeFileSync(
+        path.join(__dirname, "traces", "a1-7-verifier-report.json"),
+        `${JSON.stringify(a1VerifierReport, null, 2)}\n`,
         "utf8"
       );
     }
