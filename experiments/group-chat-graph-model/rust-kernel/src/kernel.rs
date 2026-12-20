@@ -21,12 +21,16 @@ use crate::fixtures::{
 use crate::history::ChatUniverse;
 use crate::ids::{domain_hash, worldline_bytes};
 use crate::observation::evaluate_query_bytes;
+use crate::portable_bundle::{
+    BridgeDiagnosticsSectionV1, PresentationEvidenceBundleV1, build_honest_scene_04_bundle_bytes,
+};
 use crate::protocol::{
     APP_OP_FORK_FROM_CUT, APP_OP_LOAD_SCENARIO, APP_OP_REHEARSE_AWARD_ADVANCE_TIME,
     APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE, APP_OP_REHEARSE_AWARD_EXIT,
     APP_OP_REHEARSE_AWARD_RECONCILE, APP_OP_REHEARSE_AWARD_SCRUB, APP_OP_REHEARSE_AWARD_START,
     APP_OP_RESET_CURSOR, APP_OP_SEEK_CUT, APP_OP_STEP_BATCH, ForkFromCutRequest,
     LoadScenarioRequest, QUERY_DIRECTOR_COLD_REPLAY, QUERY_DIRECTOR_STATE,
+    QUERY_PRESENT_EXPORT_BUNDLE, QUERY_PRESENT_RECOVER_BUNDLE,
     QUERY_TRUSTED_HOST_A1_CAUSAL_RECOVERY, QUERY_TRUSTED_HOST_A1_SMOKE,
     RehearseAwardDeliverRequest, RehearseAwardReconcileRequest, RehearseAwardStartRequest,
     RehearseAwardTimeRequest, SeekCutRequest, StepBatchRequest,
@@ -652,6 +656,39 @@ impl KernelPort for GroupChatKernel {
                                         code: error_codes::ENGINE_ERROR,
                                         message: e.to_string(),
                                     }
+                                })?;
+                            serde_json::to_vec(&rep).map_err(|e| AbiError {
+                                code: error_codes::CODEC_ERROR,
+                                message: e.to_string(),
+                            })?
+                        }
+                        QUERY_PRESENT_EXPORT_BUNDLE => {
+                            let cbor_bytes =
+                                build_honest_scene_04_bundle_bytes().map_err(|e| AbiError {
+                                    code: error_codes::ENGINE_ERROR,
+                                    message: e.to_string(),
+                                })?;
+                            let _ = BridgeDiagnosticsSectionV1 {
+                                delivery_summary: String::new(),
+                                delivery_attempt_count: 0,
+                            };
+                            serde_json::to_vec(&serde_json::json!({
+                                "bundle_cbor_hex": hex::encode(&cbor_bytes),
+                                "bundle_byte_len": cbor_bytes.len(),
+                            }))
+                            .map_err(|e| AbiError {
+                                code: error_codes::CODEC_ERROR,
+                                message: e.to_string(),
+                            })?
+                        }
+                        QUERY_PRESENT_RECOVER_BUNDLE => {
+                            let (_, rep) =
+                                PresentationEvidenceBundleV1::decode_and_recover_read_only(
+                                    vars_bytes,
+                                )
+                                .map_err(|e| AbiError {
+                                    code: error_codes::INVALID_PAYLOAD,
+                                    message: e.to_string(),
                                 })?;
                             serde_json::to_vec(&rep).map_err(|e| AbiError {
                                 code: error_codes::CODEC_ERROR,

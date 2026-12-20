@@ -95,6 +95,10 @@ pub const QUERY_DIRECTOR_COLD_REPLAY: u32 = 0x4351_000D;
 pub const QUERY_TRUSTED_HOST_A1_SMOKE: u32 = 0x4351_000E;
 /// Query `trusted_host.a1_causal_recovery`: runs A.1.4–A.1.5 cross-worldline `CausalTickReceiptRef` parent resolution, `causal_receipt_history` pagination, and fresh-host in-memory WAL recovery inside browser WASM.
 pub const QUERY_TRUSTED_HOST_A1_CAUSAL_RECOVERY: u32 = 0x4351_000F;
+/// Query `present.export_bundle`: exports a completed Scene 04 `PresentationEvidenceBundleV1` as raw canonical CBOR bytes (`desk.exp.presentation_bundle/v1`).
+pub const QUERY_PRESENT_EXPORT_BUNDLE: u32 = 0x4351_0010;
+/// Query `present.recover_bundle`: decodes raw `PresentationEvidenceBundleV1` bytes in a fresh read-only recovery pass (`vars_bytes` = raw bundle `.cbor`) and returns the 4-property JSON report.
+pub const QUERY_PRESENT_RECOVER_BUNDLE: u32 = 0x4351_0011;
 
 /// Encodes `vars` as canonical CBOR and wraps it in an EINT v1 byte envelope.
 ///
