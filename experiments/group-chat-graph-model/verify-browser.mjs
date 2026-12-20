@@ -1730,6 +1730,68 @@ async function main() {
     }
 
     // =========================================================================
+    // 4e. T5 (`flyingrobots/desk#130`, Gate A.1 `A.1.0–A.1.3`):
+    //     Live browser WASM execution of `TrustedRuntimeHost` + in-memory WAL + two worldlines
+    // =========================================================================
+    {
+      const wasmPath = path.join(__dirname, "pkg", "group_chat_kernel_bg.wasm");
+      const wasmBytesLen = fs.statSync(wasmPath).size;
+
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      const page = await context.newPage();
+      const guards = await attachOfflineAndErrorGuards(context, page, false);
+
+      await page.goto(`${baseUrl}/index.html`, { waitUntil: "networkidle" });
+      await page.waitForFunction(() => window.__ECHO_CHAT_DEBUG__?.ready === true);
+
+      const a1Smoke = await page.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        return dbg.observeQuery("w0", dbg.queries.QUERY_TRUSTED_HOST_A1_SMOKE);
+      });
+
+      assert.equal(a1Smoke.in_memory_wal_active, true);
+      assert.ok(a1Smoke.wal_frame_count > 10 && a1Smoke.wal_commit_count > 10);
+      assert.notEqual(a1Smoke.chat_worldline_id_hex, a1Smoke.director_worldline_id_hex);
+      assert.notEqual(a1Smoke.chat_warp_id_hex, a1Smoke.director_warp_id_hex);
+      assert.equal(a1Smoke.peer_worldline_isolation_verified, true);
+      assert.equal(a1Smoke.uninstalled_op_refused_without_ticket, true);
+      assert.equal(a1Smoke.wrong_intent_kind_refused_without_ticket, true);
+      assert.equal(a1Smoke.duplicate_submission_not_restaged, true);
+      assert.equal(a1Smoke.chat_roots_match_chat_only_control, true);
+      assert.equal(a1Smoke.chat_award_receipt.pending_before_staging, true);
+      assert.equal(a1Smoke.chat_award_receipt.staged_before_tick, true);
+      assert.equal(a1Smoke.chat_award_receipt.applied_after_tick, true);
+      assert.equal(a1Smoke.director_time_receipt.applied_after_tick, true);
+
+      assert.deepEqual(guards.externalRequests, []);
+      assert.deepEqual(guards.consoleErrors, []);
+      assert.deepEqual(guards.pageErrors, []);
+      await context.close();
+
+      const a1Report = {
+        schema: "desk.exp.group_chat.a1_0_to_3_report/v1",
+        generated_at: new Date().toISOString(),
+        echo_commit_pinned: "845b53191fa487233b6e99f51af0c02551cdb06b",
+        rustc_toolchain: "1.100.1",
+        wasm_bindgen_version: "0.2.130",
+        warp_core_features: [
+          "trusted_runtime",
+          "native_rule_bootstrap",
+          "footprint_enforce_release",
+        ],
+        host_test_enabled: false,
+        wasm_artifact_bytes: wasmBytesLen,
+        browser_execution: a1Smoke,
+      };
+      report.a1_0_to_3_trusted_runtime_host = a1Report;
+      fs.writeFileSync(
+        path.join(__dirname, "traces", "a1-0-to-3-report.json"),
+        `${JSON.stringify(a1Report, null, 2)}\n`,
+        "utf8"
+      );
+    }
+
+    // =========================================================================
     // 5. Optional: Record Complete Cinematic Autoplay Demonstration (`--record-demo`)
     // =========================================================================
     if (recordDemoDest) {

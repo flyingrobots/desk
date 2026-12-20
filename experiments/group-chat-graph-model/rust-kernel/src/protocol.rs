@@ -91,6 +91,8 @@ pub const QUERY_CHAT_ENGINE_CONFLICT_CONTROL: u32 = 0x4351_000B;
 pub const QUERY_DIRECTOR_STATE: u32 = 0x4351_000C;
 /// Query `director.cold_replay`: runs disconnected `W_director` cold replay with `W_chat` access disabled.
 pub const QUERY_DIRECTOR_COLD_REPLAY: u32 = 0x4351_000D;
+/// Query `trusted_host.a1_smoke`: runs A.1.1–A.1.3 two-worldline `TrustedRuntimeHost` + in-memory WAL ticketed admission and isolation proof inside browser WASM.
+pub const QUERY_TRUSTED_HOST_A1_SMOKE: u32 = 0x4351_000E;
 
 /// Encodes `vars` as canonical CBOR and wraps it in an EINT v1 byte envelope.
 ///

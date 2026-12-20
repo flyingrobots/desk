@@ -37,6 +37,7 @@ const QUERY_CHAT_RAW_LEDGER = 0x4351_000a;
 const QUERY_CHAT_ENGINE_CONFLICT_CONTROL = 0x4351_000b;
 const QUERY_DIRECTOR_STATE = 0x4351_000c;
 const QUERY_DIRECTOR_COLD_REPLAY = 0x4351_000d;
+const QUERY_TRUSTED_HOST_A1_SMOKE = 0x4351_000e;
 
 // Tunable presentation defaults (§2 — completely independent of WASM simulation logical_time_ms!)
 export const CINEMATIC_DURATIONS_MS = {
@@ -2341,6 +2342,7 @@ async function boot() {
         QUERY_CHAT_ENGINE_CONFLICT_CONTROL,
         QUERY_DIRECTOR_STATE,
         QUERY_DIRECTOR_COLD_REPLAY,
+        QUERY_TRUSTED_HOST_A1_SMOKE,
       },
       dispatchAppOp,
       observeHead,

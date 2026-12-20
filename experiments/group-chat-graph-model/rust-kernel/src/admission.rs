@@ -86,26 +86,50 @@ enum ValidAction {
     },
 }
 
-/// Admits and executes one recorded [`InputBatch`] against `state` via `Engine::commit_with_state`.
+/// Prepared admitted envelopes and pre-commit decision metadata produced by [`prepare_worldline_batch`]
+/// so both direct `Engine::commit_with_state` (`ChatUniverse`) and ticketed `TrustedRuntimeHost`
+/// (`TrustedGateA1Host`) run the exact same room arbitration and `IngressEnvelope` stream!
+pub struct PreparedBatchEnvelopes {
+    /// Target cut ID (`w0@c16`).
+    pub cut_id: String,
+    /// Batch timestamp in milliseconds.
+    pub batch_time_ms: u64,
+    /// Pre-step `state_root` hex.
+    pub pre_root_hex: String,
+    /// Pre-step `WorldlineTick`.
+    pub echo_tick_before: u64,
+    /// Milestone tag.
+    pub milestone_tag: String,
+    /// Summary string.
+    pub summary: String,
+    /// Candidate dispositions.
+    pub candidate_outcomes: Vec<CandidateOutcomeRecord>,
+    /// Pairwise matrix cells.
+    pub pairwise_independence: Vec<PairwiseIndependenceCell>,
+    /// Issued work requests.
+    pub issued_work: Vec<IssuedWorkRequest>,
+    /// Ordered `(candidate_id, canonical_rule_name, IngressEnvelope)` tuples ready for engine or runtime admission.
+    pub admitted_envelopes: Vec<(String, &'static str, IngressEnvelope)>,
+}
+
+/// Validates and arbitrates one [`InputBatch`] against `state` without executing the commit yet.
 ///
 /// # Errors
 ///
-/// Returns [`KernelError`] on backward timestamps, invalid jitter bounds, footprint violations, or engine errors.
+/// Returns [`KernelError`] on backward timestamps, invalid jitter bounds, or room atom read failures.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-pub fn step_worldline_batch(
+pub fn prepare_worldline_batch(
     warp_id: WarpId,
-    engine: &mut Engine,
-    state: &mut WorldlineState,
+    state: &WorldlineState,
     worldline_id: &str,
     next_cut_index: usize,
-    parent_cut_id: &str,
     last_logical_time_ms: u64,
     participant_ids: &[String],
     batch: &InputBatch,
     policy: &FloorPolicy,
     ids: &mut IdAllocator,
     ledger: &mut EvidenceLedger,
-) -> Result<StepDecisionRecord, KernelError> {
+) -> Result<PreparedBatchEnvelopes, KernelError> {
     let batch_time_ms = batch.logical_time_ms.0;
     if batch_time_ms < last_logical_time_ms {
         return Err(KernelError::BackwardTimestamp {
@@ -159,7 +183,7 @@ pub fn step_worldline_batch(
     append_due_candidates(&pre_room, batch_time_ms, warp_id, &mut pre_valid);
 
     // 3. Build pairwise independence matrix over all pre-valid candidates (§6).
-    let mut pairwise_independence = compute_pairwise_matrix(&pre_valid, &ledger.node_labels);
+    let pairwise_independence = compute_pairwise_matrix(&pre_valid, &ledger.node_labels);
 
     // 4. Arbitrate conflicts in strict Rank 1..=5 order (§4.3).
     let mut admitted_envelopes: Vec<(String, &'static str, IngressEnvelope)> = Vec::new();
@@ -338,7 +362,6 @@ pub fn step_worldline_batch(
                 }
             }
             _ => {
-                // Rank 5: independent pending slot bids execute together in one Echo transaction!
                 let mut r5: Vec<PreValidCandidate> = pre_valid
                     .iter()
                     .filter(|c| c.rank == 5)
@@ -405,7 +428,6 @@ pub fn step_worldline_batch(
                     }
                 }
 
-                // Check if this batch filled all remaining pending slots in the active round; if so, schedule immediate wake!
                 if let Some(round) = &pre_room.active_round {
                     let all_filled_after = round.slot_ids.iter().all(|sid| {
                         slot_winners.contains_key(sid)
@@ -436,6 +458,64 @@ pub fn step_worldline_batch(
             outcomes.len()
         );
     }
+
+    Ok(PreparedBatchEnvelopes {
+        cut_id,
+        batch_time_ms,
+        pre_root_hex,
+        echo_tick_before,
+        milestone_tag,
+        summary,
+        candidate_outcomes: outcomes,
+        pairwise_independence,
+        issued_work,
+        admitted_envelopes,
+    })
+}
+
+/// Admits and executes one recorded [`InputBatch`] against `state` via `Engine::commit_with_state`.
+///
+/// # Errors
+///
+/// Returns [`KernelError`] on backward timestamps, invalid jitter bounds, footprint violations, or engine errors.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn step_worldline_batch(
+    warp_id: WarpId,
+    engine: &mut Engine,
+    state: &mut WorldlineState,
+    worldline_id: &str,
+    next_cut_index: usize,
+    parent_cut_id: &str,
+    last_logical_time_ms: u64,
+    participant_ids: &[String],
+    batch: &InputBatch,
+    policy: &FloorPolicy,
+    ids: &mut IdAllocator,
+    ledger: &mut EvidenceLedger,
+) -> Result<StepDecisionRecord, KernelError> {
+    let PreparedBatchEnvelopes {
+        cut_id,
+        batch_time_ms,
+        pre_root_hex,
+        echo_tick_before,
+        milestone_tag,
+        summary,
+        candidate_outcomes: outcomes,
+        mut pairwise_independence,
+        issued_work,
+        admitted_envelopes,
+    } = prepare_worldline_batch(
+        warp_id,
+        state,
+        worldline_id,
+        next_cut_index,
+        last_logical_time_ms,
+        participant_ids,
+        batch,
+        policy,
+        ids,
+        ledger,
+    )?;
 
     // 5. Execute through `Engine::commit_with_state` ONLY when admitted envelopes exist (§6).
     let (post_root_hex, echo_tick_after, observed_accesses, native_echo) =

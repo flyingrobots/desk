@@ -349,6 +349,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "echo-edict-canonical",
+ "echo-registry-api",
  "echo-wasm-abi",
  "hex",
  "js-sys",

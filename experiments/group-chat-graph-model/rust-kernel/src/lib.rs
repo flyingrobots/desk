@@ -43,6 +43,8 @@ pub mod room_view;
 pub mod rules;
 /// Deterministic `WarpId`, `NodeId`, `EdgeId`, `TypeId` schema and `@mention` parsing.
 pub mod schema;
+/// Encapsulated `TrustedRuntimeHost` + in-memory WAL two-worldline adapter (`A.1.1–A.1.5`).
+pub mod trusted_host;
 
 use echo_wasm_abi::kernel_port::{
     DispatchResponse, ErrEnvelope, ObservationArtifact, ObservationAt, ObservationCoordinate,

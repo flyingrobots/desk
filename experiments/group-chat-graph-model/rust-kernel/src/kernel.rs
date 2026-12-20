@@ -27,9 +27,10 @@ use crate::protocol::{
     APP_OP_REHEARSE_AWARD_RECONCILE, APP_OP_REHEARSE_AWARD_SCRUB, APP_OP_REHEARSE_AWARD_START,
     APP_OP_RESET_CURSOR, APP_OP_SEEK_CUT, APP_OP_STEP_BATCH, ForkFromCutRequest,
     LoadScenarioRequest, QUERY_DIRECTOR_COLD_REPLAY, QUERY_DIRECTOR_STATE,
-    RehearseAwardDeliverRequest, RehearseAwardReconcileRequest, RehearseAwardStartRequest,
-    RehearseAwardTimeRequest, SeekCutRequest, StepBatchRequest,
+    QUERY_TRUSTED_HOST_A1_SMOKE, RehearseAwardDeliverRequest, RehearseAwardReconcileRequest,
+    RehearseAwardStartRequest, RehearseAwardTimeRequest, SeekCutRequest, StepBatchRequest,
 };
+use crate::trusted_host::TrustedGateA1Host;
 
 /// Isolated Gate A rehearsal session owning its own `W_chat` subject, `W_director` worldline,
 /// and journaled `GateABridge` without touching the user's interactive `ChatUniverse`.
@@ -535,6 +536,18 @@ impl KernelPort for GroupChatKernel {
                             .director
                             .cold_replay_disconnected()
                             .map_err(|e| Self::map_err(&e))?;
+                        serde_json::to_vec(&rep).map_err(|e| AbiError {
+                            code: error_codes::CODEC_ERROR,
+                            message: e.to_string(),
+                        })?
+                    }
+                    QUERY_TRUSTED_HOST_A1_SMOKE => {
+                        let rep = TrustedGateA1Host::run_a1_0_to_3_self_check().map_err(|e| {
+                            AbiError {
+                                code: error_codes::ENGINE_ERROR,
+                                message: e.to_string(),
+                            }
+                        })?;
                         serde_json::to_vec(&rep).map_err(|e| AbiError {
                             code: error_codes::CODEC_ERROR,
                             message: e.to_string(),
