@@ -92,6 +92,9 @@ export class GraphWorkbenchView {
     this.mode = "room_state";
     this.cameraMode = "follow"; // "follow" | "fit" | "free"
     this.expandOlderMessages = false;
+    this.focusChainOnly = false;
+    this.lastEvidenceTotalCount = 0;
+    this.lastEvidenceVisibleCount = 0;
     this.collapseHistoryRuns = true;
     this.expandedHistoryRunIds = new Set();
     this.lastGraphData = null;
@@ -234,6 +237,8 @@ export class GraphWorkbenchView {
     if (this.mode === "worldline_history") {
       this.collapseHistoryRuns = !this.collapseHistoryRuns;
       this.expandedHistoryRunIds.clear();
+    } else if (this.mode === "causal_evidence") {
+      this.focusChainOnly = !this.focusChainOnly;
     } else {
       this.expandOlderMessages = !this.expandOlderMessages;
     }
@@ -249,6 +254,14 @@ export class GraphWorkbenchView {
   getWindowToggleLabel() {
     if (this.mode === "worldline_history") {
       return this.collapseHistoryRuns ? "History: Compact" : "History: All Cuts";
+    }
+    if (this.mode === "causal_evidence") {
+      const tot = this.lastEvidenceTotalCount;
+      const vis = this.lastEvidenceVisibleCount;
+      if (this.focusChainOnly) {
+        return tot > 0 ? `Evidence: Focused (${vis}/${tot})` : "Evidence: Focused";
+      }
+      return tot > 0 ? `Evidence: All (${tot}/${tot})` : "Evidence: All";
     }
     return this.expandOlderMessages ? "Window: All Messages" : "Window: Sliding";
   }
@@ -677,7 +690,55 @@ export class GraphWorkbenchView {
 
   // --- 2. Ledger-Complete Topological Evidence DAG Layout ---
   layoutCausalDag(data) {
-    const nodes = (data.nodes || []).map((n) => ({ ...n, w: 192, h: 54, retired: false }));
+    const allNodes = (data.nodes || []).map((n) => ({ ...n, w: 192, h: 54, retired: false }));
+    const allEdges = data.edges || [];
+    this.lastEvidenceTotalCount = allNodes.length;
+
+    let nodes = allNodes;
+    let edges = allEdges;
+
+    const selectedMatchAll = this.selectedFocusId
+      ? allNodes.find(
+          (n) => n.focus_id === this.selectedFocusId || n.id.endsWith(`:${this.selectedFocusId}`)
+        )
+      : null;
+
+    if (this.focusChainOnly && selectedMatchAll) {
+      const fwd = new Map();
+      const rev = new Map();
+      for (const e of allEdges) {
+        if (!fwd.has(e.from)) fwd.set(e.from, []);
+        if (!rev.has(e.to)) rev.set(e.to, []);
+        fwd.get(e.from).push(e.to);
+        rev.get(e.to).push(e.from);
+      }
+      const keep = new Set([selectedMatchAll.id]);
+      const qFwd = [selectedMatchAll.id];
+      while (qFwd.length > 0) {
+        const cur = qFwd.shift();
+        for (const nxt of fwd.get(cur) || []) {
+          if (!keep.has(nxt)) {
+            keep.add(nxt);
+            qFwd.push(nxt);
+          }
+        }
+      }
+      const qRev = [selectedMatchAll.id];
+      while (qRev.length > 0) {
+        const cur = qRev.shift();
+        for (const prv of rev.get(cur) || []) {
+          if (!keep.has(prv)) {
+            keep.add(prv);
+            qRev.push(prv);
+          }
+        }
+      }
+      nodes = allNodes.filter((n) => keep.has(n.id));
+      edges = allEdges.filter((e) => keep.has(e.from) && keep.has(e.to));
+    }
+
+    this.lastEvidenceVisibleCount = nodes.length;
+
     const byDepth = new Map();
     for (const n of nodes) {
       const d = Number(n.depth ?? 0);
@@ -708,12 +769,14 @@ export class GraphWorkbenchView {
           .map((n) => n.id);
     return {
       nodes,
-      edges: data.edges || [],
+      edges,
       overlays: [],
       laneHeaders: [],
       swimlanes: [],
       focalIds,
-      collapsedCount: 0,
+      collapsedCount: allNodes.length - nodes.length,
+      evidenceTotalCount: allNodes.length,
+      evidenceVisibleCount: nodes.length,
     };
   }
 
@@ -1140,6 +1203,7 @@ export class GraphWorkbenchView {
 
     nodeJoin
       .attr("data-node-id", (d) => d.id)
+      .attr("data-node-kind", (d) => d.kind || null)
       .attr("data-retired", (d) => (d.retired ? "true" : null))
       .attr("data-stage-hidden", null)
       .style("pointer-events", null)

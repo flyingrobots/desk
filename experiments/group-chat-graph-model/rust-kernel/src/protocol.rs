@@ -44,6 +44,14 @@ pub const APP_OP_SEEK_CUT: u32 = 0x4341_0003;
 pub const APP_OP_RESET_CURSOR: u32 = 0x4341_0004;
 /// Host application op: reset and load a named fixture scenario (`"wallet"`, `"minimal_race"`, `"empty"`).
 pub const APP_OP_LOAD_SCENARIO: u32 = 0x4341_0005;
+/// Host application op: start or restart an isolated presentation session without touching user branches.
+pub const APP_OP_PRESENT_START: u32 = 0x4341_0006;
+/// Host application op: synchronize presentation horizon, counterfactual retention, and cursor cut.
+pub const APP_OP_PRESENT_SYNC_HORIZON: u32 = 0x4341_0007;
+/// Host application op: exit guided presentation into interactive debugging at the current cut, preserving user branches.
+pub const APP_OP_PRESENT_TAKE_CONTROL: u32 = 0x4341_0008;
+/// Host application op: exit guided presentation and restore the prior interactive session untouched.
+pub const APP_OP_PRESENT_EXIT: u32 = 0x4341_0009;
 
 // --- Application-level `KernelPort::observe` Query IDs (`ObservationProjection::Query`) ---
 
@@ -63,6 +71,10 @@ pub const QUERY_CHAT_HISTORY: u32 = 0x4351_0006;
 pub const QUERY_CHAT_COMPARE: u32 = 0x4351_0007;
 /// Query `chat.cold_replay`: runs an independent cold replay of a worldline and returns verification report.
 pub const QUERY_CHAT_COLD_REPLAY: u32 = 0x4351_0008;
+/// Query `chat.raw_ledger`: returns raw cut-scoped `EvidenceLedger`, `RoomSnapshot`, and non-accepted candidate outcomes without running `build_causal_evidence_dag`.
+pub const QUERY_CHAT_RAW_LEDGER: u32 = 0x4351_000A;
+/// Query `chat.engine_conflict_control`: runs two overlapping `OP_RECORD_BID` envelopes through Echo's native scheduler on an isolated scratch state and returns `FootprintConflict` + `blocked_by`.
+pub const QUERY_CHAT_ENGINE_CONFLICT_CONTROL: u32 = 0x4351_000B;
 
 /// Encodes `vars` as canonical CBOR and wraps it in an EINT v1 byte envelope.
 ///
@@ -420,8 +432,21 @@ pub struct SeekCutRequest {
 /// Request payload for `APP_OP_LOAD_SCENARIO`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoadScenarioRequest {
-    /// Scenario name (`"wallet"`, `"minimal_race_human_first"`, `"minimal_race_completion_first"`, `"minimal_race_same_batch"`, `"empty"`).
+    /// Scenario name (`"wallet"`, `"presentation_w0"`, `"duplicate_bid_control"`, `"empty"`).
     pub scenario: String,
+}
+
+/// Request payload for `APP_OP_PRESENT_SYNC_HORIZON`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresentSyncHorizonRequest {
+    /// Target worldline identifier (`"w0"` or dynamically forked `"w1"`).
+    pub worldline_id: String,
+    /// Target cut index (`0..=tip`).
+    pub cut_index: usize,
+    /// Optional visible horizon cap for `"w0"` so reverse seeks expose zero unearned future cuts.
+    pub w0_visible_cut_cap: Option<usize>,
+    /// Whether dynamically forked counterfactual branches (`id != "w0"`) should remain materialized.
+    pub keep_counterfactual_branches: bool,
 }
 
 /// Query vars for `chat.room`, `chat.graph`, `chat.decision`, `chat.footprints`, `chat.provenance`, and `chat.cold_replay`.
