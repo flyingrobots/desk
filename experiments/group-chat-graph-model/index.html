@@ -979,6 +979,9 @@
           <button id="btn-presentation" data-testid="btn-presentation" class="btn" type="button" aria-pressed="false" disabled title="Toggle Presentation Mode (~70% graph canvas, collapsed transcript, slide-in inspector) (v)">
             Present <kbd>v</kbd>
           </button>
+          <button id="btn-rehearse-award" data-testid="btn-rehearse-award" class="btn" type="button" aria-pressed="false" disabled title="Toggle isolated Gate A Scene 04 Rehearse Award director worldline">
+            Rehearse Award (Gate A)
+          </button>
 
           <select id="theme-select" data-testid="theme-select" class="select-input hide-in-presentation" aria-label="Color theme">
             <option value="system">System</option>
@@ -1016,6 +1019,36 @@
       </div>
 
       <nav id="milestone-rail" data-testid="milestone-rail" class="milestone-rail" aria-label="Executed worldline cuts"></nav>
+
+      <div id="gate-a-rehearsal-bar" data-testid="gate-a-rehearsal-bar" class="inspector-box" hidden style="margin-top:0.35rem;padding:0.45rem 0.65rem;">
+        <div class="brand-row" style="gap:0.5rem;">
+          <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+            <span class="badge badge-primary mono" data-testid="gate-a-posture-badge">Gate A · application_witnessed</span>
+            <strong style="font-size:0.83rem;">Scene 04 Director Worldline (<code>w_director</code> · 19,000–27,000 ms)</strong>
+            <span id="gate-a-phase-badge" data-testid="gate-a-phase-badge" class="badge mono">pre_scene_masked</span>
+          </div>
+          <div class="toolbar-group" style="gap:0.35rem;">
+            <button id="btn-gate-a-deliver" data-testid="btn-gate-a-deliver" class="btn btn-primary" type="button">
+              Deliver Award Evidence
+            </button>
+            <button id="btn-gate-a-time-20000" data-testid="btn-gate-a-time-20000" class="btn" type="button">
+              Clock → 20,000 ms (Raw)
+            </button>
+            <button id="btn-gate-a-time-22000" data-testid="btn-gate-a-time-22000" class="btn" type="button">
+              Clock → 22,000 ms (−20)
+            </button>
+            <button id="btn-gate-a-time-23600" data-testid="btn-gate-a-time-23600" class="btn" type="button">
+              Clock → 23,600 ms (Due)
+            </button>
+            <label for="gate-a-scrub-slider" class="brand-subtitle mono">Playhead:</label>
+            <input id="gate-a-scrub-slider" data-testid="gate-a-scrub-slider" type="range" min="18500" max="27000" step="50" value="18500" style="width:150px;">
+            <span id="gate-a-playhead-readout" data-testid="gate-a-playhead-readout" class="mono" style="font-size:0.78rem;min-width:68px;">0 ms</span>
+            <button id="btn-gate-a-exit" data-testid="btn-gate-a-exit" class="btn" type="button">
+              Exit Rehearsal
+            </button>
+          </div>
+        </div>
+      </div>
     </header>
 
     <main class="workbench-grid">
@@ -1163,6 +1196,9 @@
             </button>
             <button id="insp-tab-compare" data-testid="insp-tab-compare" class="tab-btn" role="tab" aria-selected="false" type="button" disabled>
               Compare
+            </button>
+            <button id="insp-tab-director" data-testid="insp-tab-director" class="tab-btn" role="tab" aria-selected="false" type="button" disabled>
+              Director
             </button>
           </div>
         </div>

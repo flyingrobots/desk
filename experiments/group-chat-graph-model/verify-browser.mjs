@@ -1379,6 +1379,187 @@ async function main() {
     );
 
     // =========================================================================
+    // 4c. Gate A ("Rehearse Award"): Independent W_director worldline in browser WASM
+    // =========================================================================
+    const gateAReport = {
+      schema: "desk.exp.group_chat.gate_a_report/v1",
+      generated_at: new Date().toISOString(),
+    };
+    {
+      const context = await browser.newContext({ viewport: { width: 1480, height: 920 } });
+      const page = await context.newPage();
+      const guards = await attachOfflineAndErrorGuards(context, page, false);
+
+      await page.goto(`${baseUrl}/index.html`, { waitUntil: "networkidle" });
+      await page.waitForFunction(() => window.__ECHO_CHAT_DEBUG__?.ready === true);
+
+      // Capture baseline chat-only cuts w0@c0..c16 before starting Gate A rehearsal
+      const baselineChatCuts = await page.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        const hist = dbg.observeQuery("w0", dbg.queries.QUERY_CHAT_HISTORY);
+        return hist.branches.find((b) => b.worldline_id === "w0").cuts.slice(0, 17);
+      });
+
+      // 1. Order A: Deliver Award Evidence EARLY (t=0), verify spoiler masking across graph + inspector, then advance to due time (23,600 ms)
+      await page.click('[data-testid="btn-rehearse-award"]');
+      await page.click('[data-testid="btn-gate-a-deliver"]');
+
+      const earlyMaskedCheck = await page.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        const dir = dbg.observeQuery("w0", dbg.queries.QUERY_DIRECTOR_STATE);
+        const leaseHidden = document
+          .querySelector('#graph-svg g.graph-node[data-node-id="lease:w0-lease-3"]')
+          ?.getAttribute("data-stage-hidden");
+        const maskedBadge = Boolean(document.querySelector('[data-testid="director-masked-winner"]'));
+        const bannerText = document.getElementById("explanation-headline")?.textContent || "";
+        return {
+          dirWarpId: dir.director_warp_id_hex,
+          chatWarpId: dir.subject_warp_id_hex,
+          revealPhase: dir.current_cut.snapshot.reveal_phase,
+          hasObs: Boolean(dir.current_cut.snapshot.observed),
+          hasFocus: Boolean(dir.current_cut.snapshot.focus),
+          leaseHidden,
+          maskedBadge,
+          bannerSpoilsCodex: bannerText.toLowerCase().includes("codex won"),
+        };
+      });
+      assert.notEqual(earlyMaskedCheck.dirWarpId, earlyMaskedCheck.chatWarpId);
+      assert.equal(earlyMaskedCheck.hasObs, true);
+      assert.equal(earlyMaskedCheck.hasFocus, false);
+      assert.equal(earlyMaskedCheck.leaseHidden, "true", "Early award must stay masked on graph");
+      assert.equal(earlyMaskedCheck.maskedBadge, true, "Early award must stay masked in Director inspector");
+      assert.equal(earlyMaskedCheck.bannerSpoilsCodex, false, "Banner must not spoil winner before due time");
+
+      await page.click('[data-testid="btn-gate-a-time-20000"]');
+      await page.click('[data-testid="btn-gate-a-time-22000"]');
+      await page.click('[data-testid="btn-gate-a-time-23600"]');
+
+      const orderAFocused = await page.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        const dir = dbg.observeQuery("w0", dbg.queries.QUERY_DIRECTOR_STATE);
+        const cold = dbg.observeQuery("w0", dbg.queries.QUERY_DIRECTOR_COLD_REPLAY);
+        const leaseHidden = document
+          .querySelector('#graph-svg g.graph-node[data-node-id="lease:w0-lease-3"]')
+          ?.getAttribute("data-stage-hidden");
+        return {
+          focus: dir.current_cut.snapshot.focus,
+          cold,
+          leaseHidden,
+        };
+      });
+      assert.equal(orderAFocused.focus.lease_id, "w0-lease-3");
+      assert.equal(orderAFocused.focus.winner_agent_id, "codex");
+      assert.equal(orderAFocused.focus.committed_by_rule, "cmd/director/advance_time");
+      assert.equal(orderAFocused.leaseHidden, null);
+      assert.equal(orderAFocused.cold.passed, true);
+      assert.equal(orderAFocused.cold.subject_access_disabled, true);
+
+      // Scrub backward to 21,000 ms -> selects earlier director cut where winner was masked without mutating W_chat!
+      const chatRootBeforeScrub = await page.evaluate(
+        () => window.__ECHO_CHAT_DEBUG__.getStateSummary().stateRootHex
+      );
+      await page.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_SCRUB, { playhead_ms: 21000 });
+        dbg.refresh();
+      });
+      const scrubbedBack = await page.evaluate(() => ({
+        summary: window.__ECHO_CHAT_DEBUG__.getStateSummary(),
+        leaseHidden: document
+          .querySelector('#graph-svg g.graph-node[data-node-id="lease:w0-lease-3"]')
+          ?.getAttribute("data-stage-hidden"),
+      }));
+      assert.equal(scrubbedBack.summary.stateRootHex, chatRootBeforeScrub);
+      assert.equal(scrubbedBack.summary.directorRevealPhase, "raw_bids_only");
+      assert.equal(scrubbedBack.leaseHidden, "true");
+
+      // 2. Order B: Restart rehearsal, jump clock straight to 23,600 ms WITHOUT evidence -> must freeze with obstruction, then resume once on delivery!
+      await page.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_START, {
+          session_id: "gate-a-browser-order-b",
+          due_time_ms: 24200,
+          camera_policy_revision: 7,
+        });
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_ADVANCE_TIME, { playhead_ms: 24200 });
+        dbg.refresh();
+      });
+
+      const frozenState = await page.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        const dir = dbg.observeQuery("w0", dbg.queries.QUERY_DIRECTOR_STATE);
+        return {
+          phase: dir.current_cut.snapshot.reveal_phase,
+          obstruction: dir.current_cut.snapshot.obstruction,
+          hasDomObstructionBox: Boolean(
+            document.querySelector('[data-testid="director-obstruction-box"]')
+          ),
+        };
+      });
+      assert.equal(frozenState.phase, "frozen_awaiting_evidence");
+      assert.equal(frozenState.obstruction.missing_predicate, "observed_floor_award");
+      assert.equal(frozenState.hasDomObstructionBox, true);
+
+      // Deliver late evidence + duplicate retry -> resumes once via `cmd/director/observe_award` with zero duplicate commits,
+      // and W_chat cuts remain bit-for-bit identical to `baselineChatCuts` despite changed due_time_ms & camera_policy_revision!
+      const orderBResumed = await page.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE, {});
+        const cutsAfterFirst = dbg.observeQuery("w0", dbg.queries.QUERY_DIRECTOR_STATE).director_cuts
+          .length;
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE, {}); // duplicate retry!
+        const dir = dbg.observeQuery("w0", dbg.queries.QUERY_DIRECTOR_STATE);
+        const cold = dbg.observeQuery("w0", dbg.queries.QUERY_DIRECTOR_COLD_REPLAY);
+        const rehChatCuts = dbg.observeQuery("w0", dbg.queries.QUERY_CHAT_HISTORY).branches.find(
+          (b) => b.worldline_id === "w0"
+        ).cuts;
+        return {
+          cutsAfterFirst,
+          cutsAfterDup: dir.director_cuts.length,
+          focus: dir.current_cut.snapshot.focus,
+          obstruction: dir.current_cut.snapshot.obstruction,
+          cold,
+          rehChatCuts,
+        };
+      });
+      assert.equal(orderBResumed.cutsAfterDup, orderBResumed.cutsAfterFirst);
+      assert.equal(orderBResumed.obstruction, null);
+      assert.equal(orderBResumed.focus.lease_id, "w0-lease-3");
+      assert.equal(orderBResumed.focus.committed_by_rule, "cmd/director/observe_award");
+      assert.equal(orderBResumed.focus.camera_policy_revision, 7);
+      assert.equal(orderBResumed.cold.passed, true);
+      assert.deepEqual(
+        orderBResumed.rehChatCuts,
+        baselineChatCuts,
+        "Changing director due_time_ms and camera_policy_revision must leave W_chat cuts & state_roots bit-for-bit identical"
+      );
+
+      assert.deepEqual(guards.externalRequests, []);
+      assert.deepEqual(guards.consoleErrors, []);
+      assert.deepEqual(guards.pageErrors, []);
+
+      gateAReport.order_a_evidence_first = {
+        focus_committed_by: orderAFocused.focus.committed_by_rule,
+        focused_lease: orderAFocused.focus.lease_id,
+        cold_replay: orderAFocused.cold,
+      };
+      gateAReport.order_b_time_first_freeze_resume = {
+        frozen_obstruction: frozenState.obstruction,
+        resumed_focus_committed_by: orderBResumed.focus.committed_by_rule,
+        duplicate_retry_idempotent: true,
+        cold_replay: orderBResumed.cold,
+      };
+      gateAReport.chat_isolation_differential_verified = true;
+      report.gate_a_director = gateAReport;
+      await context.close();
+    }
+    fs.writeFileSync(
+      path.join(__dirname, "traces", "gate-a-report.json"),
+      `${JSON.stringify(gateAReport, null, 2)}\n`,
+      "utf8"
+    );
+
+    // =========================================================================
     // 5. Optional: Record Complete Cinematic Autoplay Demonstration (`--record-demo`)
     // =========================================================================
     if (recordDemoDest) {

@@ -899,6 +899,32 @@ pub fn extract_issued_invocation(
     })
 }
 
+/// Builds an isolated Gate A Scene 04 rehearsal subject universe stepped strictly through Round 3's
+/// floor award (`w0@c0..=w0@c16`: greeting -> wallet messages -> Round 2 AirTag reply -> Round 3
+/// follow-up award where Agy `95 - 20 = 75`, Codex `88 >= 85`, Local `Pass`).
+///
+/// # Errors
+///
+/// Returns [`KernelError`] if any real `cmd/chat/*` step fails.
+#[allow(clippy::too_many_lines)]
+pub fn build_scene_04_rehearsal_chat_universe() -> Result<ChatUniverse, KernelError> {
+    let full = build_wallet_walkthrough_universe()?;
+    let mut u = build_empty_universe()?;
+    // Replay the exact recorded host batches `w0-b01..=w0-b16` (`16` batches -> `w0@c16`)!
+    let batches = full.branches["w0"]
+        .own_batches
+        .get(..16)
+        .ok_or_else(|| KernelError::EngineFailure {
+            stage: "build_scene_04_rehearsal_chat_universe",
+            detail: "wallet universe had fewer than 16 batches".to_owned(),
+        })?
+        .to_vec();
+    for b in batches {
+        u.step_batch(b, false)?;
+    }
+    Ok(u)
+}
+
 /// Builds the interactive negative-control scenario (`"duplicate_bid_control"`) demonstrating
 /// two competing submissions targeting the exact same `BidSlot` alongside disjoint sibling bids,
 /// plus a deadline read/write contention step and round resolution (§3).

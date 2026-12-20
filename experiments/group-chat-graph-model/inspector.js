@@ -1002,3 +1002,164 @@ export function renderCompareTab(container, comparison, branches, leftId, rightI
     });
   });
 }
+
+export function renderDirectorTab(container, directorState, coldReplayReport) {
+  if (!directorState || !directorState.active) {
+    container.innerHTML = `
+      <div class="inspector-box" data-testid="director-inactive-box">
+        <h3 class="inspector-box-title"><span>Director Worldline (<code>w_director</code>)</span></h3>
+        <div class="brand-subtitle">
+          Click <strong>Rehearse Award (Gate A)</strong> in the top toolbar to run Scene 04's independent
+          director worldline alongside <code>W_chat</code>.
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  const cur = directorState.current_cut || {};
+  const snap = cur.snapshot || {};
+  const masked = Boolean(snap.mask_winner_spoilers);
+  const obs = snap.observed || null;
+  const focus = snap.focus || null;
+  const obstr = snap.obstruction || null;
+  const subjectCut = directorState.subject_award_cut || {};
+  const subjectNative = subjectCut.native_echo || null;
+  const dirNative = cur.native_echo || null;
+
+  const obstructionHtml = obstr
+    ? `
+      <div class="inspector-box" data-testid="director-obstruction-box" style="border-color:var(--destructive);">
+        <h3 class="inspector-box-title">
+          <span>Reveal Frozen · Late Evidence Obstruction</span>
+          <span class="badge badge-destructive mono">${esc(obstr.missing_predicate)}</span>
+        </h3>
+        <table class="kv-table">
+          <tbody>
+            <tr><th>Cue ID</th><td class="mono">${esc(obstr.cue_id)}</td></tr>
+            <tr><th>Frozen At Director Cut</th><td class="mono">c${esc(obstr.frozen_at_director_cut)} (${esc(obstr.frozen_at_playhead_ms)} ms)</td></tr>
+            <tr><th>Missing Predicate</th><td class="mono"><code>${esc(obstr.missing_predicate)}</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+    `
+    : "";
+
+  const focusHtml = focus
+    ? `
+      <div class="inspector-box" data-testid="director-focus-box">
+        <h3 class="inspector-box-title">
+          <span>Committed Camera Decision · <code>FocusLeaseV1</code></span>
+          <span class="badge badge-primary mono">${esc(focus.committed_by_rule)}</span>
+        </h3>
+        <table class="kv-table">
+          <tbody>
+            <tr><th>Focused Lease</th><td class="mono"><strong>${esc(focus.lease_id)}</strong> (winner: <code>${esc(focus.winner_agent_id)}</code>)</td></tr>
+            <tr><th>Consumed Observation</th><td class="mono">${esc(focus.consumed_observation_id)} (req <code>${esc(focus.request_id)}</code>)</td></tr>
+            <tr><th>Subject Cut Coordinate</th><td class="mono">${esc(focus.subject_branch)} tick ${esc(focus.subject_tick_after)}</td></tr>
+            <tr><th>Committed At Playhead</th><td class="mono">${esc(focus.committed_at_playhead_ms)} ms (policy rev ${esc(focus.camera_policy_revision)})</td></tr>
+            <tr><th>Pointer Motion Window</th><td class="mono">${esc(focus.pointer_motion_start_ms)} ms → press ${esc(focus.pointer_press_ms)} ms → release ${esc(focus.pointer_release_ms)} ms (${esc(focus.path_easing_version)})</td></tr>
+          </tbody>
+        </table>
+      </div>
+    `
+    : `
+      <div class="inspector-box" data-testid="director-focus-pending-box">
+        <h3 class="inspector-box-title">
+          <span>Camera Focus Pending</span>
+          <span class="badge mono">${esc(snap.reveal_phase)}</span>
+        </h3>
+        <div class="brand-subtitle">
+          <code>FocusLeaseV1</code> requires BOTH <code>ObservedFloorAward</code> and <code>playhead_ms &gt;= ${esc(snap.due_time_ms)}</code>.
+          Winning actor &amp; lease remain masked across all panes until both prerequisites hold.
+        </div>
+      </div>
+    `;
+
+  const obsHtml = obs
+    ? `
+      <div class="inspector-box" data-testid="director-observation-box">
+        <h3 class="inspector-box-title">
+          <span>Director <code>ObservedFloorAward</code></span>
+          <span class="badge mono">${esc(obs.source_posture)}</span>
+        </h3>
+        <table class="kv-table">
+          <tbody>
+            <tr><th>Observation ID</th><td class="mono">${esc(obs.observation_id)}</td></tr>
+            <tr><th>Round &amp; Epoch</th><td class="mono">${esc(obs.round_id)} · epoch ${esc(obs.epoch)}</td></tr>
+            <tr><th>Observed Winner &amp; Lease</th><td class="mono">${
+              masked
+                ? `<span data-testid="director-masked-winner">[MASKED UNTIL DUE TIME ${esc(snap.due_time_ms)} ms]</span>`
+                : `<strong>${esc(obs.winner_agent_id)}</strong> → <code>${esc(obs.lease_id)}</code>`
+            }</td></tr>
+            <tr><th>Subject Commit &amp; Root</th><td class="mono">${esc(shortHex(obs.subject_commit_hash_hex, 16))} / ${esc(shortHex(obs.subject_state_root_hex, 16))}</td></tr>
+            <tr><th>Canonical Envelope Digest</th><td class="mono">${esc(shortHex(obs.bound_envelope_digest_hex, 20))}</td></tr>
+          </tbody>
+        </table>
+      </div>
+    `
+    : "";
+
+  const journalRows = (directorState.bridge?.journal || [])
+    .map((j) => {
+      const stKey = typeof j.status === "object" ? Object.keys(j.status)[0] : String(j.status);
+      return `
+        <tr>
+          <td class="mono">${esc(j.action_id)} (#${esc(j.attempt)})</td>
+          <td class="mono">${esc(j.provenance_posture)}</td>
+          <td class="mono">${esc(shortHex(j.response_digest_hex, 14))}</td>
+          <td class="mono">${esc(stKey)}</td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  container.innerHTML = `
+    <div class="inspector-box" data-testid="director-summary-box">
+      <h3 class="inspector-box-title">
+        <span><code>W_director</code> State (${esc(cur.cut_id)})</span>
+        <span class="badge badge-primary mono">${esc(directorState.provenance_posture)}</span>
+      </h3>
+      <table class="kv-table">
+        <tbody>
+          <tr><th>Separate WarpIds</th><td class="mono">dir=${esc(shortHex(directorState.director_warp_id_hex, 12))} ≠ chat=${esc(shortHex(directorState.subject_warp_id_hex, 12))}</td></tr>
+          <tr><th>Playhead &amp; Reveal Phase</th><td class="mono">${esc(snap.playhead_ms)} ms · <strong>${esc(snap.reveal_phase)}</strong></td></tr>
+          <tr><th>Crossed Markers</th><td class="mono">${esc((snap.crossed_markers || []).join(", ") || "none")}</td></tr>
+          <tr><th>Director Echo Tick &amp; Root</th><td class="mono">tick ${esc(cur.echo_tick_after)} · ${esc(shortHex(cur.post_root_hex, 18))}</td></tr>
+          ${
+            dirNative
+              ? `<tr><th>Director CommitReceipt</th><td class="mono">tx ${esc(dirNative.tx_id)} · ${esc(shortHex(dirNative.decision_digest_hex, 16))}</td></tr>`
+              : ""
+          }
+          ${
+            subjectNative
+              ? `<tr><th>Subject Award Commit</th><td class="mono">${esc(subjectCut.cut_id)} · tx ${esc(subjectNative.tx_id)} · ${esc(shortHex(subjectNative.commit_hash_hex, 16))}</td></tr>`
+              : ""
+          }
+          ${
+            coldReplayReport
+              ? `<tr><th>Disconnected Cold Replay</th><td class="mono" data-testid="director-cold-replay-status">${
+                  coldReplayReport.passed
+                    ? `PASSED (${esc(coldReplayReport.cuts_verified)} cuts · subject_access_disabled=true)`
+                    : `FAILED`
+                }</td></tr>`
+              : ""
+          }
+        </tbody>
+      </table>
+    </div>
+    ${obstructionHtml}
+    ${focusHtml}
+    ${obsHtml}
+    <div class="inspector-box" data-testid="director-bridge-journal-box">
+      <h3 class="inspector-box-title">
+        <span>Bridge Delivery Journal</span>
+        <span class="badge mono">${esc((directorState.bridge?.grants || []).join(", "))}</span>
+      </h3>
+      <table class="data-table">
+        <thead><tr><th>Action</th><th>Posture</th><th>Bytes Digest</th><th>Status</th></tr></thead>
+        <tbody>${journalRows || `<tr><td colspan="4">No bridge deliveries yet</td></tr>`}</tbody>
+      </table>
+    </div>
+  `;
+}

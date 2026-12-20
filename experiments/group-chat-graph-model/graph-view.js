@@ -1333,6 +1333,92 @@ export class GraphWorkbenchView {
     }
   }
 
+  renderDirectorControlled(graphPayload, directorSnapshot, { forceCameraReframe = false } = {}) {
+    this.killStepTimeline();
+    this.lastGraphData = graphPayload;
+    const phase = directorSnapshot?.reveal_phase || "pre_scene_masked";
+    const masked = Boolean(directorSnapshot?.mask_winner_spoilers);
+    const focus = directorSnapshot?.focus || null;
+    this.selectedFocusId = !masked && focus ? focus.lease_id : null;
+
+    if (this.mode !== "room_state") {
+      const positioned = this.computePositioned(graphPayload, false);
+      this.drawPositionedScene(positioned, this.selectedFocusId, false);
+      this.applyCameraForPositioned(positioned, { animate: false, forceReframe: forceCameraReframe });
+      return positioned;
+    }
+
+    const positioned = this.computePositioned(graphPayload, masked);
+    this.drawPositionedScene(positioned, this.selectedFocusId, false);
+
+    const choreo = graphPayload?.step_choreography;
+    const arb = choreo?.arbitration_card;
+    const nodeById = new Map(positioned.nodes.map((n) => [n.id, n]));
+    const createdLeaseSet = new Set(choreo?.created_node_ids || []);
+
+    let stageIdx = 7;
+    if (phase === "pre_scene_masked") stageIdx = 1;
+    else if (phase === "raw_bids_only") stageIdx = 2;
+    else if (phase === "penalty_applied_masked") stageIdx = 3;
+    else if (phase === "threshold_revealed_masked" || phase === "frozen_awaiting_evidence") stageIdx = 4;
+
+    if (masked) {
+      this.setHiddenNodeIds(createdLeaseSet);
+      if (arb) {
+        this.nodeLayer
+          .selectAll("g.graph-node")
+          .filter((d) => d.id === "floor:controller")
+          .select("text.node-subtitle")
+          .text(
+            phase === "frozen_awaiting_evidence"
+              ? `FROZEN · awaiting observed_floor_award`
+              : `arbitrating ${arb.round_id}…`
+          );
+        this.drawArbitrationScoreboard(arb, stageIdx);
+        if (stageIdx >= 3) {
+          for (const r of arb.rows || []) {
+            const sNode = nodeById.get(r.slot_node_id);
+            if (sNode && r.penalty_tenths > 0) {
+              this.drawHalo(
+                sNode,
+                `${r.raw_score_tenths} − ${r.penalty_tenths} = ${r.adjusted_score_tenths}`,
+                "var(--destructive)"
+              );
+            }
+          }
+        }
+        if (stageIdx >= 4) {
+          this.drawHalo(
+            nodeById.get(`round:${arb.round_id}`),
+            phase === "frozen_awaiting_evidence"
+              ? `FROZEN @ ${directorSnapshot.playhead_ms}ms · MISSING AWARD`
+              : `THRESHOLD = ${arb.threshold_tenths}`,
+            phase === "frozen_awaiting_evidence" ? "var(--destructive)" : "var(--primary)"
+          );
+        }
+      }
+    } else {
+      this.setHiddenNodeIds(new Set());
+      if (arb) {
+        this.drawArbitrationScoreboard(arb, 7);
+      }
+      if (focus) {
+        positioned.focalIds = [focus.target_graph_node_id, "floor:controller"];
+        this.drawHalo(
+          nodeById.get(focus.target_graph_node_id),
+          `DIRECTOR FOCUS · ${focus.lease_id}`,
+          "var(--primary)"
+        );
+      }
+    }
+
+    this.applyCameraForPositioned(positioned, {
+      animate: false,
+      forceReframe: forceCameraReframe || Boolean(focus),
+    });
+    return positioned;
+  }
+
   renderCanonical(
     graphPayload,
     selectedFocusId,
