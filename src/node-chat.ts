@@ -255,22 +255,36 @@ export function promptWithContext(
 }
 
 export function bidPromptWithContext(
-  prompt: string, recent: readonly ChatMessage[], agent: string, maxPromptBytes?: number,
+  recentWindow: readonly { readonly role: 'user' | 'assistant'; readonly agent: string; readonly text: string }[],
+  agent: string,
+  maxPromptBytes?: number,
 ): string {
-  const header = `You are ${agent} in a live multi-agent conversation at Desk.\n`
-    + 'Decide whether you want to raise your hand to speak next based on the chat history and latest message.\n'
-    + 'Do NOT write your full reply yet. Reply with ONLY ONE of:\n'
-    + '- [HAND] <brief 3-8 word topic/reason>  (if you have something distinct, helpful, or interesting to add)\n'
-    + '- [PASS]  (if you have nothing to add right now, or another speaker already covered it)\n\n';
-  const { messages, omittedMessages } = boundedHistory(
-    recent,
-    historyByteBudget(header, prompt, agent, recent.length, maxPromptBytes),
-  );
+  const header = `You are ${agent} in a live multi-agent group chat at Desk.\n`
+    + 'Score how strongly you should take the floor next (0-10) based on the recent conversation window, or pass.\n'
+    + 'Do NOT write your conversational reply yet. Reply with ONLY ONE line:\n'
+    + '- [PASS]  (if you have nothing distinct or helpful to add right now, or another speaker already covered it)\n'
+    + '- [BID <0-10>] <brief 3-8 word topic/reason>  (7+ means worth taking the floor; 9-10 means urgent or directly in your expertise)\n\n';
+  const windowEntries: ChatMessage[] = recentWindow.slice(-15).map((entry, index) => ({
+    turn: `w-${index}`,
+    role: entry.role,
+    agent: entry.agent,
+    text: entry.text,
+  }));
+  let budget: HistoryBudget | undefined;
+  if (maxPromptBytes !== undefined) {
+    const basePayload = {
+      window: [],
+      ...(windowEntries.length > 0 ? { omittedMessages: windowEntries.length, totalMessages: windowEntries.length } : {}),
+      bidAs: agent,
+    };
+    const baseBytes = Buffer.byteLength(header + JSON.stringify(basePayload), 'utf8');
+    budget = { maxBytes: Math.max(0, maxPromptBytes - baseBytes) };
+  }
+  const { messages, omittedMessages } = boundedHistory(windowEntries, budget);
   const payload = {
-    history: messages,
-    ...(omittedMessages > 0 ? { omittedMessages, totalMessages: recent.length } : {}),
-    current: { role: 'user', text: prompt },
-    replyAs: agent,
+    window: messages,
+    ...(omittedMessages > 0 ? { omittedMessages, totalMessages: windowEntries.length } : {}),
+    bidAs: agent,
   };
   return header + JSON.stringify(payload);
 }
