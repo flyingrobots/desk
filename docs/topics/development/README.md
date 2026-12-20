@@ -1,6 +1,6 @@
 # Develop Desk
 
-The TypeScript UI uses Bijou. A Rust library compiled to WebAssembly owns the application state. The terminal keeps cursor position and layout local. Launch runs `createDeskLaunch`: boot while those services open, then the contour title screen, then cosmos (`createDeskApp`) after Enter.
+The TypeScript UI uses Bijou. A Rust library compiled to WebAssembly owns the application state. The terminal keeps cursor position and layout local. Launch runs one application, `createDeskApplication`. Its state stack begins in boot, stacks the title screen when services are ready, and replaces the title screen with cosmos after Enter. `Ctrl+K` opens the Bijou command palette in a `modal()` overlay. **Return to title screen** and idle cosmos `Esc` open a return confirm modal; confirming it replaces cosmos with the title screen and keeps the cosmos runtime so Enter can restore it. `Esc` on the title screen, `Ctrl+C`, and **Quit Desk** open Bijou’s quit confirm modal from `renderShellQuitOverlay`. `schemas/desk.application.graphql` is the source of truth for that stack and for the Desk CLI commands.
 
 Start with the [local build](../../../README.md#run-locally). For TypeScript development, run `npm run dev` after the initial build. Run `npm run build:wasm` again when the Rust source changes.
 

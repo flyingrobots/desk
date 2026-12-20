@@ -20,7 +20,7 @@ Once it's running, Desk boots, shows the animated contour title screen, and wait
 2. Press `i` and type a draft.
 3. Press `Esc` to close the prompt, then `i` again to bring your text back.
 4. Open **F2 → Agents**, select **Local preview**, and press `Enter` in the prompt to test a submission.
-5. Press `Ctrl+C` to quit.
+5. Press `Ctrl+C` to open the quit confirm, then `Y` or Enter to quit.
 
 ## Where to go next
 

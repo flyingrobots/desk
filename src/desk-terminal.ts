@@ -2,7 +2,7 @@ import { openJim } from './node-jim.js';
 import { randomInt } from 'node:crypto';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { createEventBus, run } from '@flyingrobots/bijou-tui';
-import { createDeskLaunch } from './desk-launch.js';
+import { createDeskApplication } from './desk-application.js';
 import { readParleyHistory } from './parley-history.js';
 import { openFlybyMeshes } from './node-flybys.js';
 import { openSpeech } from './node-speech.js';
@@ -43,7 +43,7 @@ export async function runDesk(emitTick: TickArtifactSink): Promise<void> {
   const interactive = base.mode === 'interactive';
   if (interactive) base.io.write('\x1b[>1u\x1b[>4;1m');
   try {
-    await run(createDeskLaunch(ctx, async () => {
+    await run(createDeskApplication(ctx, { boot: async () => {
       engine = openDraftEngine(emitTick);
       const [agents, speech, openedAmbient] = await Promise.all([
         openAgents(undefined, emitTick), openSpeech(), openAmbient(),
@@ -62,7 +62,7 @@ export async function runDesk(emitTick: TickArtifactSink): Promise<void> {
         ambient,
         openJim,
       };
-    }), { ctx, mouse: true, mouseMode: 'drag' });
+    } }), { ctx, mouse: true, mouseMode: 'drag' });
   } finally {
     ambient?.stop();
     pasteBus.dispose();

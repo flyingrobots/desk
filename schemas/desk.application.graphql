@@ -1,0 +1,79 @@
+schema @cliTool(
+  name: "desk"
+  version: "0.1.0"
+  intent: "Open Desk or check that the selected engine starts"
+) {
+  query: Query
+}
+
+directive @cliTool(name: String!, version: String!, intent: String!) on SCHEMA
+directive @cliCommand(
+  name: String!
+  intent: String!
+  idempotent: Boolean!
+  network: Boolean!
+  emits: [String!]! = []
+) on INPUT_OBJECT
+directive @pos(index: Int!, rest: Boolean = false) on INPUT_FIELD_DEFINITION
+directive @flag(name: String!, short: String) on INPUT_FIELD_DEFINITION
+directive @cliResult(id: String!, version: String!) on OBJECT
+
+"""Desk screens that can occupy the application state stack."""
+enum DeskScreenId {
+  BOOT
+  TITLE
+  COSMOS
+}
+
+"""How a newly placed screen joins the stack. The screen itself is not inherently stacked or replaced."""
+enum StackMode {
+  STACK
+  REPLACE
+}
+
+"""One active or retained Desk screen."""
+type DeskScreenState {
+  id: ID!
+  screen: DeskScreenId!
+}
+
+"""The application state stack. The top screen owns the active Bijou view and keyboard layer."""
+type DeskStateStack {
+  screens: [DeskScreenState!]!
+}
+
+type Query {
+  stack: DeskStateStack!
+  activeScreen: DeskScreenState
+}
+
+"""Open the interactive Desk application."""
+input OpenArgs @cliCommand(
+  name: "open"
+  intent: "Open Desk and record committed Echo ticks in shared history"
+  idempotent: false
+  network: false
+  emits: ["DeskEchoTick"]
+) {
+  historyDays: Int @flag(name: "--history-days")
+}
+
+"""Check that the selected Desk engine opens and supplies its initial draft."""
+input StatusArgs @cliCommand(
+  name: "status"
+  intent: "Check that the selected Desk engine opens and supplies its initial draft"
+  idempotent: true
+  network: false
+  emits: ["DeskEngineStatus"]
+) {
+  engine: String @flag(name: "--engine")
+}
+
+type DeskEchoTick @cliResult(id: "desk.echo.tick", version: "1.0.0") {
+  event: String!
+}
+
+type DeskEngineStatus @cliResult(id: "desk.engine.status", version: "1.0.0") {
+  event: String!
+  engine: String!
+}
