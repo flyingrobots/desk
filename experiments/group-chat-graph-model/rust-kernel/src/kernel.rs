@@ -14,6 +14,7 @@ use crate::award_law::warp_state_root;
 use crate::bridge::GateABridge;
 use crate::director::{DirectorConfigV1, DirectorUniverse};
 use crate::error::KernelError;
+use crate::fault_bridge::{LyingBridgeAttemptReportV1, attempt_live_lying_bridge_on_host};
 use crate::fixtures::{
     build_duplicate_bid_control_universe, build_empty_universe,
     build_scene_04_rehearsal_chat_universe, build_wallet_walkthrough_universe,
@@ -27,9 +28,9 @@ use crate::portable_bundle::{
 use crate::protocol::{
     APP_OP_FORK_FROM_CUT, APP_OP_LOAD_SCENARIO, APP_OP_REHEARSE_AWARD_ADVANCE_TIME,
     APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE, APP_OP_REHEARSE_AWARD_EXIT,
-    APP_OP_REHEARSE_AWARD_RECONCILE, APP_OP_REHEARSE_AWARD_SCRUB, APP_OP_REHEARSE_AWARD_START,
-    APP_OP_RESET_CURSOR, APP_OP_SEEK_CUT, APP_OP_STEP_BATCH, ForkFromCutRequest,
-    LoadScenarioRequest, QUERY_DIRECTOR_COLD_REPLAY, QUERY_DIRECTOR_STATE,
+    APP_OP_REHEARSE_AWARD_INJECT_LIE, APP_OP_REHEARSE_AWARD_RECONCILE, APP_OP_REHEARSE_AWARD_SCRUB,
+    APP_OP_REHEARSE_AWARD_START, APP_OP_RESET_CURSOR, APP_OP_SEEK_CUT, APP_OP_STEP_BATCH,
+    ForkFromCutRequest, LoadScenarioRequest, QUERY_DIRECTOR_COLD_REPLAY, QUERY_DIRECTOR_STATE,
     QUERY_PRESENT_EXPORT_BUNDLE, QUERY_PRESENT_RECOVER_BUNDLE,
     QUERY_TRUSTED_HOST_A1_CAUSAL_RECOVERY, QUERY_TRUSTED_HOST_A1_SMOKE,
     RehearseAwardDeliverRequest, RehearseAwardReconcileRequest, RehearseAwardStartRequest,
@@ -58,6 +59,8 @@ pub struct GateARehearsalSession {
     pub a1_director_cut_ordinal: u64,
     /// Cached verified cross-worldline causal chain (`FocusLeaseV1 -> W_director entry -> CausalTickReceiptRef -> W_chat entry -> derive_floor_award`).
     pub latest_a1_causal_chain: Option<VerifiedCausalFocusChainV1>,
+    /// Recorded Lying Bridge attempt when the user clicks `"Inject Lying Bridge (agy)"` (green parent check + red `derive_floor_award` check + withheld focus).
+    pub latest_lying_bridge_attempt: Option<LyingBridgeAttemptReportV1>,
 }
 
 impl GateARehearsalSession {
@@ -116,6 +119,7 @@ impl GateARehearsalSession {
             a1_last_playhead_ms: 0,
             a1_director_cut_ordinal: 0,
             latest_a1_causal_chain,
+            latest_lying_bridge_attempt: None,
         })
     }
 
@@ -187,6 +191,25 @@ impl GateARehearsalSession {
             }
         }
         self.latest_a1_causal_chain = self.trusted_a1.project_verified_causal_chain().ok();
+        self.latest_lying_bridge_attempt = None;
+        Ok(())
+    }
+
+    /// Simulates a lying courier attempt (genuine Codex `CausalTickReceiptRef` parent + canonical `"agy"` payload)
+    /// against the live fail-closed A.1 guard without mutating `W_director` or unlocking focus!
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AbiError`] if the guard unexpectedly failed to catch the semantic lie.
+    pub fn inject_lying_bridge_attempt(&mut self) -> Result<(), AbiError> {
+        let rep =
+            attempt_live_lying_bridge_on_host(&mut self.trusted_a1, self.chat_award_receipt_ref)
+                .map_err(|msg| AbiError {
+                    code: error_codes::ENGINE_ERROR,
+                    message: msg,
+                })?;
+        self.latest_lying_bridge_attempt = Some(rep);
+        self.latest_a1_causal_chain = self.trusted_a1.project_verified_causal_chain().ok();
         Ok(())
     }
 
@@ -251,6 +274,7 @@ impl GateARehearsalSession {
             },
             "subject_award_cut": subject_tip,
             "trusted_a1_causal_chain": self.latest_a1_causal_chain,
+            "lying_bridge_attempt": self.latest_lying_bridge_attempt,
         })
     }
 }
@@ -476,6 +500,13 @@ impl KernelPort for GroupChatKernel {
             }
             APP_OP_REHEARSE_AWARD_EXIT => {
                 self.rehearsal = None;
+            }
+            APP_OP_REHEARSE_AWARD_INJECT_LIE => {
+                let reh = self.rehearsal.as_mut().ok_or_else(|| AbiError {
+                    code: error_codes::INVALID_INTENT,
+                    message: "Gate A rehearsal session is not active".to_owned(),
+                })?;
+                reh.inject_lying_bridge_attempt()?;
             }
             other => {
                 return Err(AbiError {

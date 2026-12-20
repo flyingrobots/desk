@@ -23,6 +23,8 @@ pub mod director;
 pub mod error;
 /// External batch DTOs, immutable evidence records, and decision receipts.
 pub mod evidence;
+/// Thirteen deterministic Gate A.1 §7 lying-bridge interventions and isolated permissive test harness (`A.1.8`).
+pub mod fault_bridge;
 /// Canonical minimal-race and Wallet Walkthrough fixtures.
 pub mod fixtures;
 /// Multi-worldline history, `U0 + WarpTickPatchV1` cursor restoration, cold replay, and diffing.
@@ -65,11 +67,11 @@ use crate::kernel::GroupChatKernel;
 use crate::protocol::{
     APP_OP_FORK_FROM_CUT, APP_OP_LOAD_SCENARIO, APP_OP_REHEARSE_AWARD_ADVANCE_TIME,
     APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE, APP_OP_REHEARSE_AWARD_EXIT,
-    APP_OP_REHEARSE_AWARD_RECONCILE, APP_OP_REHEARSE_AWARD_SCRUB, APP_OP_REHEARSE_AWARD_START,
-    APP_OP_RESET_CURSOR, APP_OP_SEEK_CUT, APP_OP_STEP_BATCH, CompareQueryVars, CutQueryVars,
-    ForkFromCutRequest, LoadScenarioRequest, QUERY_CHAT_COMPARE, RehearseAwardDeliverRequest,
-    RehearseAwardReconcileRequest, RehearseAwardStartRequest, RehearseAwardTimeRequest,
-    SeekCutRequest, StepBatchRequest, pack_eint_bytes,
+    APP_OP_REHEARSE_AWARD_INJECT_LIE, APP_OP_REHEARSE_AWARD_RECONCILE, APP_OP_REHEARSE_AWARD_SCRUB,
+    APP_OP_REHEARSE_AWARD_START, APP_OP_RESET_CURSOR, APP_OP_SEEK_CUT, APP_OP_STEP_BATCH,
+    CompareQueryVars, CutQueryVars, ForkFromCutRequest, LoadScenarioRequest, QUERY_CHAT_COMPARE,
+    RehearseAwardDeliverRequest, RehearseAwardReconcileRequest, RehearseAwardStartRequest,
+    RehearseAwardTimeRequest, SeekCutRequest, StepBatchRequest, pack_eint_bytes,
 };
 
 // Re-export native `warp-wasm` byte entry points so native tests exercise the identical ABI!
@@ -206,7 +208,9 @@ pub fn pack_app_intent_eint_bytes(
                 })?;
             pack_eint_bytes(op_id, &req)
         }
-        APP_OP_REHEARSE_AWARD_EXIT => pack_eint_bytes(op_id, &()),
+        APP_OP_REHEARSE_AWARD_EXIT | APP_OP_REHEARSE_AWARD_INJECT_LIE => {
+            pack_eint_bytes(op_id, &())
+        }
         other => Err(error::KernelError::WireDecode {
             boundary: "op_id",
             detail: format!("unknown application op_id 0x{other:08x}"),
@@ -538,6 +542,59 @@ pub fn verify_presentation_bundle_cbor(
 ) -> Result<String, JsValue> {
     let report = verifier::verify_bundle_against_policy(policy_bytes, bundle_bytes);
     serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Executes all 13 Gate A.1 §7 lying-bridge interventions inside browser WASM and returns the JSON matrix.
+///
+/// # Errors
+///
+/// Returns a JS string error if execution fails.
+#[wasm_bindgen]
+pub fn run_all_thirteen_interventions_wasm() -> Result<String, JsValue> {
+    let suite = fault_bridge::run_all_thirteen_lying_bridge_interventions()
+        .map_err(|e| JsValue::from_str(&e))?;
+    serde_json::to_string(&suite).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Standalone non-demo offline test bundle exporter for `lying-permissive` (never invoked by `GroupChatKernel`).
+///
+/// # Errors
+///
+/// Returns a JS string error if bundle construction fails.
+#[wasm_bindgen]
+pub fn export_permissive_lying_bundle_cbor(session_id: &str) -> Result<Uint8Array, JsValue> {
+    let bytes = fault_bridge::build_permissive_lying_bundle_for_verifier_test(session_id)
+        .map_err(|e| JsValue::from_str(&e))?;
+    Ok(to_uint8array(&bytes))
+}
+
+/// Standalone non-demo offline test bundle exporter for `truncated` retention (`INCOMPLETE` control).
+///
+/// # Errors
+///
+/// Returns a JS string error if bundle construction fails.
+#[wasm_bindgen]
+pub fn export_truncated_retention_bundle_cbor(session_id: &str) -> Result<Uint8Array, JsValue> {
+    let bytes = fault_bridge::build_truncated_retention_bundle_for_verifier_test(session_id)
+        .map_err(|e| JsValue::from_str(&e))?;
+    Ok(to_uint8array(&bytes))
+}
+
+/// Exports the separately anchored `"Agy legally wins Round 3"` control policy and bundle (`{ policy_cbor_hex, bundle_cbor_hex }`).
+///
+/// # Errors
+///
+/// Returns a JS string error if control run execution fails.
+#[wasm_bindgen]
+pub fn export_agy_control_policy_and_bundle_json(session_id: &str) -> Result<String, JsValue> {
+    let (pol, bun) = fault_bridge::build_agy_legally_wins_control_policy_and_bundle(session_id)
+        .map_err(|e| JsValue::from_str(&e))?;
+    let pol_bytes = pol.to_canonical_cbor().map_err(|e| JsValue::from_str(&e))?;
+    serde_json::to_string(&serde_json::json!({
+        "policy_cbor_hex": hex::encode(pol_bytes),
+        "bundle_cbor_hex": hex::encode(bun),
+    }))
+    .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 fn to_uint8array(bytes: &[u8]) -> Uint8Array {

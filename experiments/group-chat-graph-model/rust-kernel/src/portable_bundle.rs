@@ -508,7 +508,7 @@ fn redaction_from_code(code: u8) -> Result<WalRedactionPosture, PortableBundleEr
 
 impl PortableWalFrameV1 {
     #[must_use]
-    fn from_wal_frame(f: &WalFrame) -> Self {
+    pub(crate) fn from_wal_frame(f: &WalFrame) -> Self {
         Self {
             wal_version: f.header.wal_version,
             writer_epoch: f.header.writer_epoch.as_hash(),
@@ -535,7 +535,7 @@ impl PortableWalFrameV1 {
         }
     }
 
-    fn to_wal_frame(&self) -> Result<WalFrame, PortableBundleError> {
+    pub(crate) fn to_wal_frame(&self) -> Result<WalFrame, PortableBundleError> {
         // Construct `WalFrame { header, payload, trailer }` directly (NOT `WalFrame::new`)
         // so `frame.validate_integrity()` verifies the ORIGINAL producer checksums!
         Ok(WalFrame {
@@ -575,7 +575,7 @@ impl PortableWalFrameV1 {
 
 impl PortableWalCommitV1 {
     #[must_use]
-    fn from_wal_commit(c: &WalTransactionCommit) -> Self {
+    pub(crate) fn from_wal_commit(c: &WalTransactionCommit) -> Self {
         Self {
             writer_epoch: c.writer_epoch.as_hash(),
             transaction_id: c.transaction_id.as_hash(),
@@ -592,7 +592,7 @@ impl PortableWalCommitV1 {
         }
     }
 
-    fn to_wal_commit(&self) -> Result<WalTransactionCommit, PortableBundleError> {
+    pub(crate) fn to_wal_commit(&self) -> Result<WalTransactionCommit, PortableBundleError> {
         Ok(WalTransactionCommit {
             writer_epoch: WriterEpochId::from_hash(self.writer_epoch),
             transaction_id: WalTransactionId::from_hash(self.transaction_id),

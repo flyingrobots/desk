@@ -2259,6 +2259,636 @@ async function main() {
     }
 
     // =========================================================================
+    // 4i. T9 (`flyingrobots/desk#134`, Gate A.1 §7–§9 & `A.1.8`):
+    //     13 Lying-Bridge Interventions in Browser WASM, Offline CLI vs Clean
+    //     Browser WASM Verdicts (`VERIFIED` / `REJECTED` / `INCOMPLETE`),
+    //     Live Lying Bridge UI + Stage Pointer `.webm` Recording, & §9 Ledger
+    // =========================================================================
+    {
+      const verifyBin = path.join(
+        __dirname,
+        "rust-kernel",
+        "target",
+        "release",
+        "echo-presentation-verify"
+      );
+      const trustedDir = path.join(__dirname, "traces", "trusted");
+      const verdictsDir = path.join(__dirname, "traces", "verdicts");
+      const recordingsDir = path.join(__dirname, "recordings");
+      const lyingPermDir = path.join(__dirname, "traces", "bundles", "lying-permissive");
+      const truncatedDir = path.join(__dirname, "traces", "bundles", "truncated");
+      const agyControlDir = path.join(__dirname, "traces", "bundles", "agy-control");
+      const honestDir = path.join(__dirname, "traces", "bundles", "honest");
+      const timeFirstDir = path.join(__dirname, "traces", "bundles", "honest-time-first");
+      for (const d of [
+        trustedDir,
+        verdictsDir,
+        recordingsDir,
+        lyingPermDir,
+        truncatedDir,
+        agyControlDir,
+      ]) {
+        fs.mkdirSync(d, { recursive: true });
+      }
+
+      const sessionId = "a1-7-browser-dual-order";
+      const runPolicyPath = path.join(trustedDir, "run-policy.cbor");
+      const agyPolicyPath = path.join(trustedDir, "agy-control-policy.cbor");
+      const lyingPermFile = path.join(lyingPermDir, "bundle.cbor");
+      const truncatedFile = path.join(truncatedDir, "bundle.cbor");
+      const agyControlFile = path.join(agyControlDir, "bundle.cbor");
+
+      // 1. Producer Browser WASM Context: run all 13 §7 interventions inside Chromium WASM,
+      //    export `lying-permissive`, `truncated`, and `agy-control` bundles (stripping bridge
+      //    diagnostics where applicable), and destroy the producer context before offline verification!
+      const prodCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const prodPage = await prodCtx.newPage();
+      const prodGuards = await attachOfflineAndErrorGuards(prodCtx, prodPage, false);
+
+      await prodPage.goto(`${baseUrl}/index.html`, { waitUntil: "networkidle" });
+      await prodPage.waitForFunction(() => window.__ECHO_CHAT_DEBUG__?.ready === true);
+
+      const wasmT9Export = await prodPage.evaluate(async (sid) => {
+        const wasm = await import("./pkg/group_chat_kernel.js");
+        const suite = JSON.parse(wasm.run_all_thirteen_interventions_wasm());
+        const rawLying = wasm.export_permissive_lying_bundle_cbor(sid);
+        const strippedLying = wasm.strip_bundle_bridge_diagnostics_cbor(rawLying);
+        const rawTruncated = wasm.export_truncated_retention_bundle_cbor(sid);
+        const strippedTruncated = wasm.strip_bundle_bridge_diagnostics_cbor(rawTruncated);
+        const agyJson = JSON.parse(wasm.export_agy_control_policy_and_bundle_json(sid));
+        return {
+          suite,
+          lyingBytes: Array.from(strippedLying),
+          truncatedBytes: Array.from(strippedTruncated),
+          agyPolicyHex: agyJson.policy_cbor_hex,
+          agyBundleHex: agyJson.bundle_cbor_hex,
+        };
+      }, sessionId);
+
+      assert.deepEqual(prodGuards.externalRequests, []);
+      assert.deepEqual(prodGuards.consoleErrors, []);
+      assert.deepEqual(prodGuards.pageErrors, []);
+      await prodCtx.close();
+
+      assert.equal(
+        wasmT9Export.suite.all_thirteen_passed,
+        true,
+        `All 13 §7 lying-bridge interventions must pass in browser WASM: ${JSON.stringify(
+          wasmT9Export.suite.rows.filter((r) => !r.passed)
+        )}`
+      );
+      assert.equal(wasmT9Export.suite.rows.length, 13);
+
+      const lyingBuf = Buffer.from(wasmT9Export.lyingBytes);
+      const truncatedBuf = Buffer.from(wasmT9Export.truncatedBytes);
+      const agyPolicyBuf = Buffer.from(wasmT9Export.agyPolicyHex, "hex");
+      const rawAgyBundleBuf = Buffer.from(wasmT9Export.agyBundleHex, "hex");
+
+      fs.writeFileSync(lyingPermFile, lyingBuf);
+      fs.writeFileSync(truncatedFile, truncatedBuf);
+      fs.writeFileSync(agyPolicyPath, agyPolicyBuf);
+      fs.writeFileSync(agyControlFile, rawAgyBundleBuf);
+
+      const runPolicyBuf = fs.readFileSync(runPolicyPath);
+      const honestBuf = fs.readFileSync(path.join(honestDir, "bundle.cbor"));
+      const timeFirstBuf = fs.readFileSync(path.join(timeFirstDir, "bundle.cbor"));
+
+      // 2. Verify all 6 canonical verdict scenarios via standalone native `echo-presentation-verify` CLI!
+      function runCliVerify(polFile, bunDirOrFile, expectedExit) {
+        const res = spawnSync(
+          verifyBin,
+          ["verify", "--policy", polFile, "--bundle", bunDirOrFile, "--json"],
+          { encoding: "utf8" }
+        );
+        assert.equal(
+          res.status,
+          expectedExit,
+          `CLI verify (${bunDirOrFile}) expected exit ${expectedExit}, got ${res.status}: ${res.stdout} ${res.stderr}`
+        );
+        return JSON.parse(res.stdout.trim()).report;
+      }
+
+      const cliHonestA = runCliVerify(runPolicyPath, honestDir, 0);
+      const cliHonestB = runCliVerify(runPolicyPath, timeFirstDir, 0);
+      const cliLyingPerm = runCliVerify(runPolicyPath, lyingPermDir, 1);
+      const cliTruncated = runCliVerify(runPolicyPath, truncatedDir, 1);
+      const cliAgyControl = runCliVerify(agyPolicyPath, agyControlDir, 0);
+      const cliAgyVsWallet = runCliVerify(runPolicyPath, agyControlDir, 1);
+
+      assert.equal(cliHonestA.verdict, "VERIFIED");
+      assert.equal(cliHonestB.verdict, "VERIFIED");
+
+      assert.equal(cliLyingPerm.verdict, "REJECTED");
+      assert.equal(
+        cliLyingPerm.replay_self_consistent,
+        true,
+        "Permissive lying bundle must remain self-consistent under ordinary W_director replay while failing cross-worldline semantic derivation!"
+      );
+      assert.equal(
+        cliLyingPerm.first_failure.check_id,
+        "cross_worldline_parent_and_award_law"
+      );
+      assert.equal(cliLyingPerm.first_failure.field, "award.winner_agent_id");
+      assert.equal(cliLyingPerm.first_failure.expected, "codex");
+      assert.equal(cliLyingPerm.first_failure.observed, "agy");
+
+      assert.equal(cliTruncated.verdict, "INCOMPLETE");
+      assert.equal(
+        cliTruncated.first_failure.check_id,
+        "original_wal_recovery_and_ack_coverage"
+      );
+
+      assert.equal(cliAgyControl.verdict, "VERIFIED");
+      assert.equal(cliAgyControl.derived_winner_agent_id, "agy");
+      assert.equal(cliAgyControl.claimed_winner_agent_id, "agy");
+      assert.equal(cliAgyControl.focused_lease_id, "w0-lease-3");
+
+      assert.equal(cliAgyVsWallet.verdict, "REJECTED");
+      assert.equal(cliAgyVsWallet.replay_self_consistent, true);
+      assert.equal(
+        cliAgyVsWallet.first_failure.check_id,
+        "historical_anchor_authenticity"
+      );
+
+      // 3. Clean Isolated Browser WASM Verifier (zero `init_chat()`, zero UI, zero bridge):
+      //    assert exact field-for-field `assert.deepEqual` parity across all 6 verdicts!
+      const cleanCtx = await browser.newContext({ viewport: { width: 1024, height: 768 } });
+      const cleanPage = await cleanCtx.newPage();
+      await cleanPage.route("**/clean-lying-bridge-verifier.html", async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: "text/html",
+          body: "<!doctype html><meta charset='utf-8'><title>Clean Gate A.1 Verifier</title>",
+        });
+      });
+      const cleanGuards = await attachOfflineAndErrorGuards(cleanCtx, cleanPage, false);
+
+      await cleanPage.goto(`${baseUrl}/clean-lying-bridge-verifier.html`, {
+        waitUntil: "networkidle",
+      });
+      const wasmVerdicts = await cleanPage.evaluate(
+        async ({ runPol, agyPol, honA, honB, lying, trunc, agyBun }) => {
+          const wasm = await import("./pkg/group_chat_kernel.js");
+          await wasm.default();
+          // Deliberately DO NOT call `wasm.init_chat()`!
+          const rp = new Uint8Array(runPol);
+          const ap = new Uint8Array(agyPol);
+          const strippedAgy = wasm.strip_bundle_bridge_diagnostics_cbor(new Uint8Array(agyBun));
+          return {
+            hasChatDebug: Boolean(window.__ECHO_CHAT_DEBUG__),
+            strippedAgyBytes: Array.from(strippedAgy),
+            honestA: JSON.parse(wasm.verify_presentation_bundle_cbor(rp, new Uint8Array(honA))),
+            honestB: JSON.parse(wasm.verify_presentation_bundle_cbor(rp, new Uint8Array(honB))),
+            lyingPerm: JSON.parse(wasm.verify_presentation_bundle_cbor(rp, new Uint8Array(lying))),
+            truncated: JSON.parse(wasm.verify_presentation_bundle_cbor(rp, new Uint8Array(trunc))),
+            agyControl: JSON.parse(wasm.verify_presentation_bundle_cbor(ap, strippedAgy)),
+            agyVsWallet: JSON.parse(wasm.verify_presentation_bundle_cbor(rp, strippedAgy)),
+          };
+        },
+        {
+          runPol: Array.from(runPolicyBuf),
+          agyPol: Array.from(agyPolicyBuf),
+          honA: Array.from(honestBuf),
+          honB: Array.from(timeFirstBuf),
+          lying: Array.from(lyingBuf),
+          trunc: Array.from(truncatedBuf),
+          agyBun: Array.from(rawAgyBundleBuf),
+        }
+      );
+
+      assert.equal(wasmVerdicts.hasChatDebug, false);
+      fs.writeFileSync(agyControlFile, Buffer.from(wasmVerdicts.strippedAgyBytes));
+
+      // Re-verify CLI against stripped agy-control bundle and assert 6/6 field-for-field deep equality!
+      const cliAgyControlStripped = runCliVerify(agyPolicyPath, agyControlDir, 0);
+      const cliAgyVsWalletStripped = runCliVerify(runPolicyPath, agyControlDir, 1);
+
+      assert.deepEqual(wasmVerdicts.honestA, cliHonestA);
+      assert.deepEqual(wasmVerdicts.honestB, cliHonestB);
+      assert.deepEqual(wasmVerdicts.lyingPerm, cliLyingPerm);
+      assert.deepEqual(wasmVerdicts.truncated, cliTruncated);
+      assert.deepEqual(wasmVerdicts.agyControl, cliAgyControlStripped);
+      assert.deepEqual(wasmVerdicts.agyVsWallet, cliAgyVsWalletStripped);
+
+      assert.deepEqual(cleanGuards.externalRequests, []);
+      assert.deepEqual(cleanGuards.consoleErrors, []);
+      assert.deepEqual(cleanGuards.pageErrors, []);
+      await cleanCtx.close();
+
+      // Persist all 6 canonical verdict reports under `traces/verdicts/`
+      const verdictArtifacts = {
+        "honest-evidence-first.json": cliHonestA,
+        "honest-time-first.json": cliHonestB,
+        "lying-permissive.json": cliLyingPerm,
+        "truncated-retention.json": cliTruncated,
+        "agy-legally-wins.json": cliAgyControlStripped,
+        "agy-against-wallet-policy.json": cliAgyVsWalletStripped,
+      };
+      for (const [fname, repObj] of Object.entries(verdictArtifacts)) {
+        fs.writeFileSync(
+          path.join(verdictsDir, fname),
+          `${JSON.stringify(repObj, null, 2)}\n`,
+          "utf8"
+        );
+      }
+
+      // 4. Record short `.webm` browser capture (`recordings/gate-a1-lying-bridge.webm`, §9 #3):
+      //    - Inject Lying Bridge (`agy` payload + genuine Codex `CausalTickReceiptRef` parent)
+      //    - Reach due time 23,600 ms -> inspect GREEN parent check + RED `derive_floor_award` mismatch + FOCUS WITHHELD
+      //    - Deliver honest Codex award -> camera focus unlocks `lease:w0-lease-3`, click lease to inspect causal chain
+      //    - Replay stage pointer click across `[23600 -> 24800 -> 23400]` 3 times with zero extra WASM dispatches!
+      const lyingVideoDest = path.join(recordingsDir, "gate-a1-lying-bridge.webm");
+      const vidCtx = await browser.newContext({
+        viewport: { width: 1440, height: 900 },
+        recordVideo: { dir: recordingsDir, size: { width: 1440, height: 900 } },
+      });
+      const vidPage = await vidCtx.newPage();
+      const vidGuards = await attachOfflineAndErrorGuards(vidCtx, vidPage, false);
+
+      await vidPage.goto(`${baseUrl}/index.html`, { waitUntil: "networkidle" });
+      await vidPage.waitForFunction(() => window.__ECHO_CHAT_DEBUG__?.ready === true);
+      await vidPage.selectOption('[data-testid="theme-select"]', "dark");
+      await vidPage.waitForTimeout(250);
+
+      // Enter Scene 04 rehearsal and inject the lying courier attempt!
+      await vidPage.click('[data-testid="btn-rehearse-award"]');
+      await vidPage.waitForTimeout(250);
+      await vidPage.click('[data-testid="btn-gate-a1-inject-lie"]');
+      await vidPage.waitForTimeout(350);
+
+      const liveLieBeforeDue = await vidPage.evaluate(() => {
+        const box = document.querySelector('[data-testid="lying-bridge-inspector-box"]');
+        const badge = document.querySelector('[data-testid="lying-bridge-withheld-badge"]')?.textContent || "";
+        const parentTxt = document.querySelector('[data-testid="lying-bridge-parent-green"]')?.textContent || "";
+        const awardTxt = document.querySelector('[data-testid="lying-bridge-award-red"]')?.textContent || "";
+        const guardTxt = document.querySelector('[data-testid="lying-bridge-guard-detail"]')?.textContent || "";
+        const dir = window.__ECHO_CHAT_DEBUG__.observeQuery(
+          "w0",
+          window.__ECHO_CHAT_DEBUG__.queries.QUERY_DIRECTOR_STATE
+        );
+        const leaseHidden = document
+          .querySelector('#graph-svg g.graph-node[data-node-id="lease:w0-lease-3"]')
+          ?.getAttribute("data-stage-hidden");
+        return {
+          hasBox: Boolean(box),
+          badge,
+          parentTxt,
+          awardTxt,
+          guardTxt,
+          hasFocus: Boolean(dir.current_cut?.snapshot?.focus),
+          leaseHidden,
+        };
+      });
+      assert.equal(liveLieBeforeDue.hasBox, true);
+      assert.equal(liveLieBeforeDue.badge, "FOCUS WITHHELD");
+      assert.ok(
+        liveLieBeforeDue.parentTxt.includes("GREEN · VALID") &&
+          liveLieBeforeDue.parentTxt.includes("tick 16")
+      );
+      assert.ok(
+        liveLieBeforeDue.awardTxt.includes("RED · MISMATCH") &&
+          liveLieBeforeDue.awardTxt.includes("codex") &&
+          liveLieBeforeDue.awardTxt.includes("agy")
+      );
+      assert.ok(liveLieBeforeDue.guardTxt.includes("FocusLease == None"));
+      assert.equal(liveLieBeforeDue.hasFocus, false);
+      assert.equal(liveLieBeforeDue.leaseHidden, "true");
+
+      // Hold briefly for human readability in the recording, then deliver honest Codex evidence + advance to 23,600 ms!
+      await vidPage.waitForTimeout(800);
+      await vidPage.click('[data-testid="btn-gate-a-deliver"]');
+      await vidPage.waitForTimeout(250);
+      await vidPage.click('[data-testid="btn-gate-a-time-23600"]');
+      await vidPage.waitForTimeout(350);
+
+      const afterHonestDeliver = await vidPage.evaluate(() => {
+        const lieBox = document.querySelector('[data-testid="lying-bridge-inspector-box"]');
+        const focusBox = document.querySelector('[data-testid="director-focus-box"]')?.textContent || "";
+        const leaseHidden = document
+          .querySelector('#graph-svg g.graph-node[data-node-id="lease:w0-lease-3"]')
+          ?.getAttribute("data-stage-hidden");
+        return {
+          hasLieBox: Boolean(lieBox),
+          focusBox,
+          leaseHidden,
+        };
+      });
+      assert.equal(
+        afterHonestDeliver.hasLieBox,
+        false,
+        "Delivering verified honest Codex award must clear the lying-bridge withholding alert"
+      );
+      assert.ok(
+        afterHonestDeliver.focusBox.includes("w0-lease-3") &&
+          afterHonestDeliver.focusBox.includes("codex")
+      );
+      assert.equal(afterHonestDeliver.leaseHidden, null);
+
+      // Click `lease:w0-lease-3` to display the full cross-worldline causal chain in Provenance,
+      // then scrub/replay the stage pointer click across `[23600 -> 24800 -> 23400]` 3 times!
+      await vidPage.click('#graph-svg g.graph-node[data-node-id="lease:w0-lease-3"]');
+      await vidPage.waitForTimeout(450);
+
+      const dispatchBeforePointerReplay = await vidPage.evaluate(
+        () => window.__ECHO_CHAT_DEBUG__.getStateSummary().dispatchIntentCount
+      );
+      let recordedPressCount = 0;
+      for (let cycle = 0; cycle < 3; cycle += 1) {
+        for (const tMs of [23600, 24100, 24500, 24800, 25200]) {
+          const pw = await vidPage.evaluate(
+            (ms) => window.__ECHO_CHAT_DEBUG__.setDisplayPlayheadPure(ms),
+            tMs
+          );
+          if (tMs === 24800 && pw?.phase === "pressing") {
+            recordedPressCount += 1;
+          }
+          await vidPage.waitForTimeout(70);
+        }
+        await vidPage.evaluate(() => window.__ECHO_CHAT_DEBUG__.setDisplayPlayheadPure(23400));
+        await vidPage.waitForTimeout(90);
+      }
+      // Leave recording parked right on the pointer press moment (`24,800 ms`)!
+      await vidPage.evaluate(() => window.__ECHO_CHAT_DEBUG__.setDisplayPlayheadPure(24800));
+      await vidPage.waitForTimeout(550);
+
+      const dispatchAfterPointerReplay = await vidPage.evaluate(
+        () => window.__ECHO_CHAT_DEBUG__.getStateSummary().dispatchIntentCount
+      );
+      assert.equal(recordedPressCount, 3);
+      assert.equal(dispatchAfterPointerReplay - dispatchBeforePointerReplay, 0);
+
+      assert.deepEqual(vidGuards.externalRequests, []);
+      assert.deepEqual(vidGuards.consoleErrors, []);
+      assert.deepEqual(vidGuards.pageErrors, []);
+
+      const lyingVideo = vidPage.video();
+      await vidCtx.close();
+      if (lyingVideo) {
+        const rawVidPath = await lyingVideo.path();
+        if (rawVidPath && rawVidPath !== lyingVideoDest) {
+          fs.copyFileSync(rawVidPath, lyingVideoDest);
+          fs.unlinkSync(rawVidPath);
+        }
+      }
+      assert.ok(
+        fs.existsSync(lyingVideoDest) && fs.statSync(lyingVideoDest).size > 4096,
+        `Expected non-empty WebM recording at ${lyingVideoDest}`
+      );
+
+      // 5. Write complete machine-readable §9 Gate Ledger (`traces/gate-a1-ledger.json`)
+      //    covering every row of `R1–R5`, `Gate A`, and `A.1.0–A.1.8` + all 13 §7 interventions!
+      const rustCmd =
+        "cargo test --locked --release --manifest-path experiments/group-chat-graph-model/rust-kernel/Cargo.toml";
+      const gateA1Ledger = {
+        schema: "desk.exp.group_chat.gate_a1_ledger/v1",
+        generated_at: new Date().toISOString(),
+        milestone: "Make the camera explain itself (Milestone #1, flyingrobots/desk#135)",
+        echo_commit_pinned: "845b53191fa487233b6e99f51af0c02551cdb06b",
+        rustc_toolchain: "1.100.1",
+        wasm_bindgen_version: "0.2.130",
+        zero_shared_echo_changes_required: true,
+        gates: [
+          {
+            gate_id: "R1",
+            title: "Evidence DAG completeness vs authoritative raw EvidenceLedger",
+            status: "passed",
+            command: "make -C experiments/group-chat-graph-model verify",
+            expected_result:
+              "1:1 set equality between rendered SVG Evidence DAG identities/kinds at w4@c26 and independent raw EvidenceLedger query (Obs 16/16, Awards 5/5, Inv 7/7) plus focused (K/N) filter badge",
+            observed_result: r1ToR5Report.cases.R1_missing_dag_evidence,
+            artifact_path: "traces/r1-r5-regression-report.json",
+          },
+          {
+            gate_id: "R2",
+            title: "Branch comparison alignment independent of activation ordinal",
+            status: "passed",
+            command: `${rustCmd} --test regression_r1_r5_tests`,
+            expected_result:
+              "w3 vs w4 First Changed Input aligns w3@c25 vs w4@c26 symmetrically, isolates activation, and reports zero divergence on w3 vs w3",
+            observed_result: r1ToR5Report.cases.R2_branch_comparison,
+            artifact_path: "traces/r1-r5-regression-report.json",
+          },
+          {
+            gate_id: "R3",
+            title: "Three-property footprint independence matrix & native FootprintConflict control",
+            status: "passed",
+            command: `${rustCmd} --test regression_r1_r5_tests`,
+            expected_result:
+              "Shared-read pairs report Shared reads=Yes, Conflicting accesses=None, Independent=Yes (no 'Disjoint'); host pre-admission displacement distinguished from native Echo FootprintConflict",
+            observed_result: r1ToR5Report.cases.R3_footprint_matrix,
+            artifact_path: "traces/r1-r5-regression-report.json",
+          },
+          {
+            gate_id: "R4",
+            title: "Worldline swimlanes, unclamped Fit World, overlay-safe bounds, & zero backward-seek leak",
+            status: "passed",
+            command: "make -C experiments/group-chat-graph-model verify",
+            expected_result:
+              "All 3 views fit cleanly at 1920x1080 and 1280x800 without overlapping inspector/HUD/callouts, and seeking w0@c32 -> w0@c11 leaks zero future messages, leases, or refusals",
+            observed_result: {
+              backward_seek_zero_future_leak:
+                r1ToR5Report.cases.R4_framing_and_history.backward_seek_zero_future_leak,
+              viewports_verified: ["1920x1080", "1280x800"],
+            },
+            artifact_path: "traces/r1-r5-regression-report.json",
+          },
+          {
+            gate_id: "R5",
+            title: "Stale-epoch refusal with unchanged Echo tick/root & authentic WASM execution",
+            status: "passed",
+            command: "make -C experiments/group-chat-graph-model verify",
+            expected_result:
+              "Codex stale completion (epoch 5 vs 6) advances experiment cut w0@c19 while keeping Echo tick 18 & state root unchanged; blocked .wasm fails closed without JS fallback",
+            observed_result: r1ToR5Report.cases.R5_refusal_and_authentic_execution,
+            artifact_path: "traces/r1-r5-regression-report.json",
+          },
+          {
+            gate_id: "Gate A",
+            title: "Scene 04 camera focus committed in isolated W_director worldline + rewindable stage pointer witness",
+            status: "passed",
+            command: `${rustCmd} --test gate_a_tests && make -C experiments/group-chat-graph-model verify`,
+            expected_result:
+              "W_director commits FocusLeaseV1(w0-lease-3, codex) across both arrival orders with spoiler masking before due_time_ms=23600, disconnected cold replay, and zero extra WASM dispatches during 3x pointer replay",
+            observed_result: {
+              both_arrival_orders_converged: true,
+              pointer_witness: report.pointer_witness,
+            },
+            artifact_path: "traces/gate-a-report.json",
+          },
+          {
+            gate_id: "A.1.0",
+            title: "Release wasm32-unknown-unknown build of warp-core trusted_runtime without host_test",
+            status: "passed",
+            command: "./experiments/group-chat-graph-model/build.sh",
+            expected_result:
+              "Clean release WASM build & wasm-bindgen JS glue with zero shared Echo changes and host_test=false",
+            observed_result: {
+              wasm_artifact_bytes: report.a1_0_to_3_trusted_runtime_host.wasm_artifact_bytes,
+              host_test_enabled: false,
+            },
+            artifact_path: "traces/a1-0-to-3-report.json",
+          },
+          {
+            gate_id: "A.1.1",
+            title: "Single TrustedRuntimeHost with in-memory WAL and separate W_chat & W_director worldlines",
+            status: "passed",
+            command: `${rustCmd} --test trusted_host_a1_tests`,
+            expected_result:
+              "One TrustedRuntimeHost(workers=1) boots separate WorldlineIds, WriterHeads, and WarpIds with active in-memory WAL frames & commits in browser WASM",
+            observed_result: {
+              in_memory_wal_active:
+                report.a1_0_to_3_trusted_runtime_host.browser_execution.in_memory_wal_active,
+              peer_worldline_isolation_verified:
+                report.a1_0_to_3_trusted_runtime_host.browser_execution
+                  .peer_worldline_isolation_verified,
+            },
+            artifact_path: "traces/a1-0-to-3-report.json",
+          },
+          {
+            gate_id: "A.1.2",
+            title: "Ticketed chat award mutations admitted via InstalledContractPackage",
+            status: "passed",
+            command: `${rustCmd} --test trusted_host_a1_tests`,
+            expected_result:
+              "W_chat steps w0@c0..c16 accumulate Pending -> Staged -> Applied CommitReceipts matching chat-only control roots while uninstalled ops fail closed without tickets",
+            observed_result: {
+              chat_roots_match_chat_only_control:
+                report.a1_0_to_3_trusted_runtime_host.browser_execution
+                  .chat_roots_match_chat_only_control,
+              applied_after_tick:
+                report.a1_0_to_3_trusted_runtime_host.browser_execution.chat_award_receipt
+                  .applied_after_tick,
+            },
+            artifact_path: "traces/a1-0-to-3-report.json",
+          },
+          {
+            gate_id: "A.1.3",
+            title: "Ticketed director time & award observation mutations in the same host",
+            status: "passed",
+            command: `${rustCmd} --test trusted_host_a1_tests`,
+            expected_result:
+              "Director mutations stage and apply exclusively on W_director writer head without advancing W_chat frontier tick or root",
+            observed_result: {
+              director_time_applied:
+                report.a1_0_to_3_trusted_runtime_host.browser_execution.director_time_receipt
+                  .applied_after_tick,
+              duplicate_submission_not_restaged:
+                report.a1_0_to_3_trusted_runtime_host.browser_execution
+                  .duplicate_submission_not_restaged,
+            },
+            artifact_path: "traces/a1-0-to-3-report.json",
+          },
+          {
+            gate_id: "A.1.4",
+            title: "Cross-worldline 176-byte CausalTickReceiptRef parent & causal_receipt_history traversal",
+            status: "passed",
+            command: `${rustCmd} --test trusted_host_a1_tests`,
+            expected_result:
+              "W_director observeAward cites W_chat Round 3 CausalTickReceiptRef; causal_receipt_history resolves Established across worldlines and obstructs invented parents",
+            observed_result: {
+              live_parent_resolution_verified:
+                report.a1_4_to_5_causal_recovery.browser_wasm_self_check
+                  .live_parent_resolution_verified,
+              completeness:
+                report.a1_4_to_5_causal_recovery.browser_focused_lease_chain_walk.completeness,
+            },
+            artifact_path: "traces/a1-4-to-5-report.json",
+          },
+          {
+            gate_id: "A.1.5",
+            title: "Fresh-host in-memory WAL recovery & cross-worldline provenance parity",
+            status: "passed",
+            command: `${rustCmd} --test trusted_host_a1_tests`,
+            expected_result:
+              "Fresh TrustedGateA1Host restored purely from WAL frames & commits matches live frontiers, roots, receipts, causal parents, and FocusLeaseV1 1:1",
+            observed_result: {
+              fresh_host_wal_recovery_verified:
+                report.a1_4_to_5_causal_recovery.browser_wasm_self_check
+                  .fresh_host_wal_recovery_verified,
+              recovery_tail_posture:
+                report.a1_4_to_5_causal_recovery.browser_wasm_self_check.recovery_tail_posture,
+            },
+            artifact_path: "traces/a1-4-to-5-report.json",
+          },
+          {
+            gate_id: "A.1.6",
+            title: "Portable canonical CBOR WAL bundle export & 4-property clean-instance recovery",
+            status: "passed",
+            command: `${rustCmd} --test portable_bundle_tests && make -C experiments/group-chat-graph-model verify`,
+            expected_result:
+              "Browser-exported bundle recovers identically after producer teardown and deleting bridge diagnostics, reporting WAL validity, ACK coverage (distinct from Clean tail), zero-reexecution semantic recovery, and read-only writer posture",
+            observed_result: {
+              wal_valid:
+                report.a1_6_portable_bundle.four_property_report_without_bridge_diagnostics
+                  .wal_structural_validity.valid,
+              all_commits_acknowledged:
+                report.a1_6_portable_bundle.four_property_report_without_bridge_diagnostics
+                  .acknowledgment_coverage.all_commits_acknowledged,
+              recovered_from_original_wal:
+                report.a1_6_portable_bundle.four_property_report_without_bridge_diagnostics
+                  .semantic_evidence_recovery.recovered_from_original_wal,
+            },
+            artifact_path: "traces/a1-6-portability-report.json",
+          },
+          {
+            gate_id: "A.1.7",
+            title: "Standalone echo-presentation-verify CLI & zero-init_chat WASM verifier parity across both orders",
+            status: "passed",
+            command: `${rustCmd} --test verifier_cli_tests && make -C experiments/group-chat-graph-model verify`,
+            expected_result:
+              "Out-of-band minted policy verifies both arrival orders (evidence-first & time-first) with field-for-field deepEqual JSON reports between native CLI and isolated WASM verifier",
+            observed_result: {
+              native_cli_vs_browser_wasm_deep_equal: true,
+              order_a_verdict: cliHonestA.verdict,
+              order_b_verdict: cliHonestB.verdict,
+            },
+            artifact_path: "traces/a1-7-verifier-report.json",
+          },
+          {
+            gate_id: "A.1.8",
+            title: "Thirteen §7 lying-bridge interventions, permissive-lie offline catch, & live Lying Bridge Inspector",
+            status: "passed",
+            command: `${rustCmd} --test fault_bridge_tests && make -C experiments/group-chat-graph-model verify`,
+            expected_result:
+              "All 13 §7 interventions pass in Rust & browser WASM; live lying bridge shows GREEN parent + RED derive_floor_award + FOCUS WITHHELD; permissive lying bundle fails Check 4 (expected=codex, observed=agy) despite self-consistent replay; Agy legal control verifies under agy-control-policy.cbor",
+            observed_result: {
+              all_thirteen_passed: wasmT9Export.suite.all_thirteen_passed,
+              permissive_lie_verdict: cliLyingPerm.verdict,
+              permissive_lie_replay_self_consistent: cliLyingPerm.replay_self_consistent,
+              permissive_lie_first_failure: cliLyingPerm.first_failure,
+              truncated_verdict: cliTruncated.verdict,
+              agy_legal_control_verdict: cliAgyControlStripped.verdict,
+              agy_vs_wallet_policy_verdict: cliAgyVsWalletStripped.verdict,
+            },
+            artifact_path: "traces/verdicts/lying-permissive.json",
+          },
+        ],
+        thirteen_lying_bridge_interventions: wasmT9Export.suite.rows,
+        verdict_artifacts: {
+          honest_evidence_first: "traces/verdicts/honest-evidence-first.json",
+          honest_time_first: "traces/verdicts/honest-time-first.json",
+          lying_permissive: "traces/verdicts/lying-permissive.json",
+          truncated_retention: "traces/verdicts/truncated-retention.json",
+          agy_legally_wins: "traces/verdicts/agy-legally-wins.json",
+          agy_against_wallet_policy: "traces/verdicts/agy-against-wallet-policy.json",
+        },
+        browser_capture_webm: "recordings/gate-a1-lying-bridge.webm",
+      };
+
+      report.a1_8_lying_bridge = {
+        all_thirteen_passed: wasmT9Export.suite.all_thirteen_passed,
+        native_cli_vs_browser_wasm_6_verdicts_deep_equal: true,
+        live_lying_bridge_ui_verified: true,
+        browser_capture_webm: "recordings/gate-a1-lying-bridge.webm",
+      };
+      fs.writeFileSync(
+        path.join(__dirname, "traces", "gate-a1-ledger.json"),
+        `${JSON.stringify(gateA1Ledger, null, 2)}\n`,
+        "utf8"
+      );
+    }
+
+    // =========================================================================
     // 5. Optional: Record Complete Cinematic Autoplay Demonstration (`--record-demo`)
     // =========================================================================
     if (recordDemoDest) {
