@@ -43,6 +43,8 @@ pub mod room_view;
 pub mod rules;
 /// Deterministic `WarpId`, `NodeId`, `EdgeId`, `TypeId` schema and `@mention` parsing.
 pub mod schema;
+/// Cross-worldline `CausalTickReceiptRef` parent verification and fresh-host in-memory WAL recovery (`A.1.4–A.1.5`).
+pub mod trusted_causal;
 /// Encapsulated `TrustedRuntimeHost` + in-memory WAL two-worldline adapter (`A.1.1–A.1.5`).
 pub mod trusted_host;
 
@@ -85,8 +87,8 @@ pub use warp_wasm::{
 #[wasm_bindgen]
 pub fn init_chat(scenario: Option<String>) -> Result<(), JsValue> {
     let mode = scenario.unwrap_or_else(|| "wallet".to_owned());
-    let kernel = GroupChatKernel::with_scenario(&mode)
-        .map_err(|err| JsValue::from_str(&err.to_string()))?;
+    let kernel =
+        GroupChatKernel::with_scenario(&mode).map_err(|err| JsValue::from_str(&err.to_string()))?;
     warp_wasm::install_kernel(Box::new(kernel));
     Ok(())
 }
@@ -322,8 +324,7 @@ pub fn pack_query_observe_cbor_bytes(
 /// Returns a JS error if the CBOR bytes cannot be decoded.
 #[wasm_bindgen]
 pub fn decode_dispatch_envelope_json(cbor_bytes: &[u8]) -> Result<String, JsValue> {
-    decode_dispatch_envelope_json_native(cbor_bytes)
-        .map_err(|e| JsValue::from_str(&e.to_string()))
+    decode_dispatch_envelope_json_native(cbor_bytes).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 /// Native helper for [`decode_dispatch_envelope_json`].
@@ -348,11 +349,12 @@ pub fn decode_dispatch_envelope_json_native(
             detail: e.to_string(),
         });
     }
-    let err =
-        echo_wasm_abi::decode_cbor::<ErrEnvelope>(cbor_bytes).map_err(|e| error::KernelError::WireDecode {
+    let err = echo_wasm_abi::decode_cbor::<ErrEnvelope>(cbor_bytes).map_err(|e| {
+        error::KernelError::WireDecode {
             boundary: "ErrEnvelope",
             detail: e.to_string(),
-        })?;
+        }
+    })?;
     serde_json::to_string(&serde_json::json!({
         "ok": false,
         "code": err.code,
@@ -371,8 +373,7 @@ pub fn decode_dispatch_envelope_json_native(
 /// Returns a JS error if the CBOR bytes cannot be decoded.
 #[wasm_bindgen]
 pub fn decode_observe_envelope_json(cbor_bytes: &[u8]) -> Result<String, JsValue> {
-    decode_observe_envelope_json_native(cbor_bytes)
-        .map_err(|e| JsValue::from_str(&e.to_string()))
+    decode_observe_envelope_json_native(cbor_bytes).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 /// Native helper for [`decode_observe_envelope_json`].
@@ -435,11 +436,12 @@ pub fn decode_observe_envelope_json_native(
         });
     }
 
-    let err =
-        echo_wasm_abi::decode_cbor::<ErrEnvelope>(cbor_bytes).map_err(|e| error::KernelError::WireDecode {
+    let err = echo_wasm_abi::decode_cbor::<ErrEnvelope>(cbor_bytes).map_err(|e| {
+        error::KernelError::WireDecode {
             boundary: "ErrEnvelope",
             detail: e.to_string(),
-        })?;
+        }
+    })?;
     serde_json::to_string(&serde_json::json!({
         "ok": false,
         "code": err.code,

@@ -38,6 +38,7 @@ const QUERY_CHAT_ENGINE_CONFLICT_CONTROL = 0x4351_000b;
 const QUERY_DIRECTOR_STATE = 0x4351_000c;
 const QUERY_DIRECTOR_COLD_REPLAY = 0x4351_000d;
 const QUERY_TRUSTED_HOST_A1_SMOKE = 0x4351_000e;
+const QUERY_TRUSTED_HOST_A1_CAUSAL_RECOVERY = 0x4351_000f;
 
 // Tunable presentation defaults (§2 — completely independent of WASM simulation logical_time_ms!)
 export const CINEMATIC_DURATIONS_MS = {
@@ -1430,6 +1431,7 @@ function renderRightInspector() {
         }
       : state.activeStageProgress,
     committedExpanded: state.committedEvidenceExpanded,
+    directorState: state.directorState,
   };
   const onToggleCommittedEvidence = (isOpen) => {
     state.committedEvidenceExpanded = Boolean(isOpen);
@@ -2343,6 +2345,7 @@ async function boot() {
         QUERY_DIRECTOR_STATE,
         QUERY_DIRECTOR_COLD_REPLAY,
         QUERY_TRUSTED_HOST_A1_SMOKE,
+        QUERY_TRUSTED_HOST_A1_CAUSAL_RECOVERY,
       },
       dispatchAppOp,
       observeHead,

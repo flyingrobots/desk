@@ -1792,6 +1792,127 @@ async function main() {
     }
 
     // =========================================================================
+    // 4f. T6 (`flyingrobots/desk#131`, Gate A.1 `A.1.4–A.1.5`): Cross-Worldline
+    //     `CausalTickReceiptRef` Parents, `causal_receipt_history`, & Fresh-Host
+    //     In-Memory WAL Recovery inside Live Chromium WASM + Focused Lease Walk
+    // =========================================================================
+    {
+      const context = await browser.newContext({ viewport: { width: 1480, height: 920 } });
+      const page = await context.newPage();
+      const guards = await attachOfflineAndErrorGuards(context, page, false);
+
+      await page.goto(`${baseUrl}/index.html`, { waitUntil: "networkidle" });
+      await page.waitForFunction(() => window.__ECHO_CHAT_DEBUG__?.ready === true);
+
+      const a1Causal = await page.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        return dbg.observeQuery("w0", dbg.queries.QUERY_TRUSTED_HOST_A1_CAUSAL_RECOVERY);
+      });
+
+      assert.equal(a1Causal.live_parent_resolution_verified, true);
+      assert.equal(a1Causal.fresh_host_wal_recovery_verified, true);
+      assert.equal(a1Causal.intermediate_tick_recovery_sweeps_verified, true);
+      assert.equal(a1Causal.recovery_tail_posture, "Clean");
+      assert.equal(
+        a1Causal.negative_controls.lying_payload_rejected_at_receiving_boundary,
+        true
+      );
+      assert.equal(
+        a1Causal.negative_controls.invented_parent_obstructs_causal_history,
+        true
+      );
+      assert.equal(
+        a1Causal.negative_controls.missing_submission_envelope_detected,
+        true
+      );
+      assert.equal(
+        a1Causal.negative_controls.missing_runtime_state_delta_detected,
+        true
+      );
+      assert.equal(
+        a1Causal.negative_controls.conflicting_receipt_correlation_rejected,
+        true
+      );
+      assert.equal(
+        a1Causal.negative_controls.uncommitted_tail_frames_quarantined,
+        true
+      );
+
+      // Interactive UI walk: start rehearsal, deliver evidence, reach due time (23,600 ms),
+      // click `lease:w0-lease-3` directly on the SVG stage, and verify the rendered A.1 causal chain!
+      await page.click('[data-testid="btn-rehearse-award"]');
+      await page.click('[data-testid="btn-gate-a-deliver"]');
+      await page.click('[data-testid="btn-gate-a-time-23600"]');
+      await page.click('#graph-svg g.graph-node[data-node-id="lease:w0-lease-3"]');
+
+      const uiWalk = await page.evaluate(() => {
+        const summary = window.__ECHO_CHAT_DEBUG__.getStateSummary();
+        const box = document.querySelector('[data-testid="a1-causal-chain-box"]');
+        return {
+          inspectorTab: summary.inspectorTab,
+          selectedFocusId: summary.selectedFocusId,
+          hasBox: Boolean(box),
+          completeness: document.querySelector('[data-testid="a1-completeness-badge"]')?.textContent || "",
+          focusText: document.querySelector('[data-testid="a1-chain-focus"]')?.textContent || "",
+          directorEntryText:
+            document.querySelector('[data-testid="a1-chain-director-entry"]')?.textContent || "",
+          parentRefText:
+            document.querySelector('[data-testid="a1-chain-parent-ref"]')?.textContent || "",
+          chatEntryText:
+            document.querySelector('[data-testid="a1-chain-chat-entry"]')?.textContent || "",
+          derivedAwardText:
+            document.querySelector('[data-testid="a1-chain-derived-award"]')?.textContent || "",
+          walStatusText:
+            document.querySelector('[data-testid="a1-chain-wal-status"]')?.textContent || "",
+          bidsTableText:
+            document.querySelector('[data-testid="a1-chain-bids-table"]')?.textContent || "",
+        };
+      });
+
+      assert.equal(uiWalk.inspectorTab, "provenance");
+      assert.equal(uiWalk.selectedFocusId, "w0-lease-3");
+      assert.equal(uiWalk.hasBox, true);
+      assert.equal(uiWalk.completeness, "Established");
+      assert.ok(uiWalk.focusText.includes("w0-lease-3") && uiWalk.focusText.includes("codex"));
+      assert.ok(uiWalk.parentRefText.includes("176B ref"));
+      assert.ok(uiWalk.chatEntryText.includes("tick 16"));
+      assert.ok(
+        uiWalk.derivedAwardText.includes("w0-round-3") &&
+          uiWalk.derivedAwardText.includes("ord #3") &&
+          uiWalk.derivedAwardText.includes("codex")
+      );
+      assert.ok(uiWalk.walStatusText.includes("VERIFIED"));
+      assert.ok(
+        uiWalk.bidsTableText.includes("agy") &&
+          uiWalk.bidsTableText.includes("95") &&
+          uiWalk.bidsTableText.includes("-20") &&
+          uiWalk.bidsTableText.includes("75") &&
+          uiWalk.bidsTableText.includes("codex") &&
+          uiWalk.bidsTableText.includes("88") &&
+          uiWalk.bidsTableText.includes("WINNER")
+      );
+
+      assert.deepEqual(guards.externalRequests, []);
+      assert.deepEqual(guards.consoleErrors, []);
+      assert.deepEqual(guards.pageErrors, []);
+      await context.close();
+
+      const a1CausalReport = {
+        schema: "desk.exp.group_chat.a1_4_to_5_report/v1",
+        generated_at: new Date().toISOString(),
+        echo_commit_pinned: "845b53191fa487233b6e99f51af0c02551cdb06b",
+        browser_wasm_self_check: a1Causal,
+        browser_focused_lease_chain_walk: uiWalk,
+      };
+      report.a1_4_to_5_causal_recovery = a1CausalReport;
+      fs.writeFileSync(
+        path.join(__dirname, "traces", "a1-4-to-5-report.json"),
+        `${JSON.stringify(a1CausalReport, null, 2)}\n`,
+        "utf8"
+      );
+    }
+
+    // =========================================================================
     // 5. Optional: Record Complete Cinematic Autoplay Demonstration (`--record-demo`)
     // =========================================================================
     if (recordDemoDest) {

@@ -479,6 +479,15 @@ export function renderProvenanceTab(container, provenance, room, callbacks, stag
   const stageProgress = stageContext?.stageProgress || null;
   const committedExpanded = Boolean(stageContext?.committedExpanded);
   const progressiveHtml = buildProvenanceInnerHtml(provenance, room, stageProgress);
+  const dirState = stageContext?.directorState || null;
+  const dirMasked = Boolean(dirState?.current_cut?.snapshot?.mask_winner_spoilers);
+  const a1Chain = dirState?.active ? dirState?.trusted_a1_causal_chain || null : null;
+  const a1LeaseChainHtml =
+    provenance.focus_kind === "floor_lease" &&
+    a1Chain &&
+    (!dirMasked || !a1Chain.focus || a1Chain.focus.lease_id === provenance.lease?.lease_id)
+      ? renderA1CausalChainBlock(a1Chain, dirMasked, dirState?.current_cut?.snapshot?.due_time_ms)
+      : "";
   const needsDisclosure =
     stageProgress &&
     stageProgress.stageIndex < stageProgress.totalStages &&
@@ -493,7 +502,7 @@ export function renderProvenanceTab(container, provenance, room, callbacks, stag
       )
     : "";
 
-  container.innerHTML = `${progressiveHtml}${disclosureHtml}`;
+  container.innerHTML = `${a1LeaseChainHtml}${progressiveHtml}${disclosureHtml}`;
   container.querySelectorAll('[data-action="compare-w0-w1"]').forEach((btn) => {
     btn.addEventListener("click", () => {
       callbacks?.onOpenCompare?.("w0", "w1");
@@ -1003,6 +1012,93 @@ export function renderCompareTab(container, comparison, branches, leftId, rightI
   });
 }
 
+export function renderA1CausalChainBlock(chain, masked = false, dueTimeMs = 23600) {
+  if (!chain || !chain.director_consumer_entry || !chain.chat_producer_entry) {
+    return "";
+  }
+  const focus = chain.focus || null;
+  const dirEntry = chain.director_consumer_entry;
+  const chatEntry = chain.chat_producer_entry;
+  const award = chain.rederived_chat_award || null;
+  const parentHex = chain.cited_chat_parent_ref_hex || "";
+  const bidRows = (chain.round_bid_scores || [])
+    .map((b) => {
+      const rawTxt = b.raw_score_tenths == null ? "Pass" : String(b.raw_score_tenths);
+      const penTxt = b.raw_score_tenths == null ? "—" : b.recency_penalty_tenths > 0 ? `-${b.recency_penalty_tenths}` : "0";
+      const finalTxt = b.final_score_tenths == null ? "—" : String(b.final_score_tenths);
+      const winCell = masked
+        ? "[MASKED]"
+        : b.is_winner
+          ? `<strong>WINNER (&gt;= ${esc(b.threshold_tenths)})</strong>`
+          : b.final_score_tenths == null
+            ? "Abstained"
+            : `Below ${esc(b.threshold_tenths)}`;
+      return `
+        <tr>
+          <td class="mono">${esc(b.agent_id)}</td>
+          <td class="mono">${esc(rawTxt)}</td>
+          <td class="mono">${esc(penTxt)}</td>
+          <td class="mono">${esc(finalTxt)}</td>
+          <td class="mono">${winCell}</td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  return `
+    <div class="inspector-box" data-testid="a1-causal-chain-box">
+      <h3 class="inspector-box-title">
+        <span>A.1 Ticketed Causal Receipt Chain</span>
+        <span class="badge badge-primary mono" data-testid="a1-completeness-badge">${esc(chain.history_completeness)}</span>
+      </h3>
+      <table class="kv-table">
+        <tbody>
+          <tr>
+            <th>1. <code>FocusLeaseV1</code></th>
+            <td class="mono" data-testid="a1-chain-focus">${
+              masked || !focus
+                ? `[PENDING / MASKED UNTIL ${esc(dueTimeMs)} ms]`
+                : `<strong>${esc(focus.lease_id)}</strong> (<code>${esc(focus.winner_agent_id)}</code> · target <code>${esc(focus.target_graph_node_id)}</code>)`
+            }</td>
+          </tr>
+          <tr>
+            <th>2. <code>W_director</code> Consumer Receipt</th>
+            <td class="mono" data-testid="a1-chain-director-entry">tick ${esc(dirEntry.worldline_tick_after)} · global ${esc(dirEntry.commit_global_tick)} · sub ${esc(shortHex(dirEntry.submission_id_hex, 14))}</td>
+          </tr>
+          <tr>
+            <th>3. <code>CausalTickReceiptRef</code> Parent</th>
+            <td class="mono" data-testid="a1-chain-parent-ref">176B ref ${esc(shortHex(parentHex, 24))}…</td>
+          </tr>
+          <tr>
+            <th>4. <code>W_chat</code> Producer Receipt</th>
+            <td class="mono" data-testid="a1-chain-chat-entry">tick ${esc(chatEntry.worldline_tick_after)} · global ${esc(chatEntry.commit_global_tick)} · commit ${esc(shortHex(chatEntry.commit_hash_hex, 16))}</td>
+          </tr>
+          <tr>
+            <th>5. <code>derive_floor_award</code></th>
+            <td class="mono" data-testid="a1-chain-derived-award">${
+              award
+                ? masked
+                  ? `round <code>${esc(award.round_id)}</code> (ord #${esc(chain.resolved_bid_round_ordinal)}, bots_before=${esc(chain.consecutive_bots_before)}) · [WINNER MASKED]`
+                  : `round <code>${esc(award.round_id)}</code> (ord #${esc(chain.resolved_bid_round_ordinal)}, bots_before=${esc(chain.consecutive_bots_before)}) → <strong>${esc(award.winner_agent_id)}</strong> (<code>${esc(award.lease_id)}</code>)`
+                : "none"
+            }</td>
+          </tr>
+          <tr>
+            <th>6. Fresh-Host WAL Recovery</th>
+            <td class="mono" data-testid="a1-chain-wal-status">${
+              chain.in_memory_wal_fresh_restore_verified ? "VERIFIED (1:1 live vs restored fresh host)" : "UNVERIFIED"
+            }</td>
+          </tr>
+        </tbody>
+      </table>
+      <table class="data-table" style="margin-top:0.5rem;" data-testid="a1-chain-bids-table">
+        <thead><tr><th>Agent</th><th>Raw</th><th>Recency</th><th>Final</th><th>Outcome</th></tr></thead>
+        <tbody>${bidRows}</tbody>
+      </table>
+    </div>
+  `;
+}
+
 export function renderDirectorTab(container, directorState, coldReplayReport) {
   if (!directorState || !directorState.active) {
     container.innerHTML = `
@@ -1151,6 +1247,7 @@ export function renderDirectorTab(container, directorState, coldReplayReport) {
     ${obstructionHtml}
     ${focusHtml}
     ${obsHtml}
+    ${renderA1CausalChainBlock(directorState.trusted_a1_causal_chain, masked, snap.due_time_ms)}
     <div class="inspector-box" data-testid="director-bridge-journal-box">
       <h3 class="inspector-box-title">
         <span>Bridge Delivery Journal</span>
