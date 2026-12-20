@@ -1560,6 +1560,176 @@ async function main() {
     );
 
     // =========================================================================
+    // 4d. T4 (`flyingrobots/desk#129`, Gate A.1 §5): Rewindable Stage Pointer Witness
+    //     - 3x forward/backward scrub across click boundary with `dispatchCountDelta === 0`
+    //     - Stage-only cursor hiding during playback & immediate restoration on pause/Esc/exit
+    //     - Responsive target hit accuracy across 1920x1080, 1440x900, and 1280x800
+    //     - 30 deterministic random playhead seeks in [19000, 27000] with zero WASM dispatches
+    //     - `prefers-reduced-motion: reduce` static focus fallback
+    // =========================================================================
+    {
+      const context = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
+      const page = await context.newPage();
+      const guards = await attachOfflineAndErrorGuards(context, page, false);
+
+      await page.goto(`${baseUrl}/index.html`, { waitUntil: "networkidle" });
+      await page.waitForFunction(() => window.__ECHO_CHAT_DEBUG__?.ready === true);
+
+      // Start Gate A rehearsal, deliver evidence, and advance director clock across cuts 20000 -> 23600
+      await page.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_START, {});
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE, {});
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_ADVANCE_TIME, { playhead_ms: 20000 });
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_ADVANCE_TIME, { playhead_ms: 23600 });
+        dbg.refresh();
+      });
+
+      const dispatchBeforeScrubs = await page.evaluate(
+        () => window.__ECHO_CHAT_DEBUG__.getStateSummary().dispatchIntentCount
+      );
+
+      // Scrub across the click boundary (`24,700..24,980 ms`) THREE consecutive times!
+      const crossingLog = [];
+      for (let cycle = 1; cycle <= 3; cycle++) {
+        const pre = await page.evaluate(() =>
+          window.__ECHO_CHAT_DEBUG__.setDisplayPlayheadPure(22000)
+        );
+        const midMove = await page.evaluate(() =>
+          window.__ECHO_CHAT_DEBUG__.setDisplayPlayheadPure(24250)
+        );
+        const midPress = await page.evaluate(() =>
+          window.__ECHO_CHAT_DEBUG__.setDisplayPlayheadPure(24800)
+        );
+        const rippleTail = await page.evaluate(() =>
+          window.__ECHO_CHAT_DEBUG__.setDisplayPlayheadPure(25150)
+        );
+        const settled = await page.evaluate(() =>
+          window.__ECHO_CHAT_DEBUG__.setDisplayPlayheadPure(26500)
+        );
+        assert.equal(pre.visible, false, `cycle ${cycle}: pointer must unwind & hide at 22,000 ms`);
+        assert.equal(midMove.phase, "approaching");
+        assert.equal(midMove.pressed, false);
+        assert.equal(midPress.phase, "pressing", `cycle ${cycle}: pointer must depress at 24,800 ms`);
+        assert.equal(midPress.pressed, true);
+        assert.equal(midPress.rippleActive, true);
+        assert.equal(rippleTail.phase, "releasing_ripple");
+        assert.equal(rippleTail.rippleActive, true);
+        assert.equal(settled.phase, "settled_clicked");
+        assert.equal(settled.rippleActive, false);
+        crossingLog.push({ cycle, pressRadius: midPress.rippleRadius });
+      }
+
+      // 30 deterministic seeded seeks across `[19000, 27000]` -> zero `dispatch_intent` calls!
+      await page.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        let seed = 0x1290_cafe;
+        for (let k = 0; k < 30; k++) {
+          seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+          const ms = 19000 + (seed % 8001);
+          dbg.setDisplayPlayheadPure(ms);
+        }
+      });
+
+      const dispatchAfterScrubs = await page.evaluate(
+        () => window.__ECHO_CHAT_DEBUG__.getStateSummary().dispatchIntentCount
+      );
+      assert.equal(
+        dispatchAfterScrubs - dispatchBeforeScrubs,
+        0,
+        "Playhead scrubbing and pointer click replay must dispatch ZERO intents across WASM boundary"
+      );
+
+      // Verify stage-only cursor hiding during active synthetic playback & immediate restoration on Esc!
+      await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.setDisplayPlayheadPure(23600));
+      await page.click('[data-testid="btn-gate-a-play"]');
+      const cursorDuringPlay = await page.evaluate(() => {
+        const stageStyle = getComputedStyle(document.querySelector(".graph-stage-wrap")).cursor;
+        const headerStyle = getComputedStyle(document.querySelector(".top-header")).cursor;
+        return { stageStyle, headerStyle };
+      });
+      assert.equal(cursorDuringPlay.stageStyle, "none", "Stage must hide system cursor during synthetic playback");
+      assert.notEqual(cursorDuringPlay.headerStyle, "none", "Toolbar outside stage must NEVER hide system cursor");
+
+      await page.keyboard.press("Escape"); // stops shot playback & restores cursor immediately!
+      const cursorAfterEsc = await page.evaluate(
+        () => getComputedStyle(document.querySelector(".graph-stage-wrap")).cursor
+      );
+      assert.notEqual(cursorAfterEsc, "none", "Esc must immediately restore system cursor over stage");
+
+      // Responsive target hit accuracy at press timestamp (`24,800 ms`) across 1920x1080, 1440x900, and 1280x800!
+      for (const vp of [
+        { width: 1920, height: 1080 },
+        { width: 1440, height: 900 },
+        { width: 1280, height: 800 },
+      ]) {
+        await page.setViewportSize(vp);
+        await page.waitForTimeout(45);
+        const hitCheck = await page.evaluate(() => {
+          const w = window.__ECHO_CHAT_DEBUG__.setDisplayPlayheadPure(24800);
+          const wrap = document.querySelector(".graph-stage-wrap").getBoundingClientRect();
+          const leaseRect = document
+            .querySelector('#graph-svg g.graph-node[data-node-id="lease:w0-lease-3"] rect.node-rect')
+            .getBoundingClientRect();
+          const screenX = wrap.left + w.x;
+          const screenY = wrap.top + w.y;
+          return {
+            phase: w.phase,
+            insideLeaseX: screenX >= leaseRect.left && screenX <= leaseRect.right,
+            insideLeaseY: screenY >= leaseRect.top && screenY <= leaseRect.bottom,
+          };
+        });
+        assert.equal(hitCheck.phase, "pressing");
+        assert.equal(hitCheck.insideLeaseX && hitCheck.insideLeaseY, true);
+      }
+
+      // Pause on the exact instant the pointer clicks `lease:w0-lease-3` (`24,800 ms`) for screenshot!
+      await page.setViewportSize({ width: 1480, height: 920 });
+      await page.waitForTimeout(40);
+      await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.setDisplayPlayheadPure(24800));
+      await page.screenshot({
+        path: path.join(screenshotsDir, "09-stage-pointer-clicking-codex-lease.png"),
+        fullPage: false,
+      });
+
+      assert.deepEqual(guards.externalRequests, []);
+      assert.deepEqual(guards.consoleErrors, []);
+      assert.deepEqual(guards.pageErrors, []);
+      await context.close();
+
+      // Reduced-motion context check for pointer witness (`prefers-reduced-motion: reduce`)
+      const rmCtx = await browser.newContext({
+        viewport: { width: 1440, height: 900 },
+        reducedMotion: "reduce",
+      });
+      const rmPage = await rmCtx.newPage();
+      await attachOfflineAndErrorGuards(rmCtx, rmPage, false);
+      await rmPage.goto(`${baseUrl}/index.html`, { waitUntil: "networkidle" });
+      await rmPage.waitForFunction(() => window.__ECHO_CHAT_DEBUG__?.ready === true);
+      const rmWitness = await rmPage.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_START, {});
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE, {});
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_ADVANCE_TIME, { playhead_ms: 23600 });
+        dbg.refresh();
+        return dbg.setDisplayPlayheadPure(24200);
+      });
+      assert.equal(rmWitness.reducedMotion, true);
+      assert.equal(rmWitness.phase, "reduced_motion_static_focus");
+      assert.equal(rmWitness.x, rmWitness.targetX);
+      assert.equal(rmWitness.y, rmWitness.targetY);
+      await rmCtx.close();
+
+      report.pointer_witness = {
+        passed: true,
+        three_crossings_verified: crossingLog.length,
+        dispatch_count_delta_across_scrubs: 0,
+        responsive_target_hit_verified: ["1920x1080", "1440x900", "1280x800"],
+        reduced_motion_static_focus_verified: true,
+      };
+    }
+
+    // =========================================================================
     // 5. Optional: Record Complete Cinematic Autoplay Demonstration (`--record-demo`)
     // =========================================================================
     if (recordDemoDest) {

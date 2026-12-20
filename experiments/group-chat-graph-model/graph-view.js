@@ -144,6 +144,7 @@ export class GraphWorkbenchView {
       .on("zoom", (event) => {
         this.currentTransform = event.transform;
         this.viewport.attr("transform", event.transform);
+        this.callbacks?.onViewportTransformed?.();
         if (!this.isProgrammaticZoom && event.sourceEvent) {
           this.killCameraTween();
           if (this.cameraMode !== "free") {

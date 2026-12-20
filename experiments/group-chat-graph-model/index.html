@@ -877,6 +877,26 @@
       overflow-y: auto;
     }
 
+    /* Stage-only synthetic pointer witness (§5: hides system cursor ONLY over stage during active synthetic playback) */
+    .graph-stage-wrap.synthetic-cursor-owned,
+    .graph-stage-wrap.synthetic-cursor-owned * {
+      cursor: none !important;
+    }
+
+    .stage-pointer-overlay {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 18;
+      overflow: hidden;
+    }
+
+    .stage-pointer-overlay[hidden] {
+      display: none !important;
+    }
+
     @media (min-width: 1121px) {
       .app-shell {
         height: 100vh;
@@ -1040,6 +1060,9 @@
             <button id="btn-gate-a-time-23600" data-testid="btn-gate-a-time-23600" class="btn" type="button">
               Clock → 23,600 ms (Due)
             </button>
+            <button id="btn-gate-a-play" data-testid="btn-gate-a-play" class="btn" type="button">
+              Play Shot
+            </button>
             <label for="gate-a-scrub-slider" class="brand-subtitle mono">Playhead:</label>
             <input id="gate-a-scrub-slider" data-testid="gate-a-scrub-slider" type="range" min="18500" max="27000" step="50" value="18500" style="width:150px;">
             <span id="gate-a-playhead-readout" data-testid="gate-a-playhead-readout" class="mono" style="font-size:0.78rem;min-width:68px;">0 ms</span>
@@ -1152,6 +1175,35 @@
           </div>
 
           <svg id="graph-svg" data-testid="graph-svg" aria-label="D3 graph visualization"></svg>
+
+          <svg
+            id="stage-pointer-overlay"
+            data-testid="stage-pointer-overlay"
+            class="stage-pointer-overlay"
+            aria-hidden="true"
+            hidden
+          >
+            <circle
+              id="stage-pointer-ripple"
+              data-testid="stage-pointer-ripple"
+              cx="0"
+              cy="0"
+              r="0"
+              fill="none"
+              stroke="var(--primary)"
+              stroke-width="2.6"
+              opacity="0"
+            ></circle>
+            <g id="stage-pointer-cursor" data-testid="stage-pointer-cursor" transform="translate(0,0)">
+              <path
+                d="M 0 0 L 0 21 L 5.6 16.2 L 10.2 24.5 L 13.6 22.8 L 9.0 14.5 L 15.8 14.2 Z"
+                fill="var(--primary)"
+                stroke="var(--background)"
+                stroke-width="1.7"
+                stroke-linejoin="round"
+              ></path>
+            </g>
+          </svg>
 
           <div id="presentation-msg-toast" data-testid="presentation-msg-toast" class="presentation-msg-toast" hidden></div>
 
