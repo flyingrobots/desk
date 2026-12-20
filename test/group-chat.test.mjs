@@ -1,0 +1,512 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  BID_THRESHOLD,
+  createSeededRandom,
+  DEBOUNCE_BOT_MS,
+  DEBOUNCE_HUMAN_MS,
+  DEBOUNCE_MENTION_MS,
+  effectiveBidThreshold,
+  extractMentionsSinceLastBotTurn,
+  GroupChatRoom,
+  MAX_CONSECUTIVE_BOTS,
+  normalizeHumanInput,
+  parseFloorBid,
+  RECENCY_PENALTY,
+  spokeInLastNTurns,
+  TYPING_JITTER_MAX_MS,
+  TYPING_JITTER_MIN_MS,
+  VirtualScheduler,
+} from '../dist/group-chat.js';
+
+function humanMsg(text, mentions) {
+  return {
+    sender: { id: 'earthling', isHuman: true },
+    text,
+    ...(mentions ? { mentions } : {}),
+  };
+}
+
+function fixedRandom(value) {
+  return {
+    intInclusive(min, max) {
+      return Math.max(min, Math.min(max, value));
+    },
+  };
+}
+
+const RED_SKIP = { skip: 'red: pending group-chat implementation' };
+
+test('parseFloorBid parses [PASS], numeric [BID] scores, JSON bids, and clamps out-of-range scores to 0..10', RED_SKIP, () => {
+  // Oracle: group-chat spec — bids return { pass: bool, score: 0..10 }.
+  assert.deepEqual(parseFloorBid('[PASS]'), { pass: true, score: 0 });
+  assert.deepEqual(parseFloorBid('  pass  nothing to add '), { pass: true, score: 0 });
+  assert.deepEqual(parseFloorBid(''), { pass: true, score: 0 });
+  assert.deepEqual(parseFloorBid('[BID 8] I can check the parser'), {
+    pass: false,
+    score: 8,
+    reason: 'I can check the parser',
+  });
+  assert.deepEqual(parseFloorBid('BID: 9.5 - direct expertise'), {
+    pass: false,
+    score: 9.5,
+    reason: 'direct expertise',
+  });
+  assert.deepEqual(parseFloorBid('{"pass":false,"score":14,"reason":"clamp high"}'), {
+    pass: false,
+    score: 10,
+    reason: 'clamp high',
+  });
+  assert.deepEqual(parseFloorBid('{"pass":true,"score":9}'), { pass: true, score: 0 });
+  assert.deepEqual(parseFloorBid('[HAND] legacy raise'), {
+    pass: false,
+    score: BID_THRESHOLD,
+    reason: 'legacy raise',
+  });
+  assert.deepEqual(parseFloorBid('accidental conversational prose without a score'), {
+    pass: true,
+    score: 0,
+  });
+});
+
+test('normalizeHumanInput extracts leading, multi-agent, @both, and inline mentions without matching emails', RED_SKIP, () => {
+  const agents = ['codex', 'agy', 'local'];
+  assert.deepEqual(normalizeHumanInput('@codex Explain this', agents), {
+    prompt: 'Explain this',
+    mentions: ['codex'],
+  });
+  assert.deepEqual(normalizeHumanInput('@codex @agy compare notes', agents), {
+    prompt: 'compare notes',
+    mentions: ['codex', 'agy'],
+  });
+  assert.deepEqual(normalizeHumanInput('@both hello', agents), {
+    prompt: 'hello',
+    mentions: ['codex', 'agy'],
+  });
+  assert.deepEqual(normalizeHumanInput('Codex, direct', agents), {
+    prompt: 'direct',
+    mentions: ['codex'],
+  });
+  assert.deepEqual(normalizeHumanInput('ask @local and @agy after foo@codex.com', agents), {
+    prompt: 'ask @local and @agy after foo@codex.com',
+    mentions: ['local', 'agy'],
+  });
+  assert.deepEqual(normalizeHumanInput('@unknown hello', agents), {
+    prompt: 'hello',
+    mentions: [],
+    unknownPrefix: 'unknown',
+  });
+});
+
+test('rapid-fire human messages bundle within the 1500ms debounce window before evaluating the floor', RED_SKIP, async () => {
+  // Oracle: spec DEBOUNCE_HUMAN_MS = 1500 resets on each human message so only one evaluation runs.
+  const scheduler = new VirtualScheduler();
+  const bidWindows = [];
+  const generatedHistories = [];
+  const room = new GroupChatRoom({
+    scheduler,
+    random: fixedRandom(1000),
+    agents: () => [{
+      id: 'codex',
+      async bid(window) {
+        bidWindows.push(window.map((m) => m.text));
+        return { pass: false, score: 8 };
+      },
+      async generate(history) {
+        generatedHistories.push(history.map((m) => m.text));
+        return { text: 'Bundled reply' };
+      },
+    }],
+  });
+
+  room.onMessage(humanMsg('first thought'));
+  await scheduler.advance(900);
+  assert.equal(bidWindows.length, 0);
+
+  room.onMessage(humanMsg('second thought'));
+  await scheduler.advance(900);
+  // 900ms since second message (< 1500ms): must still be debouncing.
+  assert.equal(bidWindows.length, 0);
+
+  await scheduler.advance(DEBOUNCE_HUMAN_MS - 900);
+  assert.deepEqual(bidWindows, [['first thought', 'second thought']]);
+  assert.equal(room.typingAgent, 'codex');
+
+  await scheduler.advance(1000);
+  assert.deepEqual(generatedHistories, [['first thought', 'second thought']]);
+  assert.equal(room.history.at(-1)?.text, 'Bundled reply');
+});
+
+test('explicit human @mention shortens debounce to 300ms and skips parallel bidding', RED_SKIP, async () => {
+  // Oracle: spec delay = 300 on human @mention and evaluate_floor deterministic @mention override.
+  const scheduler = new VirtualScheduler();
+  let bidsCalled = 0;
+  const generated = [];
+  const room = new GroupChatRoom({
+    scheduler,
+    random: fixedRandom(800),
+    agents: () => ['codex', 'agy'].map((id) => ({
+      id,
+      async bid() {
+        bidsCalled += 1;
+        return { pass: true, score: 0 };
+      },
+      async generate(_history, _signal, options) {
+        generated.push({ id, mentioned: options.mentioned });
+        return { text: `Reply from ${id}` };
+      },
+    })),
+  });
+
+  room.onMessage(humanMsg('hey @agy take this'));
+  await scheduler.advance(DEBOUNCE_MENTION_MS - 1);
+  assert.equal(room.typingAgent, null);
+
+  await scheduler.advance(1);
+  assert.equal(bidsCalled, 0);
+  assert.equal(room.typingAgent, 'agy');
+
+  await scheduler.advance(800);
+  assert.deepEqual(generated, [{ id: 'agy', mentioned: true }]);
+});
+
+test('multiple @mentions dispatch sequentially across bot turns via on_message before falling back to bidding', RED_SKIP, async () => {
+  // Oracle: spec selected[0] dispatches first; subsequent mentioned bots trigger via on_message after DEBOUNCE_BOT_MS = 400.
+  const scheduler = new VirtualScheduler();
+  let bidRounds = 0;
+  const spoken = [];
+  const room = new GroupChatRoom({
+    scheduler,
+    random: fixedRandom(800),
+    agents: () => ['codex', 'agy', 'local'].map((id) => ({
+      id,
+      async bid() {
+        bidRounds += 1;
+        return { pass: true, score: 0 };
+      },
+      async generate(_history, _signal, options) {
+        spoken.push({ id, mentioned: options.mentioned });
+        return { text: `${id} weighing in` };
+      },
+    })),
+  });
+
+  room.onMessage(humanMsg('thoughts?', ['codex', 'agy']));
+  // First mention: 300ms debounce + 800ms jitter -> codex posts.
+  await scheduler.advance(DEBOUNCE_MENTION_MS + 800);
+  assert.deepEqual(spoken, [{ id: 'codex', mentioned: true }]);
+  assert.equal(bidRounds, 0);
+
+  // Second mention: 400ms bot debounce + 800ms jitter -> agy posts without bidding.
+  await scheduler.advance(DEBOUNCE_BOT_MS + 800);
+  assert.deepEqual(spoken, [
+    { id: 'codex', mentioned: true },
+    { id: 'agy', mentioned: true },
+  ]);
+  assert.equal(bidRounds, 0);
+
+  // Third evaluation (consecutive_bot_turns = 2): mentions exhausted -> falls back to parallel bidding.
+  await scheduler.advance(DEBOUNCE_BOT_MS);
+  assert.equal(bidRounds, 3);
+});
+
+test('parallel bidding subtracts RECENCY_PENALTY over last 2 turns and escalates threshold by 1.5 per bot turn', RED_SKIP, async () => {
+  // Oracle: effective_threshold = 7 + consecutive_bot_turns * 1.5; penalty = 2 if agent spoke in last 2 turns.
+  assert.equal(effectiveBidThreshold(0), 7);
+  assert.equal(effectiveBidThreshold(1), 8.5);
+  assert.equal(effectiveBidThreshold(2), 10);
+  assert.equal(RECENCY_PENALTY, 2);
+
+  const scheduler = new VirtualScheduler();
+  const winners = [];
+  // Round 0 (threshold 7.0): codex bids 8 (net 8), agy bids 7.5 (net 7.5), local passes -> codex wins.
+  // Round 1 (threshold 8.5): codex bids 10 (spoke 1 turn ago -> 10 - 2 = 8 < 8.5!), agy bids 9 (net 9 >= 8.5), local bids 8 (net 8 < 8.5) -> agy wins.
+  // Round 2 (threshold 10.0): codex bids 10 (spoke 2 turns ago -> 10 - 2 = 8 < 10), agy bids 10 (spoke 1 turn ago -> 10 - 2 = 8 < 10), local bids 9.5 (net 9.5 < 10) -> nobody wins, side-chat fizzles out.
+  const scoresByTurn = [
+    { codex: { pass: false, score: 8 }, agy: { pass: false, score: 7.5 }, local: { pass: true, score: 10 } },
+    { codex: { pass: false, score: 10 }, agy: { pass: false, score: 9 }, local: { pass: false, score: 8 } },
+    { codex: { pass: false, score: 10 }, agy: { pass: false, score: 10 }, local: { pass: false, score: 9.5 } },
+  ];
+  let round = 0;
+
+  const room = new GroupChatRoom({
+    scheduler,
+    random: fixedRandom(800),
+    agents: () => ['codex', 'agy', 'local'].map((id) => ({
+      id,
+      async bid() {
+        return scoresByTurn[round][id];
+      },
+      async generate() {
+        round += 1;
+        winners.push(id);
+        return { text: `turn from ${id}` };
+      },
+    })),
+  });
+
+  room.onMessage(humanMsg('open question'));
+  await scheduler.advance(10_000);
+  assert.deepEqual(winners, ['codex', 'agy']);
+  assert.equal(room.consecutiveBotTurns, 2);
+  assert.equal(spokeInLastNTurns('codex', room.history, 2), true);
+  assert.equal(spokeInLastNTurns('agy', room.history, 2), true);
+  assert.equal(spokeInLastNTurns('local', room.history, 2), false);
+});
+
+test('consecutive bot turns stop at MAX_CONSECUTIVE_BOTS = 3 until a human breaks the silence', RED_SKIP, async () => {
+  // Oracle: spec MAX_CONSECUTIVE_BOTS = 3 hard ceiling without human input; human message resets consecutive_bot_turns = 0.
+  assert.equal(MAX_CONSECUTIVE_BOTS, 3);
+  const scheduler = new VirtualScheduler();
+  const winners = [];
+  let evaluations = 0;
+  const room = new GroupChatRoom({
+    scheduler,
+    random: fixedRandom(800),
+    agents: () => ['codex', 'agy', 'local', 'claude'].map((id) => ({
+      id,
+      async bid() {
+        evaluations += 1;
+        return { pass: false, score: 10 };
+      },
+      async generate() {
+        winners.push(id);
+        return { text: `${id} message` };
+      },
+    })),
+  });
+
+  room.onMessage(humanMsg('kickoff'));
+  await scheduler.advance(20_000);
+  // Exactly 3 bots speak (codex -> agy -> local); 4th evaluation never runs because consecutive_bot_turns reached 3.
+  assert.deepEqual(winners, ['codex', 'agy', 'local']);
+  assert.equal(room.consecutiveBotTurns, 3);
+  assert.equal(evaluations, 12); // 3 evaluations * 4 agents; 0 evaluations after 3rd bot turn.
+
+  // Human speaks again -> resets consecutive_bot_turns to 0 and resumes floor evaluation.
+  room.onMessage(humanMsg('human breaks silence'));
+  assert.equal(room.consecutiveBotTurns, 0);
+  await scheduler.advance(DEBOUNCE_HUMAN_MS + 800);
+  assert.equal(winners.length, 4);
+});
+
+test('human message during typing jitter aborts before generation starts and clears typing indicator', RED_SKIP, async () => {
+  // Oracle: spec sleep(jitter_ms, signal) is abortable; if aborted or epoch changed, emit_typing_indicator(agent, false) and return.
+  const scheduler = new VirtualScheduler();
+  const typingEvents = [];
+  let generateCalls = 0;
+  const room = new GroupChatRoom({
+    scheduler,
+    random: fixedRandom(2000),
+    callbacks: {
+      onTypingIndicator(id, typing) {
+        typingEvents.push([id, typing]);
+      },
+    },
+    agents: () => [{
+      id: 'codex',
+      async bid() {
+        return { pass: false, score: 9 };
+      },
+      async generate() {
+        generateCalls += 1;
+        return { text: ' reply' };
+      },
+    }],
+  });
+
+  room.onMessage(humanMsg('initial'));
+  await scheduler.advance(DEBOUNCE_HUMAN_MS);
+  assert.equal(room.typingAgent, 'codex');
+  assert.deepEqual(typingEvents, [['codex', true]]);
+
+  // Advance 500ms into the 2000ms typing jitter, then human speaks again.
+  await scheduler.advance(500);
+  room.onMessage(humanMsg('actually wait'));
+  await scheduler.advance(0);
+  assert.equal(room.typingAgent, null);
+  assert.deepEqual(typingEvents, [['codex', true], ['codex', false]]);
+  assert.equal(generateCalls, 0);
+
+  // After the new 1500ms debounce + 2000ms jitter, codex generates once on the combined history.
+  await scheduler.advance(DEBOUNCE_HUMAN_MS + 2000);
+  assert.equal(generateCalls, 1);
+});
+
+test('human message during generation aborts in-flight stream and drops late reply via atomic epoch guard', RED_SKIP, async () => {
+  // Oracle: spec atomic commit guard drops reply if signal.aborted OR epoch != expected_epoch during generation.
+  const scheduler = new VirtualScheduler();
+  const posted = [];
+  const typingEvents = [];
+  let firstSignal;
+  let finishFirstGeneration;
+
+  const room = new GroupChatRoom({
+    scheduler,
+    random: fixedRandom(800),
+    callbacks: {
+      onTypingIndicator(id, typing) {
+        typingEvents.push([id, typing]);
+      },
+      onPostMessage(id, reply) {
+        posted.push([id, reply]);
+      },
+    },
+    agents: () => [{
+      id: 'codex',
+      async bid() {
+        return { pass: false, score: 9 };
+      },
+      async generate(history, signal) {
+        if (firstSignal === undefined) {
+          firstSignal = signal;
+          // Deliberately ignore abort and resolve late to verify the atomic epoch/signal commit guard!
+          return await new Promise((resolve) => {
+            finishFirstGeneration = () => resolve({ text: 'STALE REPLY' });
+          });
+        }
+        return { text: `Fresh reply to ${history.filter((m) => m.sender.isHuman).map((m) => m.text).join(' + ')}` };
+      },
+    }],
+  });
+
+  room.onMessage(humanMsg('part A'));
+  await scheduler.advance(DEBOUNCE_HUMAN_MS + 800);
+  assert.ok(firstSignal !== undefined);
+  assert.equal(firstSignal.aborted, false);
+
+  // Human interrupts mid-generation!
+  room.onMessage(humanMsg('part B'));
+  assert.equal(firstSignal.aborted, true);
+  assert.equal(room.typingAgent, null);
+
+  // Late completion from the aborted first generation arrives and MUST be dropped!
+  finishFirstGeneration();
+  await scheduler.advance(100);
+  assert.deepEqual(posted, []);
+  assert.equal(room.history.some((m) => m.text === 'STALE REPLY'), false);
+
+  // New epoch completes cleanly with fresh reply to both human messages.
+  await scheduler.advance(DEBOUNCE_HUMAN_MS + 800);
+  assert.deepEqual(posted, [['codex', 'Fresh reply to part A + part B']]);
+});
+
+test('bot trailing @earthling handoff yields the floor while mid-sentence @agent prose does not skip bidding', RED_SKIP, () => {
+  const agents = ['codex', 'agy'];
+  const midSentence = extractMentionsSinceLastBotTurn([
+    humanMsg('who wrote this?'),
+    { sender: { id: 'codex', isHuman: false }, text: 'Done. The file is by @agy.' },
+  ], agents);
+  assert.deepEqual(midSentence, { agents: [], yieldToHuman: false });
+
+  const explicitHandoff = extractMentionsSinceLastBotTurn([
+    humanMsg('review please'),
+    { sender: { id: 'codex', isHuman: false }, text: 'Parser looks clean.\n@agy' },
+  ], agents);
+  assert.deepEqual(explicitHandoff, { agents: ['agy'], yieldToHuman: false });
+
+  const earthlingHandoff = extractMentionsSinceLastBotTurn([
+    humanMsg('should we ship?'),
+    { sender: { id: 'codex', isHuman: false }, text: 'Your call.\n@earthling' },
+  ], agents);
+  assert.deepEqual(earthlingHandoff, { agents: [], yieldToHuman: true });
+});
+
+test('generated message, interruption, and bid schedules preserve epoch atomicity, jitter bounds, and the 3-bot ceiling', RED_SKIP, async () => {
+  // Quantified property test (TESTING_STANDARDS.md Rules 5 & 12):
+  // Replay a single seed with: SEED=<n> node --test test/group-chat.test.mjs
+  const baseSeed = Number(process.env.SEED ?? 20261219);
+  let totalHumanBursts = 0;
+  let totalInterruptions = 0;
+  let totalBotPosts = 0;
+
+  for (let trial = 0; trial < 120; trial += 1) {
+    const seed = (baseSeed + trial * 7919) >>> 0;
+    const rng = createSeededRandom(seed);
+    const replayHint = `Replay: SEED=${seed} node --test test/group-chat.test.mjs`;
+    const scheduler = new VirtualScheduler();
+    const observedJitters = [];
+    const jitterRng = {
+      intInclusive(min, max) {
+        const value = rng.intInclusive(min, max);
+        observedJitters.push(value);
+        return value;
+      },
+    };
+
+    const agentIds = ['codex', 'agy', 'local', 'claude'];
+    const pendingGenerations = [];
+    const room = new GroupChatRoom({
+      scheduler,
+      random: jitterRng,
+      agents: () => agentIds.map((id) => ({
+        id,
+        async bid() {
+          const pass = rng.intInclusive(0, 3) === 0;
+          return { pass, score: pass ? 0 : rng.intInclusive(4, 10) };
+        },
+        async generate(_history, signal) {
+          const epochAtStart = room.epoch;
+          const slow = rng.intInclusive(0, 2) === 0;
+          if (!slow) {
+            return { text: `${id}@epoch-${epochAtStart}` };
+          }
+          return await new Promise((resolve) => {
+            const timer = scheduler.setTimer(rng.intInclusive(200, 1800), () => {
+              resolve({ text: `${id}@epoch-${epochAtStart}` });
+            });
+            pendingGenerations.push({ signal, epochAtStart, resolve, timer });
+          });
+        },
+      })),
+    });
+
+    const steps = rng.intInclusive(6, 16);
+    for (let step = 0; step < steps; step += 1) {
+      const mentions = rng.intInclusive(0, 3) === 0
+        ? [agentIds[rng.intInclusive(0, agentIds.length - 1)]]
+        : undefined;
+      if (room.isBusy) totalInterruptions += 1;
+      totalHumanBursts += 1;
+      room.onMessage(humanMsg(`h-${step}`, mentions));
+      const waitMs = rng.intInclusive(100, 7500);
+      await scheduler.advance(waitMs);
+      // Try resolving any aborted slow generations late to try to violate atomic commit!
+      while (pendingGenerations.length > 0) {
+        const item = pendingGenerations.pop();
+        if (item.signal.aborted) {
+          item.timer.cancel();
+          item.resolve({ text: `STALE@${item.epochAtStart}` });
+        }
+      }
+    }
+    await scheduler.advance(20_000);
+
+    // Invariant 1: Every jitter sample lies within [800, 2500].
+    for (const j of observedJitters) {
+      assert.ok(j >= TYPING_JITTER_MIN_MS && j <= TYPING_JITTER_MAX_MS, `${replayHint}: jitter ${j} out of bounds`);
+    }
+    // Invariant 2: Zero stale/aborted generations ever enter room history, and no >3 consecutive bot turns ever occur.
+    let consecutiveBots = 0;
+    for (const entry of room.history) {
+      assert.doesNotMatch(entry.text, /^STALE@/u, `${replayHint}: stale generation leaked into history`);
+      if (entry.sender.isHuman) {
+        consecutiveBots = 0;
+      } else {
+        totalBotPosts += 1;
+        consecutiveBots += 1;
+        assert.ok(
+          consecutiveBots <= MAX_CONSECUTIVE_BOTS,
+          `${replayHint}: observed ${consecutiveBots} consecutive bot turns (> ${MAX_CONSECUTIVE_BOTS})`,
+        );
+      }
+    }
+    // Invariant 3: Room settles cleanly with typing indicator off when idle.
+    assert.equal(room.typingAgent, null, `${replayHint}: typing indicator stuck after settling`);
+  }
+
+  // Corpus classification sanity check: ensure the 120 trials exercised bursts, mid-flight interruptions, and bot commits.
+  assert.ok(totalHumanBursts >= 700);
+  assert.ok(totalInterruptions >= 50);
+  assert.ok(totalBotPosts >= 100);
+});
