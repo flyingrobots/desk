@@ -1,0 +1,54 @@
+# Who gets to speak? · Cinematic Causal Debugging in Echo
+
+Interactive causal debugger demonstrating multi-agent group-chat floor arbitration, speculative cancellation, `RFC 0007` observation receipts, `RFC 0010` invocation identity, pairwise footprint contention, and counterfactual worldline forking on real Echo `warp-core` compiled to `wasm32-unknown-unknown`.
+
+Rust owns the simulation (`warp-core` + `warp-wasm` pinned to `flyingrobots/echo` [`845b531`](https://github.com/flyingrobots/echo/tree/845b53191fa487233b6e99f51af0c02551cdb06b)). D3.js and GSAP render evidence-projected motion with persistent seat-anchored spatial layout. The browser hosts the WebAssembly kernel directly with zero JavaScript fallback simulator (`engine.js` does not exist).
+
+## Build & Run (`Makefile`)
+
+From `experiments/group-chat-graph-model/`:
+
+```bash
+make run
+```
+
+`make run` (alias `make serve`) populates `vendor/{d3.min.js,gsap.min.js}` if absent, compiles `pkg/group_chat_kernel_bg.wasm` + `pkg/group_chat_kernel.js`, and serves `http://127.0.0.1:8787/index.html` (`PORT=8787` overrideable).
+
+| Target | Purpose |
+| --- | --- |
+| `make build` | Populate `vendor/` (when missing) and compile `wasm32-unknown-unknown` + `wasm-bindgen` into `pkg/`. Pass `CARGO_FLAGS="--offline --locked"` for offline builds. |
+| `make run` / `make serve` | Build (if needed) and serve the static workbench on `http://127.0.0.1:8787/index.html`. |
+| `make test` | Run all native Rust kernel acceptance tests (`cargo test --locked --release`). |
+| `make clippy` | Run `cargo clippy --all-targets -- -D warnings`. |
+| `make headless` | Run the native headless runner in human-readable mode (`--human`). |
+| `make traces` | Export machine-readable JSONL traces to `traces/headless.jsonl`. |
+| `make verify` | Run `make build`, `make test`, `make traces`, and the offline Playwright browser verifier (`verify-browser.mjs`, requires `playwright` resolvable via `NODE_PATH` or `PLAYWRIGHT_MODULE`). |
+| `make clean` | Clean Cargo build outputs and generated `pkg/`, `traces/`, and `screenshots/` artifacts. |
+
+_Table 1. `Makefile` targets._
+
+## Cinematic Causal Debugging Controls
+
+| Feature | Behavior & Controls |
+| --- | --- |
+| **Persistent Camera** | Defaults to **Follow Activity** (bounded readable zoom `0.74x–1.18x`, generous padding, hysteresis, collapsible/sliding transcript window). Any manual wheel/drag pan enters **Free Camera**; press `g` (or click **Resume Following**) to re-engage, or choose **Fit World**. |
+| **Slow Motion on Contention** | Four playback modes: **Cinematic** (`400 ms` routine, `800 ms` message append, `1,200 ms` round open, `2,500 ms` parallel bid commit & human interruption, `3,000 ms` bid resolution, stale refusal & branch divergence), **Normal** (`520 ms`), **Instant** (`0 ms`), and **Manual**. Playback speed is strictly independent of simulation `logical_time_ms`. |
+| **Parallel Bidding & Footprint Matrix** | Choreographs 7 stages (submissions -> `R/R` shared reads -> write targets -> N×N matrix -> independent winners -> transaction commit -> `TickReceipt`). Matrix distinguishes `Shared Reads (R/R)`, `R/W Conflict`, `W/W Conflict`, `Independent`, and `Unavailable`; clicking any cell reveals intersecting resources and declared vs. observed accesses. Includes the **Negative Control · Competing Slot Bids** scenario. |
+| **On-Graph Floor Arbitration** | Animates the last-2 recency window, traces authorship edges, ticks penalized scores down (`95 -> 75`), reveals the escalating threshold (`70 / 85 / 100`), retires the round/slots, and materializes the winning `FloorLease`. |
+| **Cancellation Centerpiece** | Choreographs epoch advancement (`5 -> 6`), lease/invocation revocation (preserving historical evidence), late completion arrival, expected-vs-actual epoch gate rejection, and holds on **"The history advanced. The room didn't change."** |
+| **Follow the Explanation & Pin** | Automatically switches the inspector to match the active stage during autoplay unless pinned manually via **Auto-Follow / Pinned** or by clicking any entity/tab/matrix cell. Includes a deterministic structured explanation banner (no LLM). |
+
+_Table 2. Interactive debugging controls._
+
+## Architecture & Intentionally Unsupported `KernelPort` Methods
+
+`GroupChatKernel` implements `dispatch_intent`, `observe` (`Head`, `Snapshot`, and `QueryBytes`), `registry_info`, and `scheduler_status`, registering nine `cmd/chat/*` rules with `RuleExecutor::observed` and `footprint_enforce_release`. Optional `KernelPort` methods left on their default `UNSUPPORTED_CAPABILITY` implementations:
+
+| Capability | Status in Prototype |
+| --- | --- |
+| `dispatch_optic_intent` / `observe_optic` | Unsupported (`UNSUPPORTED_CAPABILITY`); commands and projections use `dispatch_intent` (EINT v1) and `observe` (`Head` / `QueryBytes`). |
+| `observe_neighborhood_core` / `observe_neighborhood_site` | Unsupported (`UNSUPPORTED_CAPABILITY`); multi-site federation is outside single-room scope. |
+| `compare_settlement` / `plan_settlement` / `settle_strand` | Unsupported (`UNSUPPORTED_CAPABILITY`); worldlines are compared read-only via `QUERY_CHAT_COMPARE`. |
+| `execute_control` (`dispatch_control_intent_trusted`) | Unsupported (`UNSUPPORTED_CAPABILITY`); synchronous deterministic stepping occurs inside `GroupChatKernel::dispatch_intent`. |
+
+_Table 3. Optional `KernelPort` methods left unimplemented._

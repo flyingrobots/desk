@@ -1,0 +1,1428 @@
+// Browser host & transport coordinator talking exclusively to real Echo `warp-core` WASM (`./pkg/group_chat_kernel.js`).
+// Implements Cinematic contention pacing (§2), persistent camera controls (§1), stage HUD (§3–§5),
+// and auto-following pinned inspector explanations (§6). No `engine.js` fallback exists.
+
+import { GraphWorkbenchView, prefersReducedMotion } from "./graph-view.js";
+import { renderCompareTab, renderFootprintsTab, renderProvenanceTab } from "./inspector.js";
+
+// Application `KernelPort::dispatch_intent` EINT operation IDs (matching `rust-kernel/src/protocol.rs`)
+const APP_OP_STEP_BATCH = 0x4341_0001;
+const APP_OP_FORK_FROM_CUT = 0x4341_0002;
+const APP_OP_SEEK_CUT = 0x4341_0003;
+const APP_OP_RESET_CURSOR = 0x4341_0004;
+const APP_OP_LOAD_SCENARIO = 0x4341_0005;
+
+// Application `KernelPort::observe` Query IDs (matching `rust-kernel/src/protocol.rs`)
+const QUERY_CHAT_ROOM = 0x4351_0001;
+const QUERY_CHAT_GRAPH = 0x4351_0002;
+const QUERY_CHAT_DECISION = 0x4351_0003;
+const QUERY_CHAT_FOOTPRINTS = 0x4351_0004;
+const QUERY_CHAT_PROVENANCE = 0x4351_0005;
+const QUERY_CHAT_HISTORY = 0x4351_0006;
+const QUERY_CHAT_COMPARE = 0x4351_0007;
+const QUERY_CHAT_COLD_REPLAY = 0x4351_0008;
+
+// Tunable presentation defaults (§2 — completely independent of WASM simulation logical_time_ms!)
+export const CINEMATIC_DURATIONS_MS = {
+  genesis: 400,
+  routine_transition: 400,
+  message_append: 800,
+  round_creation: 1200,
+  concurrent_bid_commit: 2500,
+  bid_resolution: 3000,
+  human_interruption: 2500,
+  stale_completion_refusal: 3000,
+  worldline_divergence: 3000,
+};
+
+function esc(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function shortHex(hexStr, len = 12) {
+  const s = String(hexStr ?? "");
+  return s.length > len ? `${s.slice(0, len)}…` : s;
+}
+
+function formatMs(msStr) {
+  const n = Number(msStr ?? 0);
+  return `${Number.isFinite(n) ? n.toLocaleString("en-US") : msStr} ms`;
+}
+
+const state = {
+  wasm: null,
+  ready: false,
+  loadedScenario: "wallet",
+  history: null,
+  room: null,
+  graph: null,
+  decision: null,
+  footprints: null,
+  provenance: null,
+  comparison: null,
+  selectedFocusId: null,
+  selectedMatrixPair: null,
+  selectableIds: [],
+  graphMode: "room_state",
+  cameraMode: "follow", // "follow" | "fit" | "free"
+  playbackMode: "cinematic", // "cinematic" | "normal" | "instant" | "manual"
+  cinematicSpeedScale: 1.0,
+  inspectorTab: "provenance",
+  inspectorPinned: false,
+  compareLeft: "w0",
+  compareRight: "w1",
+  autoplayActive: false,
+  autoplayTimeout: null,
+  spaceLeaderArmedUntil: 0,
+  liveSeq: 1,
+  graphView: null,
+  themePreference: localStorage.getItem("echo-chat-theme") || "system",
+};
+
+// --- Theme handling ---
+function applyTheme(pref) {
+  state.themePreference = pref;
+  try {
+    localStorage.setItem("echo-chat-theme", pref);
+  } catch {
+    // ignore storage errors in private contexts
+  }
+  const sel = document.getElementById("theme-select");
+  if (sel && sel.value !== pref) {
+    sel.value = pref;
+  }
+  const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const useDark = pref === "dark" || (pref === "system" && prefersDark);
+  document.documentElement.classList.toggle("dark", useDark);
+}
+
+function cycleTheme() {
+  const order = ["system", "light", "dark"];
+  const next = order[(order.indexOf(state.themePreference) + 1) % order.length];
+  applyTheme(next);
+}
+
+// --- Real Echo WASM ABI calls ---
+function dispatchAppOp(opId, varsObj = null) {
+  const jsonVars = varsObj === null ? "" : JSON.stringify(varsObj);
+  const eintBytes = state.wasm.pack_app_intent_eint(opId, jsonVars);
+  const respCbor = state.wasm.dispatch_intent(eintBytes);
+  const decoded = JSON.parse(state.wasm.decode_dispatch_envelope_json(respCbor));
+  if (!decoded.ok) {
+    throw new Error(`ABI dispatch error (${decoded.code}): ${decoded.message}`);
+  }
+  return decoded;
+}
+
+function observeHead(worldlineId = "w0") {
+  const reqCbor = state.wasm.pack_head_observe_cbor(worldlineId);
+  const obsCbor = state.wasm.observe(reqCbor);
+  const decoded = JSON.parse(state.wasm.decode_observe_envelope_json(obsCbor));
+  if (!decoded.ok) {
+    throw new Error(`ABI observe(Head) error (${decoded.code}): ${decoded.message}`);
+  }
+  return decoded;
+}
+
+function observeQuery(worldlineId, queryId, varsObj = null) {
+  const jsonVars = varsObj === null ? "" : JSON.stringify(varsObj);
+  const reqCbor = state.wasm.pack_query_observe_cbor(worldlineId, queryId, jsonVars);
+  const obsCbor = state.wasm.observe(reqCbor);
+  const decoded = JSON.parse(state.wasm.decode_observe_envelope_json(obsCbor));
+  if (!decoded.ok) {
+    throw new Error(`ABI observe(Query) error (${decoded.code}): ${decoded.message}`);
+  }
+  return decoded.payload?.data;
+}
+
+// --- Duration Calculation (§2) ---
+function computeAnimationDurationMs(choreo, forStepChoreo = true) {
+  if (state.playbackMode === "instant" || prefersReducedMotion()) {
+    return 0;
+  }
+  if (state.playbackMode === "normal") {
+    return 520;
+  }
+  if (state.playbackMode === "manual") {
+    return forStepChoreo ? 450 : 0;
+  }
+  const evClass = choreo?.event_class || "routine_transition";
+  const base = CINEMATIC_DURATIONS_MS[evClass] ?? choreo?.suggested_duration_ms ?? 400;
+  return Math.max(0, Math.round(base * state.cinematicSpeedScale));
+}
+
+// --- Inspector Pin & Auto-Follow (§6) ---
+function setInspectorPinned(pinned) {
+  state.inspectorPinned = Boolean(pinned);
+  const btn = document.getElementById("btn-pin-inspector");
+  if (!btn) {
+    return;
+  }
+  btn.setAttribute("aria-pressed", String(state.inspectorPinned));
+  btn.classList.toggle("btn-active", state.inspectorPinned);
+  btn.textContent = state.inspectorPinned ? "Pinned (Manual)" : "Auto-Follow";
+}
+
+function applyAutoFollowInspector(choreo) {
+  if (state.inspectorPinned || !choreo?.recommended_inspector) {
+    return;
+  }
+  const rec = choreo.recommended_inspector;
+  if (rec.tab) {
+    state.inspectorTab = rec.tab;
+  }
+  if (rec.focus_id) {
+    state.selectedFocusId = rec.focus_id;
+  }
+  if (rec.compare_left) {
+    state.compareLeft = rec.compare_left;
+  }
+  if (rec.compare_right) {
+    state.compareRight = rec.compare_right;
+  }
+}
+
+// --- State Refresh & Rendering ---
+function refreshAllFromWasm({
+  playChoreography = false,
+  forceCameraReframe = false,
+  applyInspectorRecommendation = false,
+} = {}) {
+  state.graphView?.settleImmediately();
+
+  state.history = observeQuery("w0", QUERY_CHAT_HISTORY);
+  const wl = state.history.cursor_worldline_id;
+  const cutIdx = state.history.cursor_cut_index;
+
+  state.room = observeQuery(wl, QUERY_CHAT_ROOM, { worldline_id: wl, cut_index: cutIdx });
+  state.graph = observeQuery(wl, QUERY_CHAT_GRAPH, { worldline_id: wl, cut_index: cutIdx });
+  state.decision = observeQuery(wl, QUERY_CHAT_DECISION, { worldline_id: wl, cut_index: cutIdx });
+  state.footprints = observeQuery(wl, QUERY_CHAT_FOOTPRINTS, { worldline_id: wl, cut_index: cutIdx });
+
+  const msgIds = (state.room.transcript?.messages || []).map((m) => m.message_id);
+  const refusedIds = (state.room.refused_attempts || []).map((r) => r.candidate.candidate_id);
+  state.selectableIds = [...refusedIds, ...msgIds];
+
+  const choreo = state.graph?.step_choreography;
+  if (applyInspectorRecommendation) {
+    applyAutoFollowInspector(choreo);
+  }
+
+  const currentCutRefusal = (state.decision.candidate_outcomes || []).find(
+    (c) => c.disposition?.outcome !== "accepted"
+  );
+  if (!state.inspectorPinned && currentCutRefusal) {
+    state.selectedFocusId = currentCutRefusal.candidate_id;
+  } else if (!state.selectedFocusId && msgIds.length > 0) {
+    state.selectedFocusId = msgIds[msgIds.length - 1];
+  }
+
+  state.provenance = observeQuery(wl, QUERY_CHAT_PROVENANCE, {
+    worldline_id: wl,
+    cut_index: cutIdx,
+    focus_id: state.selectedFocusId || null,
+  });
+
+  const branchIds = (state.history.branches || []).map((b) => b.worldline_id);
+  if (!branchIds.includes(state.compareLeft)) {
+    state.compareLeft = branchIds[0] || "w0";
+  }
+  if (!branchIds.includes(state.compareRight) || (branchIds.length > 1 && state.compareRight === state.compareLeft)) {
+    state.compareRight = branchIds.find((b) => b !== state.compareLeft) || state.compareLeft;
+  }
+  state.comparison = observeQuery(wl, QUERY_CHAT_COMPARE, {
+    left_worldline_id: state.compareLeft,
+    right_worldline_id: state.compareRight,
+  });
+
+  renderTopBar();
+  renderLeftPane();
+  renderExplanationBanner(choreo);
+  renderRightInspector();
+  renderCenterGraph({ playChoreography, forceCameraReframe });
+}
+
+function renderExplanationBanner(choreo) {
+  const card = document.getElementById("deterministic-explanation-card");
+  const headEl = document.getElementById("explanation-headline");
+  const detEl = document.getElementById("explanation-detail");
+  const exp = choreo?.deterministic_explanation;
+  const isRefusal = choreo?.event_class === "stale_completion_refusal";
+  card.classList.toggle("is-refusal", isRefusal);
+  headEl.textContent = exp?.headline || state.decision?.summary || "Room state loaded";
+  detEl.textContent = exp?.detail || "";
+}
+
+function updateChoreographyHud(stageInfo) {
+  const hud = document.getElementById("choreography-hud");
+  const badge = document.getElementById("hud-event-badge");
+  const label = document.getElementById("hud-stage-label");
+  const dots = document.getElementById("hud-stage-dots");
+
+  if (!stageInfo) {
+    const choreo = state.graph?.step_choreography;
+    if (!choreo || state.room?.cut_index === 0) {
+      hud.hidden = true;
+      return;
+    }
+    hud.hidden = false;
+    badge.textContent = String(choreo.event_class || "step").toUpperCase().replaceAll("_", " ");
+    label.textContent = `Settled at ${state.room.cut_id}`;
+    dots.innerHTML = "";
+    return;
+  }
+
+  hud.hidden = false;
+  badge.textContent = String(stageInfo.eventClass || "step").toUpperCase().replaceAll("_", " ");
+  label.textContent = stageInfo.label;
+  let dotsHtml = "";
+  for (let i = 1; i <= stageInfo.totalStages; i++) {
+    const cls = i < stageInfo.stageIndex ? "is-done" : i === stageInfo.stageIndex ? "is-active" : "";
+    dotsHtml += `<span class="stage-dot ${cls}"></span>`;
+  }
+  dots.innerHTML = dotsHtml;
+}
+
+function updateUnchangedRootCallout() {
+  const callout = document.getElementById("unchanged-root-callout");
+  const detail = document.getElementById("unchanged-root-detail");
+  const room = state.room;
+  const unchangedRefusal = room && !room.room_mutated && room.cut_index > 0;
+  if (!unchangedRefusal) {
+    callout.hidden = true;
+    document.getElementById("coord-card-echo")?.classList.remove("is-pulsing");
+    document.getElementById("coord-card-root")?.classList.remove("is-pulsing");
+    return;
+  }
+  callout.hidden = false;
+  detail.textContent = `Cut advanced to ${room.cut_id}; Echo tick remained ${room.echo_tick} and root remained ${shortHex(room.state_root_hex, 14)}.`;
+  document.getElementById("coord-card-echo")?.classList.add("is-pulsing");
+  document.getElementById("coord-card-root")?.classList.add("is-pulsing");
+}
+
+function renderTopBar() {
+  const room = state.room;
+  const branches = state.history.branches || [];
+
+  const scenSel = document.getElementById("scenario-select");
+  if (scenSel && scenSel.value !== state.loadedScenario) {
+    scenSel.value = state.loadedScenario;
+  }
+
+  const pbSel = document.getElementById("playback-mode-select");
+  if (pbSel && pbSel.value !== state.playbackMode) {
+    pbSel.value = state.playbackMode;
+  }
+
+  const wlSelect = document.getElementById("worldline-select");
+  wlSelect.innerHTML = branches
+    .map(
+      (b) =>
+        `<option value="${esc(b.worldline_id)}" ${b.worldline_id === room.worldline_id ? "selected" : ""}>${esc(b.worldline_id)} · ${esc(b.label)} (${b.cuts.length - 1} steps)</option>`
+    )
+    .join("");
+
+  document.getElementById("coord-cut").textContent = `${room.cut_id} (${room.cut_index} / ${room.tip_cut_index})`;
+
+  const unchangedStep = !room.room_mutated && room.cut_index > 0;
+  document.getElementById("coord-echo-tick").textContent = unchangedStep
+    ? `tick ${room.echo_tick} (unchanged)`
+    : `tick ${room.echo_tick}`;
+
+  document.getElementById("coord-time").textContent = formatMs(room.logical_time_ms);
+  document.getElementById("coord-floor").textContent =
+    `epoch ${room.floor.epoch} · ${room.floor.phase} · bots ${room.floor.consecutive_bots}/3`;
+
+  const rootEl = document.getElementById("coord-root");
+  rootEl.textContent = unchangedStep
+    ? `${shortHex(room.state_root_hex, 14)} (same root)`
+    : shortHex(room.state_root_hex, 16);
+  rootEl.title = `post_root=${room.state_root_hex}\npre_root=${room.pre_root_hex}`;
+
+  document.getElementById("btn-prev").disabled = room.cut_index <= 0;
+  document.getElementById("btn-next").disabled = room.cut_index >= room.tip_cut_index;
+
+  updateUnchangedRootCallout();
+
+  const activeBranch = branches.find((b) => b.worldline_id === room.worldline_id);
+  const rail = document.getElementById("milestone-rail");
+  rail.innerHTML = (activeBranch?.cuts || [])
+    .map((c) => {
+      const isCurrent = c.cut_index === room.cut_index;
+      const isRefusal = !c.room_mutated && c.cut_index > 0;
+      const cls = [
+        "milestone-chip",
+        isCurrent ? "is-current" : "",
+        isRefusal ? "is-refusal" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const tag = isRefusal ? `${c.cut_id} · REFUSED` : `${c.cut_id} · ${c.milestone_tag}`;
+      return `<button type="button" class="${cls}" data-cut-chip="${c.cut_index}" title="${esc(c.summary)}">${esc(tag)}</button>`;
+    })
+    .join("");
+
+  rail.querySelectorAll("[data-cut-chip]").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      stopAutoplay();
+      seekCut(room.worldline_id, Number(chip.getAttribute("data-cut-chip")), false);
+    });
+  });
+  rail.querySelector(".milestone-chip.is-current")?.scrollIntoView({
+    block: "nearest",
+    inline: "center",
+  });
+}
+
+function renderLeftPane() {
+  const room = state.room;
+  document.getElementById("room-policy-badge").textContent = room.policy_version;
+
+  const reqWrap = document.getElementById("request-queue");
+  const reqs = room.floor.requests || [];
+  if (reqs.length === 0) {
+    reqWrap.innerHTML = "";
+  } else {
+    const pills = reqs
+      .map((r) => {
+        const badgeCls =
+          r.state === "suspended"
+            ? "badge badge-destructive"
+            : r.state === "assigned"
+              ? "badge badge-primary"
+              : "badge badge-accent";
+        const stateText =
+          r.state === "suspended" ? "SUSPENDED AT 3-BOT CAP" : r.state.toUpperCase();
+        return `<button type="button" class="${badgeCls}" data-focus-req="${esc(r.request_id)}">@${esc(r.target_agent_id)} · ${esc(stateText)} (${esc(r.origin_message_id)})</button>`;
+      })
+      .join(" ");
+    reqWrap.innerHTML = `<div class="section-heading"><span>Queued @Mention Requests</span></div><div class="live-actions">${pills}</div>`;
+    reqWrap.querySelectorAll("[data-focus-req]").forEach((btn) => {
+      btn.addEventListener("click", () => selectEntityManually(btn.getAttribute("data-focus-req")));
+    });
+  }
+
+  const txEl = document.getElementById("transcript-list");
+  const msgs = room.transcript?.messages || [];
+  if (msgs.length === 0) {
+    txEl.innerHTML = `<div class="inspector-box">No published messages yet at <code>${esc(room.cut_id)}</code>. Send a message below or step forward.</div>`;
+  } else {
+    txEl.innerHTML = msgs
+      .map((m) => {
+        const isSelected = state.selectedFocusId === m.message_id;
+        const provBadge = m.is_agent
+          ? `<span class="badge"><span role="img" aria-label="AI fixture">🤖</span> [AI · Fixture]</span>`
+          : `<span class="badge">[Human]</span>`;
+        return `
+          <button
+            type="button"
+            class="msg-card ${isSelected ? "is-selected" : ""}"
+            data-testid="msg-${esc(m.message_id)}"
+            data-focus-msg="${esc(m.message_id)}"
+          >
+            <div class="msg-meta">
+              <span><span class="msg-author">${esc(m.author_id)}</span> · <span class="mono">${esc(m.message_id)}</span> · ${esc(formatMs(m.posted_at_ms))}</span>
+              ${provBadge}
+            </div>
+            <div class="msg-text">${esc(m.text)}</div>
+          </button>
+        `;
+      })
+      .join("");
+    txEl.querySelectorAll("[data-focus-msg]").forEach((btn) => {
+      btn.addEventListener("click", () => selectEntityManually(btn.getAttribute("data-focus-msg")));
+    });
+  }
+
+  const typingBanner = document.getElementById("typing-indicator");
+  if (room.floor.typing_agent_id && room.floor.active_lease) {
+    typingBanner.hidden = false;
+    if (room.floor.phase === "typing") {
+      typingBanner.innerHTML = `<span role="img" aria-label="AI fixture">🤖</span> <strong>${esc(room.floor.typing_agent_id)}</strong> is typing… <span class="mono">(lease ${esc(room.floor.active_lease.lease_id)}, due ${esc(formatMs(room.floor.active_lease.typing_deadline_ms))})</span>`;
+    } else {
+      const invId = room.floor.active_invocation?.invocation_id || "pending";
+      typingBanner.innerHTML = `<span role="img" aria-label="AI fixture">🤖</span> <strong>${esc(room.floor.typing_agent_id)}</strong> holds floor &amp; is generating… <span class="mono">(${esc(invId)})</span>`;
+    }
+  } else {
+    typingBanner.hidden = true;
+    typingBanner.textContent = "";
+  }
+
+  const refusedList = room.refused_attempts || [];
+  document.getElementById("refused-count-badge").textContent = String(refusedList.length);
+  const railEl = document.getElementById("activity-rail");
+  if (refusedList.length === 0) {
+    railEl.innerHTML = `<div class="brand-subtitle">No refused or displaced attempts up through <code>${esc(room.cut_id)}</code>.</div>`;
+  } else {
+    railEl.innerHTML = refusedList
+      .map((item) => {
+        const c = item.candidate;
+        const isSelected = state.selectedFocusId === c.candidate_id;
+        const isReply = c.kind === "generation_completion";
+        const disp = c.disposition || {};
+        const tag =
+          disp.outcome === "refused_pre_tick" ? `REFUSED · ${disp.code}` : "DISPLACED BY CONFLICT";
+        const callout = isReply ? "Click the reply that never appeared" : "Inspect refused submission";
+        return `
+          <button
+            type="button"
+            class="refused-card ${isSelected ? "is-selected" : ""}"
+            data-testid="refused-${esc(c.candidate_id)}"
+            data-focus-refused="${esc(c.candidate_id)}"
+          >
+            <div class="msg-meta">
+              <span><strong>${esc(callout)}</strong> · <span class="mono">${esc(item.cut_id)}</span></span>
+              <span class="badge badge-destructive">${esc(tag)}</span>
+            </div>
+            <div class="msg-text">
+              <span role="img" aria-label="AI fixture">🤖</span> <strong>${esc(c.actor_id || c.kind)}:</strong>
+              ${esc(c.attempted_text || c.label)}
+            </div>
+          </button>
+        `;
+      })
+      .join("");
+    railEl.querySelectorAll("[data-focus-refused]").forEach((btn) => {
+      btn.addEventListener("click", () => selectEntityManually(btn.getAttribute("data-focus-refused")));
+    });
+  }
+
+  const atHistoricalCut = room.cut_index < room.tip_cut_index;
+  document.getElementById("composer-hint").textContent = atHistoricalCut
+    ? `Viewing historical cut ${room.cut_id}: sending a message here forks a new child worldline automatically while keeping ${room.worldline_id} intact.`
+    : `At live tip ${room.cut_id}: post as James or trigger the next scheduled timer / synthetic fixture below.`;
+
+  renderLiveActionButtons(room, atHistoricalCut);
+}
+
+function renderLiveActionButtons(room, atHistoricalCut) {
+  const actionsEl = document.getElementById("live-actions");
+  if (atHistoricalCut) {
+    actionsEl.innerHTML = `
+      <button type="button" class="btn" data-testid="btn-inline-fork" id="btn-inline-fork">
+        Fork child worldline from ${esc(room.cut_id)}
+      </button>
+    `;
+    actionsEl.querySelector("#btn-inline-fork")?.addEventListener("click", () => forkCurrentCut());
+    return;
+  }
+
+  const buttons = [];
+  const fl = room.floor;
+  const nowMs = BigInt(room.logical_time_ms);
+
+  if (fl.active_round) {
+    const pendingSlots = (fl.active_round.slots || []).filter((s) => s.state?.status === "pending");
+    if (pendingSlots.length > 0) {
+      buttons.push({
+        id: "btn-deliver-bids",
+        label: `Deliver ${pendingSlots.length} synthetic bid(s) [🤖 Fixture]`,
+        handler: () => deliverSyntheticBids(room, pendingSlots),
+      });
+    } else {
+      buttons.push({
+        id: "btn-resolve-round",
+        label: `Resolve completed round (${fl.active_round.round_id})`,
+        handler: () =>
+          stepLiveBatch({
+            logicalTimeMs: nowMs.toString(),
+            leaseJitterMs: "900",
+            submissions: [],
+          }),
+      });
+    }
+  }
+
+  if (fl.active_invocation) {
+    buttons.push({
+      id: "btn-deliver-reply",
+      label: `Deliver ${fl.active_invocation.holder_agent_id} reply [🤖 Fixture]`,
+      handler: () => deliverSyntheticReply(room, fl.active_invocation),
+    });
+  }
+
+  if (fl.deadline_ms) {
+    const dl = BigInt(fl.deadline_ms);
+    const targetMs = dl > nowMs ? dl : nowMs;
+    const isDebounce = fl.phase === "debouncing";
+    buttons.push({
+      id: "btn-advance-deadline",
+      label: `Advance clock to ${fl.phase} deadline (${Number(targetMs).toLocaleString("en-US")} ms)`,
+      handler: () =>
+        stepLiveBatch({
+          logicalTimeMs: targetMs.toString(),
+          leaseJitterMs: isDebounce ? "900" : null,
+          submissions: [],
+        }),
+    });
+  }
+
+  actionsEl.innerHTML = buttons
+    .map(
+      (b) =>
+        `<button type="button" class="btn" id="${esc(b.id)}" data-testid="${esc(b.id)}">${esc(b.label)}</button>`
+    )
+    .join("");
+
+  for (const b of buttons) {
+    actionsEl.querySelector(`#${b.id}`)?.addEventListener("click", b.handler);
+  }
+}
+
+function syncCameraModeControls() {
+  const mode = state.cameraMode;
+  document.getElementById("cam-mode-follow").classList.toggle("is-active", mode === "follow");
+  document.getElementById("cam-mode-fit").classList.toggle("is-active", mode === "fit");
+  document.getElementById("cam-mode-free").classList.toggle("is-active", mode === "free");
+  document.getElementById("btn-resume-follow").hidden = mode === "follow";
+}
+
+function renderCenterGraph({ playChoreography = false, forceCameraReframe = false } = {}) {
+  document.getElementById("graph-tab-room").classList.toggle("is-active", state.graphMode === "room_state");
+  document.getElementById("graph-tab-room").setAttribute("aria-selected", String(state.graphMode === "room_state"));
+  document.getElementById("graph-tab-evidence").classList.toggle("is-active", state.graphMode === "causal_evidence");
+  document.getElementById("graph-tab-evidence").setAttribute("aria-selected", String(state.graphMode === "causal_evidence"));
+  document.getElementById("graph-tab-history").classList.toggle("is-active", state.graphMode === "worldline_history");
+  document.getElementById("graph-tab-history").setAttribute("aria-selected", String(state.graphMode === "worldline_history"));
+
+  syncCameraModeControls();
+
+  const toggleBtn = document.getElementById("btn-toggle-older-msgs");
+  if (toggleBtn) {
+    toggleBtn.textContent = state.graphView.expandOlderMessages ? "Window: All Messages" : "Window: Sliding";
+  }
+
+  const badge = document.getElementById("graph-structure-badge");
+  if (state.graphMode === "room_state") {
+    badge.textContent = "WARP State Graph · Cyclic next/prev navigational links legal · External submissions overlaid";
+  } else if (state.graphMode === "causal_evidence") {
+    badge.textContent = "Causal Evidence DAG · Strictly Acyclic · Includes refused completions & pruned invocations";
+  } else {
+    badge.textContent = "Worldline History Tree · Strictly Acyclic · Marks branch activations & unchanged-root refusals";
+  }
+
+  state.graphView.mode = state.graphMode;
+  state.graphView.selectedFocusId = state.selectedFocusId;
+
+  const choreo = state.graph?.step_choreography;
+  const durationMs = playChoreography ? computeAnimationDurationMs(choreo, true) : 0;
+
+  if (playChoreography && durationMs > 0 && state.graphMode === "room_state") {
+    state.graphView.playStepChoreography(
+      state.graph,
+      state.footprints,
+      state.decision,
+      durationMs,
+      {
+        onStage: (stageInfo) => updateChoreographyHud(stageInfo),
+        onSettled: () => updateChoreographyHud(null),
+      }
+    );
+  } else {
+    state.graphView.renderCanonical(state.graph, state.selectedFocusId, {
+      animateLayout: durationMs > 0,
+      updateCamera: true,
+      forceCameraReframe,
+    });
+    updateChoreographyHud(null);
+  }
+}
+
+function renderRightInspector() {
+  document.getElementById("insp-tab-provenance").classList.toggle("is-active", state.inspectorTab === "provenance");
+  document.getElementById("insp-tab-provenance").setAttribute("aria-selected", String(state.inspectorTab === "provenance"));
+  document.getElementById("insp-tab-footprints").classList.toggle("is-active", state.inspectorTab === "footprints");
+  document.getElementById("insp-tab-footprints").setAttribute("aria-selected", String(state.inspectorTab === "footprints"));
+  document.getElementById("insp-tab-compare").classList.toggle("is-active", state.inspectorTab === "compare");
+  document.getElementById("insp-tab-compare").setAttribute("aria-selected", String(state.inspectorTab === "compare"));
+
+  const container = document.getElementById("inspector-content");
+  if (state.inspectorTab === "provenance") {
+    renderProvenanceTab(container, state.provenance, state.room, {
+      onOpenCompare: (left, right) => {
+        setInspectorPinned(true);
+        state.compareLeft = left;
+        state.compareRight = right;
+        state.inspectorTab = "compare";
+        refreshAllFromWasm({ playChoreography: false });
+      },
+    });
+  } else if (state.inspectorTab === "footprints") {
+    renderFootprintsTab(container, state.decision, state.footprints, state.selectedMatrixPair, {
+      onSelectMatrixCell: (pairKey) => {
+        setInspectorPinned(true);
+        state.selectedMatrixPair = pairKey;
+        renderRightInspector();
+      },
+    });
+  } else {
+    renderCompareTab(
+      container,
+      state.comparison,
+      state.history?.branches || [],
+      state.compareLeft,
+      state.compareRight,
+      {
+        onChangeComparePair: (left, right) => {
+          setInspectorPinned(true);
+          state.compareLeft = left;
+          state.compareRight = right;
+          refreshAllFromWasm({ playChoreography: false });
+        },
+        onSeekCut: (wl, cutIdx) => {
+          stopAutoplay();
+          seekCut(wl, cutIdx, false);
+        },
+      }
+    );
+  }
+}
+
+// --- Navigation, Autoplay & User Actions ---
+function seekCut(worldlineId, cutIndex, playChoreography = false) {
+  state.graphView?.settleImmediately();
+  dispatchAppOp(APP_OP_SEEK_CUT, {
+    worldline_id: worldlineId,
+    cut_index: cutIndex,
+  });
+  refreshAllFromWasm({
+    playChoreography,
+    applyInspectorRecommendation: true,
+  });
+}
+
+function stepPrev() {
+  if (!state.room || state.room.cut_index <= 0) {
+    return;
+  }
+  seekCut(state.room.worldline_id, state.room.cut_index - 1, false);
+}
+
+function stepNext(playChoreography = true) {
+  if (!state.room || state.room.cut_index >= state.room.tip_cut_index) {
+    return;
+  }
+  seekCut(state.room.worldline_id, state.room.cut_index + 1, playChoreography);
+}
+
+function scheduleNextAutoplayTick() {
+  if (!state.autoplayActive) {
+    return;
+  }
+  if (!state.room || state.room.cut_index >= state.room.tip_cut_index) {
+    stopAutoplay();
+    return;
+  }
+  const choreo = state.graph?.step_choreography;
+  let waitMs = computeAnimationDurationMs(choreo, true);
+  if (state.playbackMode === "instant") {
+    waitMs = 12;
+  } else if (waitMs < 120) {
+    waitMs = 380;
+  } else {
+    waitMs += 120; // brief breath after stage settlement
+  }
+
+  state.autoplayTimeout = window.setTimeout(() => {
+    if (!state.autoplayActive) {
+      return;
+    }
+    if (!state.room || state.room.cut_index >= state.room.tip_cut_index) {
+      stopAutoplay();
+      return;
+    }
+    stepNext(state.playbackMode !== "instant");
+    if (
+      state.room.cut_index >= state.room.tip_cut_index ||
+      (state.room.floor.phase === "idle" &&
+        state.room.cut_index > 0 &&
+        state.decision?.milestone_tag !== "genesis")
+    ) {
+      stopAutoplay();
+      return;
+    }
+    scheduleNextAutoplayTick();
+  }, waitMs);
+}
+
+function startAutoplay() {
+  if (!state.room) {
+    return;
+  }
+  // If already at the tip, rewind to genesis of active branch so pressing Autoplay immediately plays the story!
+  if (state.room.cut_index >= state.room.tip_cut_index && state.room.tip_cut_index > 0) {
+    seekCut(state.room.worldline_id, 0, false);
+  }
+  if (state.playbackMode === "manual") {
+    state.playbackMode = "cinematic";
+    const pbSel = document.getElementById("playback-mode-select");
+    if (pbSel) {
+      pbSel.value = "cinematic";
+    }
+  }
+  state.autoplayActive = true;
+  const btn = document.getElementById("btn-autoplay");
+  btn.classList.add("btn-active");
+  btn.innerHTML = `Pause <kbd>Space p</kbd>`;
+
+  // Advance first step immediately so the user sees instant responsiveness
+  if (state.room.cut_index < state.room.tip_cut_index) {
+    stepNext(state.playbackMode !== "instant");
+  }
+  scheduleNextAutoplayTick();
+}
+
+function stopAutoplay() {
+  state.autoplayActive = false;
+  if (state.autoplayTimeout) {
+    window.clearTimeout(state.autoplayTimeout);
+    state.autoplayTimeout = null;
+  }
+  const btn = document.getElementById("btn-autoplay");
+  if (btn) {
+    btn.classList.remove("btn-active");
+    btn.innerHTML = `Autoplay <kbd>Space p</kbd>`;
+  }
+}
+
+function toggleAutoplay() {
+  if (state.autoplayActive) {
+    stopAutoplay();
+  } else {
+    startAutoplay();
+  }
+}
+
+function selectEntityManually(focusId) {
+  setInspectorPinned(true);
+  state.selectedFocusId = focusId;
+  state.inspectorTab = "provenance";
+  refreshAllFromWasm({ playChoreography: false });
+}
+
+function cycleSelection(delta) {
+  if (state.selectableIds.length === 0) {
+    return;
+  }
+  const curIdx = state.selectableIds.indexOf(state.selectedFocusId);
+  const nextIdx =
+    curIdx < 0
+      ? 0
+      : (curIdx + delta + state.selectableIds.length) % state.selectableIds.length;
+  selectEntityManually(state.selectableIds[nextIdx]);
+}
+
+function forkCurrentCut(customLabel = null) {
+  if (!state.room) {
+    return null;
+  }
+  stopAutoplay();
+  state.graphView?.settleImmediately();
+
+  const parentWl = state.room.worldline_id;
+  const parentCut = state.room.cut_index;
+  dispatchAppOp(APP_OP_FORK_FROM_CUT, {
+    parent_worldline_id: parentWl,
+    parent_cut_index: parentCut,
+    child_worldline_id: null,
+    label: customLabel,
+  });
+  state.compareLeft = parentWl;
+  const tmpHist = observeQuery("w0", QUERY_CHAT_HISTORY);
+  state.compareRight = tmpHist.cursor_worldline_id;
+  refreshAllFromWasm({
+    playChoreography: true,
+    forceCameraReframe: true,
+    applyInspectorRecommendation: true,
+  });
+  return state.room.worldline_id;
+}
+
+function stepLiveBatch({ logicalTimeMs, leaseJitterMs = null, submissions = [] }) {
+  stopAutoplay();
+  state.graphView?.settleImmediately();
+  const seq = state.liveSeq++;
+  const wl = state.room.worldline_id;
+  dispatchAppOp(APP_OP_STEP_BATCH, {
+    batch: {
+      batch_id: `ui-batch-${wl}-${seq}`,
+      worldline_id: wl,
+      logical_time_ms: String(logicalTimeMs),
+      lease_jitter_ms: leaseJitterMs !== null ? String(leaseJitterMs) : null,
+      submissions,
+    },
+  });
+  refreshAllFromWasm({
+    playChoreography: true,
+    applyInspectorRecommendation: true,
+  });
+}
+
+function submitHumanMessage(rawText) {
+  const text = String(rawText ?? "").trim();
+  if (!text || !state.room) {
+    return;
+  }
+  stopAutoplay();
+  state.graphView?.settleImmediately();
+
+  if (state.room.cut_index < state.room.tip_cut_index) {
+    forkCurrentCut(`Live fork from ${state.room.cut_id}`);
+  }
+
+  const nextTime = (BigInt(state.room.logical_time_ms) + 150n).toString();
+  const seq = state.liveSeq++;
+  stepLiveBatch({
+    logicalTimeMs: nextTime,
+    leaseJitterMs: null,
+    submissions: [
+      {
+        submission_id: `ui-human-${seq}`,
+        ingress_ordinal: "1",
+        payload: {
+          type: "human_post",
+          author_id: "james",
+          text,
+        },
+      },
+    ],
+  });
+}
+
+function deliverSyntheticBids(room, pendingSlots) {
+  const round = room.floor.active_round;
+  const nextTime = (BigInt(room.logical_time_ms) + 200n).toString();
+  const defaultScores = { agy: 91, codex: 88, local: 84 };
+  const submissions = pendingSlots.map((slot, idx) => {
+    const seq = state.liveSeq++;
+    const score = defaultScores[slot.agent_id] ?? 86;
+    return {
+      submission_id: `ui-bid-${slot.agent_id}-${seq}`,
+      ingress_ordinal: String(idx + 1),
+      payload: {
+        type: "bid_result",
+        worldline_id: room.worldline_id,
+        round_id: round.round_id,
+        slot_id: slot.slot_id,
+        actor_id: slot.agent_id,
+        expected_epoch: String(round.epoch),
+        bid_observation_id: slot.bid_observation_id,
+        bid: { kind: "score", score_tenths: score },
+        fixture_label: `synthetic:${room.worldline_id}:${slot.agent_id}:bid`,
+      },
+    };
+  });
+  stepLiveBatch({
+    logicalTimeMs: nextTime,
+    leaseJitterMs: null,
+    submissions,
+  });
+}
+
+function deliverSyntheticReply(room, inv) {
+  const nextTime = (BigInt(room.logical_time_ms) + 350n).toString();
+  const seq = state.liveSeq++;
+  const tailMsg = room.transcript?.messages?.[room.transcript.messages.length - 1];
+  const promptEcho = tailMsg ? `re "${tailMsg.text.slice(0, 44)}"` : "on empty room";
+  const replyText = `[Synthetic ${inv.holder_agent_id} fixture on ${room.worldline_id}] Checked logs ${promptEcho} under ${inv.invocation_id}.`;
+
+  stepLiveBatch({
+    logicalTimeMs: nextTime,
+    leaseJitterMs: null,
+    submissions: [
+      {
+        submission_id: `ui-reply-${inv.holder_agent_id}-${seq}`,
+        ingress_ordinal: "1",
+        payload: {
+          type: "generation_completion",
+          worldline_id: room.worldline_id,
+          invocation_id: inv.invocation_id,
+          lease_id: inv.lease_id,
+          expected_epoch: String(inv.epoch),
+          generation_observation_id: inv.generation_observation_id,
+          actor_id: inv.holder_agent_id,
+          text: replyText,
+          fixture_label: `synthetic:${room.worldline_id}:${inv.invocation_id}`,
+        },
+      },
+    ],
+  });
+}
+
+function resetCursorToGenesis() {
+  stopAutoplay();
+  state.graphView?.settleImmediately();
+  dispatchAppOp(APP_OP_RESET_CURSOR);
+  refreshAllFromWasm({ playChoreography: false, forceCameraReframe: true });
+}
+
+function loadNamedScenario(scenarioName) {
+  stopAutoplay();
+  state.graphView?.settleImmediately();
+  state.loadedScenario = scenarioName;
+  state.selectedFocusId = null;
+  state.selectedMatrixPair = null;
+  setInspectorPinned(false);
+  dispatchAppOp(APP_OP_LOAD_SCENARIO, { scenario: scenarioName });
+  refreshAllFromWasm({
+    playChoreography: false,
+    forceCameraReframe: true,
+    applyInspectorRecommendation: true,
+  });
+}
+
+// --- Command Palette ---
+function openPalette() {
+  const backdrop = document.getElementById("palette-backdrop");
+  const list = document.getElementById("palette-list");
+  const commands = [
+    {
+      label: "Play Cinematic Autoplay from Genesis (w0@c0)",
+      run: () => {
+        state.playbackMode = "cinematic";
+        resetCursorToGenesis();
+        startAutoplay();
+      },
+    },
+    {
+      label: "Jump to w0@c19 — Click Codex's refused reply ('the reply that never appeared')",
+      run: () => {
+        stopAutoplay();
+        seekCut("w0", 19, true);
+      },
+    },
+    {
+      label: "Jump to w0@c16 — Watch Floor Arbitration recency penalty (Agy 95 → 75 vs Codex 88)",
+      run: () => {
+        stopAutoplay();
+        seekCut("w0", 16, true);
+      },
+    },
+    {
+      label: "Load Negative Control Scenario — Competing Submissions Targeting Same BidSlot",
+      run: () => loadNamedScenario("duplicate_bid_control"),
+    },
+    {
+      label: "Resume Follow Activity Camera (g)",
+      run: () => state.graphView?.setCameraMode("follow", true),
+    },
+    {
+      label: "Fit Entire World in Graph Camera",
+      run: () => state.graphView?.setCameraMode("fit", true),
+    },
+    {
+      label: "Compare w0 (Interrupted) vs w1 (Codex Finishes First)",
+      run: () => {
+        setInspectorPinned(true);
+        state.compareLeft = "w0";
+        state.compareRight = "w1";
+        state.inspectorTab = "compare";
+        refreshAllFromWasm({ playChoreography: false });
+      },
+    },
+    {
+      label: "Reload default Wallet Walkthrough scenario",
+      run: () => loadNamedScenario("wallet"),
+    },
+    {
+      label: "Load clean Empty Room scenario (w0@c0)",
+      run: () => loadNamedScenario("empty"),
+    },
+  ];
+
+  list.innerHTML = commands
+    .map(
+      (cmd, idx) =>
+        `<button type="button" class="btn" style="justify-content:flex-start;text-align:left;" data-cmd-idx="${idx}">${esc(cmd.label)}</button>`
+    )
+    .join("");
+
+  list.querySelectorAll("[data-cmd-idx]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.getAttribute("data-cmd-idx"));
+      closePalette();
+      commands[idx]?.run();
+    });
+  });
+
+  backdrop.hidden = false;
+  list.querySelector("button")?.focus();
+}
+
+function closePalette() {
+  document.getElementById("palette-backdrop").hidden = true;
+}
+
+function isEditableElement(el) {
+  if (!el) {
+    return false;
+  }
+  const tag = el.tagName?.toLowerCase();
+  return tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable;
+}
+
+function wireDomEvents() {
+  document.getElementById("theme-select").addEventListener("change", (e) => {
+    applyTheme(e.target.value);
+  });
+
+  document.getElementById("scenario-select").addEventListener("change", (e) => {
+    loadNamedScenario(e.target.value);
+  });
+
+  document.getElementById("playback-mode-select").addEventListener("change", (e) => {
+    state.playbackMode = e.target.value;
+    if (state.playbackMode === "manual" && state.autoplayActive) {
+      stopAutoplay();
+    }
+    if (state.playbackMode === "instant") {
+      state.graphView?.settleImmediately();
+    }
+  });
+
+  document.getElementById("worldline-select").addEventListener("change", (e) => {
+    stopAutoplay();
+    const wl = e.target.value;
+    const branch = (state.history?.branches || []).find((b) => b.worldline_id === wl);
+    seekCut(wl, branch ? branch.tip_cut_index : 0, false);
+  });
+
+  document.getElementById("btn-prev").addEventListener("click", () => {
+    stopAutoplay();
+    stepPrev();
+  });
+  document.getElementById("btn-next").addEventListener("click", () => {
+    stopAutoplay();
+    stepNext(true);
+  });
+  document.getElementById("btn-autoplay").addEventListener("click", () => toggleAutoplay());
+  document.getElementById("btn-fork").addEventListener("click", () => forkCurrentCut());
+  document.getElementById("btn-compare").addEventListener("click", () => {
+    setInspectorPinned(true);
+    state.inspectorTab = "compare";
+    renderRightInspector();
+  });
+  document.getElementById("btn-reset").addEventListener("click", () => resetCursorToGenesis());
+  document.getElementById("btn-palette").addEventListener("click", () => openPalette());
+  document.getElementById("palette-close").addEventListener("click", () => closePalette());
+  document.getElementById("palette-backdrop").addEventListener("click", (e) => {
+    if (e.target.id === "palette-backdrop") {
+      closePalette();
+    }
+  });
+
+  document.getElementById("cam-mode-follow").addEventListener("click", () => {
+    state.graphView?.setCameraMode("follow", true);
+  });
+  document.getElementById("cam-mode-fit").addEventListener("click", () => {
+    state.graphView?.setCameraMode("fit", true);
+  });
+  document.getElementById("cam-mode-free").addEventListener("click", () => {
+    state.graphView?.setCameraMode("free", false);
+  });
+  document.getElementById("btn-resume-follow").addEventListener("click", () => {
+    state.graphView?.setCameraMode("follow", true);
+  });
+
+  document.getElementById("btn-toggle-older-msgs").addEventListener("click", () => {
+    const expanded = state.graphView.toggleOlderMessages();
+    document.getElementById("btn-toggle-older-msgs").textContent = expanded
+      ? "Window: All Messages"
+      : "Window: Sliding";
+  });
+
+  document.getElementById("btn-pin-inspector").addEventListener("click", () => {
+    setInspectorPinned(!state.inspectorPinned);
+  });
+
+  document.getElementById("composer-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const input = document.getElementById("composer-input");
+    const val = input.value;
+    input.value = "";
+    submitHumanMessage(val);
+  });
+
+  document.getElementById("graph-tab-room").addEventListener("click", () => {
+    state.graphMode = "room_state";
+    renderCenterGraph({ playChoreography: false, forceCameraReframe: true });
+  });
+  document.getElementById("graph-tab-evidence").addEventListener("click", () => {
+    state.graphMode = "causal_evidence";
+    renderCenterGraph({ playChoreography: false, forceCameraReframe: true });
+  });
+  document.getElementById("graph-tab-history").addEventListener("click", () => {
+    state.graphMode = "worldline_history";
+    renderCenterGraph({ playChoreography: false, forceCameraReframe: true });
+  });
+
+  document.getElementById("insp-tab-provenance").addEventListener("click", () => {
+    setInspectorPinned(true);
+    state.inspectorTab = "provenance";
+    renderRightInspector();
+  });
+  document.getElementById("insp-tab-footprints").addEventListener("click", () => {
+    setInspectorPinned(true);
+    state.inspectorTab = "footprints";
+    renderRightInspector();
+  });
+  document.getElementById("insp-tab-compare").addEventListener("click", () => {
+    setInspectorPinned(true);
+    state.inspectorTab = "compare";
+    renderRightInspector();
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (!state.ready) {
+      return;
+    }
+    const paletteOpen = !document.getElementById("palette-backdrop").hidden;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (paletteOpen) {
+        closePalette();
+      } else {
+        openPalette();
+      }
+      return;
+    }
+    if (paletteOpen || isEditableElement(e.target) || e.metaKey || e.ctrlKey || e.altKey) {
+      return;
+    }
+
+    const now = performance.now();
+    if (state.spaceLeaderArmedUntil > now) {
+      state.spaceLeaderArmedUntil = 0;
+      if (e.key === "p") {
+        e.preventDefault();
+        toggleAutoplay();
+        return;
+      }
+      if (e.key === "r") {
+        e.preventDefault();
+        resetCursorToGenesis();
+        return;
+      }
+      if (e.key === "t") {
+        e.preventDefault();
+        cycleTheme();
+        return;
+      }
+    }
+
+    if (e.key === " ") {
+      e.preventDefault();
+      state.spaceLeaderArmedUntil = now + 1400;
+      return;
+    }
+    if (e.key === "h" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      stopAutoplay();
+      stepPrev();
+    } else if (e.key === "l" || e.key === "ArrowRight") {
+      e.preventDefault();
+      stopAutoplay();
+      stepNext(true);
+    } else if (e.key === "j" || e.key === "ArrowDown") {
+      e.preventDefault();
+      cycleSelection(1);
+    } else if (e.key === "k" || e.key === "ArrowUp") {
+      e.preventDefault();
+      cycleSelection(-1);
+    } else if (e.key === "f") {
+      e.preventDefault();
+      forkCurrentCut();
+    } else if (e.key === "g") {
+      // f-adjacent shortcut to resume Follow Activity camera without conflicting with Fork (f) (§1)!
+      e.preventDefault();
+      state.graphView?.setCameraMode("follow", true);
+    } else if (e.key === "c") {
+      e.preventDefault();
+      setInspectorPinned(true);
+      state.inspectorTab = "compare";
+      renderRightInspector();
+    }
+  });
+}
+
+function enableInteractiveControls() {
+  const ids = [
+    "scenario-select",
+    "worldline-select",
+    "btn-prev",
+    "btn-next",
+    "playback-mode-select",
+    "btn-autoplay",
+    "btn-fork",
+    "btn-compare",
+    "btn-reset",
+    "btn-palette",
+    "composer-input",
+    "composer-send",
+    "graph-tab-room",
+    "graph-tab-evidence",
+    "graph-tab-history",
+    "cam-mode-follow",
+    "cam-mode-fit",
+    "cam-mode-free",
+    "btn-toggle-older-msgs",
+    "btn-pin-inspector",
+    "insp-tab-provenance",
+    "insp-tab-footprints",
+    "insp-tab-compare",
+  ];
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    if (el) {
+      el.disabled = false;
+    }
+  }
+}
+
+function showWasmFailure(err) {
+  state.ready = false;
+  const banner = document.getElementById("wasm-error-banner");
+  const detail = document.getElementById("wasm-error-detail");
+  const badge = document.getElementById("kernel-status-badge");
+  if (banner) {
+    banner.hidden = false;
+  }
+  if (detail) {
+    detail.textContent = `Echo WASM kernel failed to load (${err?.message || String(err)}). No JavaScript fallback simulator exists; interactive stepping and room controls remain disabled.`;
+  }
+  if (badge) {
+    badge.textContent = "WASM Init Failed";
+    badge.classList.add("badge-destructive");
+  }
+}
+
+async function boot() {
+  applyTheme(state.themePreference);
+  wireDomEvents();
+
+  state.graphView = new GraphWorkbenchView(document.getElementById("graph-svg"), {
+    onSelectEntity: (focusId) => selectEntityManually(focusId),
+    onSelectHistoryCut: (wl, cutIdx) => {
+      stopAutoplay();
+      seekCut(wl, cutIdx, false);
+    },
+    onCameraModeChanged: (newMode) => {
+      state.cameraMode = newMode;
+      syncCameraModeControls();
+    },
+    onToggleOlderMessages: () => {
+      const expanded = state.graphView.toggleOlderMessages();
+      document.getElementById("btn-toggle-older-msgs").textContent = expanded
+        ? "Window: All Messages"
+        : "Window: Sliding";
+    },
+  });
+
+  try {
+    const wasmModule = await import("./pkg/group_chat_kernel.js");
+    await wasmModule.default();
+
+    const params = new URLSearchParams(window.location.search);
+    const initialScenario = params.get("scenario") || "wallet";
+    state.loadedScenario = initialScenario;
+
+    // Install `GroupChatKernel` via `warp_wasm::install_kernel` — NEVER call default `wasmModule.init()` afterwards!
+    wasmModule.init_chat(initialScenario);
+
+    state.wasm = wasmModule;
+    state.ready = true;
+
+    const statusBadge = document.getElementById("kernel-status-badge");
+    statusBadge.textContent = "Echo warp-core WASM · Ready";
+    statusBadge.classList.add("badge-primary");
+
+    enableInteractiveControls();
+
+    const requestedWl = params.get("wl");
+    const requestedCut = params.get("cut");
+    if (requestedWl || requestedCut !== null) {
+      const hist = observeQuery("w0", QUERY_CHAT_HISTORY);
+      const targetWl = requestedWl || hist.cursor_worldline_id;
+      const branch = (hist.branches || []).find((b) => b.worldline_id === targetWl);
+      const targetCut = requestedCut !== null ? Number(requestedCut) : (branch?.tip_cut_index ?? 0);
+      dispatchAppOp(APP_OP_SEEK_CUT, { worldline_id: targetWl, cut_index: targetCut });
+    }
+
+    refreshAllFromWasm({
+      playChoreography: false,
+      forceCameraReframe: true,
+      applyInspectorRecommendation: true,
+    });
+
+    window.__ECHO_CHAT_DEBUG__ = {
+      ready: true,
+      cinematicDurationsMs: CINEMATIC_DURATIONS_MS,
+      getStateSummary: () => ({
+        loadedScenario: state.loadedScenario,
+        worldlineId: state.room?.worldline_id,
+        cutIndex: state.room?.cut_index,
+        cutId: state.room?.cut_id,
+        stateRootHex: state.room?.state_root_hex,
+        cameraMode: state.cameraMode,
+        cameraTransform: {
+          x: state.graphView.currentTransform.x,
+          y: state.graphView.currentTransform.y,
+          k: state.graphView.currentTransform.k,
+        },
+        playbackMode: state.playbackMode,
+        autoplayActive: state.autoplayActive,
+        inspectorTab: state.inspectorTab,
+        inspectorPinned: state.inspectorPinned,
+        selectedFocusId: state.selectedFocusId,
+        isStepAnimating: Boolean(state.graphView.stepTimeline),
+      }),
+      setCinematicSpeedScale: (scale) => {
+        state.cinematicSpeedScale = Number(scale);
+      },
+      ops: {
+        APP_OP_STEP_BATCH,
+        APP_OP_FORK_FROM_CUT,
+        APP_OP_SEEK_CUT,
+        APP_OP_RESET_CURSOR,
+        APP_OP_LOAD_SCENARIO,
+      },
+      queries: {
+        QUERY_CHAT_ROOM,
+        QUERY_CHAT_GRAPH,
+        QUERY_CHAT_DECISION,
+        QUERY_CHAT_FOOTPRINTS,
+        QUERY_CHAT_PROVENANCE,
+        QUERY_CHAT_HISTORY,
+        QUERY_CHAT_COMPARE,
+        QUERY_CHAT_COLD_REPLAY,
+      },
+      dispatchAppOp,
+      observeHead,
+      observeQuery,
+      seekCut,
+      loadNamedScenario,
+      startAutoplay,
+      stopAutoplay,
+      refresh: () => refreshAllFromWasm({ playChoreography: false }),
+      registryMeta: () => ({
+        codecId: state.wasm.get_codec_id(),
+        registryVersion: state.wasm.get_registry_version(),
+        schemaSha256Hex: state.wasm.get_schema_sha256_hex(),
+        rawRegistryCborLen: state.wasm.get_registry_info().length,
+        rawSchedulerStatusCborLen: state.wasm.scheduler_status().length,
+      }),
+    };
+  } catch (err) {
+    showWasmFailure(err);
+    window.__ECHO_CHAT_DEBUG__ = {
+      ready: false,
+      error: err?.message || String(err),
+    };
+  }
+}
+
+boot();

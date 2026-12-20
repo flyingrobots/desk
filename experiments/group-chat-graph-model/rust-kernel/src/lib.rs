@@ -1,0 +1,412 @@
+//! Experiment-local WASM and native kernel crate for `"Who gets to speak?"`
+//!
+//! Installs [`kernel::GroupChatKernel`] into `warp-wasm` via `warp_wasm::install_kernel`,
+//! executing real `cmd/chat/*` rewrite rules on `warp-core::Engine` (`RuleExecutor::observed` +
+//! `footprint_enforce_release`).
+
+#![forbid(unsafe_code)]
+#![deny(missing_docs, clippy::print_stdout, clippy::print_stderr, clippy::exit)]
+
+/// Room-boundary validation, 5-rank race arbitration, and `Engine::commit_with_state` driver.
+pub mod admission;
+/// Genesis room graph bootstrap, rule installation, and deterministic ID allocator.
+pub mod bootstrap;
+/// Canonical `edict.canonical-cbor/v1` room node attachments.
+pub mod cbor_atoms;
+/// Typed domain and wire errors.
+pub mod error;
+/// External batch DTOs, immutable evidence records, and decision receipts.
+pub mod evidence;
+/// Canonical minimal-race and Wallet Walkthrough fixtures.
+pub mod fixtures;
+/// Multi-worldline history, `U0 + WarpTickPatchV1` cursor restoration, cold replay, and diffing.
+pub mod history;
+/// Lossless `U64Str` codecs and hash helpers.
+pub mod ids;
+/// `KernelPort` implementation installed into `warp-wasm`.
+pub mod kernel;
+/// `KernelPort::observe` query evaluators.
+pub mod observation;
+/// Versioned floor policy parameters.
+pub mod policy;
+/// Canonical EINT v1 operation IDs and CBOR command/query structs.
+pub mod protocol;
+/// Typed `GraphStore` readers and RFC 0007 observation assembly.
+pub mod room_view;
+/// Registered `cmd/chat/*` `warp-core` rewrite rules.
+pub mod rules;
+/// Deterministic `WarpId`, `NodeId`, `EdgeId`, `TypeId` schema and `@mention` parsing.
+pub mod schema;
+
+use echo_wasm_abi::kernel_port::{
+    DispatchResponse, ErrEnvelope, ObservationArtifact, ObservationAt, ObservationCoordinate,
+    ObservationFrame, ObservationPayload, ObservationProjection, ObservationRequest, OkEnvelope,
+    WorldlineId,
+};
+use js_sys::Uint8Array;
+use wasm_bindgen::prelude::*;
+
+use crate::ids::{hex32, worldline_bytes};
+use crate::kernel::GroupChatKernel;
+use crate::protocol::{
+    APP_OP_FORK_FROM_CUT, APP_OP_LOAD_SCENARIO, APP_OP_RESET_CURSOR, APP_OP_SEEK_CUT,
+    APP_OP_STEP_BATCH, CompareQueryVars, CutQueryVars, ForkFromCutRequest, LoadScenarioRequest,
+    QUERY_CHAT_COMPARE, SeekCutRequest, StepBatchRequest, pack_eint_bytes,
+};
+
+// Re-export native `warp-wasm` byte entry points so native tests exercise the identical ABI!
+pub use warp_wasm::{
+    dispatch_intent, dispatch_intent_cbor, get_registry_info, get_registry_info_cbor, observe,
+    observe_cbor, scheduler_status,
+};
+
+/// Installs [`GroupChatKernel`] into `warp-wasm` via `warp_wasm::install_kernel`.
+///
+/// Pass `"empty"` for a fresh genesis room (`w0@c0`) or `"wallet"` (default) for the
+/// pre-stepped Wallet Walkthrough with counterfactual forks `w1` and `w2`.
+///
+/// **Do not call `warp_wasm::init()` after `init_chat`**: that would overwrite the installed chat kernel.
+///
+/// # Errors
+///
+/// Returns a JS string error if bootstrap fails.
+#[wasm_bindgen]
+pub fn init_chat(scenario: Option<String>) -> Result<(), JsValue> {
+    let mode = scenario.unwrap_or_else(|| "wallet".to_owned());
+    let kernel = GroupChatKernel::with_scenario(&mode)
+        .map_err(|err| JsValue::from_str(&err.to_string()))?;
+    warp_wasm::install_kernel(Box::new(kernel));
+    Ok(())
+}
+
+/// Native Rust equivalent of [`init_chat`] for `cargo test` and the headless CLI.
+///
+/// # Errors
+///
+/// Returns [`error::KernelError`] if bootstrap fails.
+pub fn init_chat_native(scenario: &str) -> Result<(), error::KernelError> {
+    let kernel = GroupChatKernel::with_scenario(scenario)?;
+    warp_wasm::install_kernel(Box::new(kernel));
+    Ok(())
+}
+
+/// Packs an application EINT v1 command envelope (`Uint8Array`) from `(op_id, json_vars)`
+/// for passing directly to `warp_wasm::dispatch_intent`.
+///
+/// # Errors
+///
+/// Returns a JS string error if `json_vars` does not match `op_id`'s request schema.
+#[wasm_bindgen]
+pub fn pack_app_intent_eint(op_id: u32, json_vars: &str) -> Result<Uint8Array, JsValue> {
+    let bytes = pack_app_intent_eint_bytes(op_id, json_vars)
+        .map_err(|err| JsValue::from_str(&err.to_string()))?;
+    Ok(to_uint8array(&bytes))
+}
+
+/// Native byte-packing counterpart to [`pack_app_intent_eint`].
+///
+/// # Errors
+///
+/// Returns [`error::KernelError`] on unknown `op_id` or malformed JSON.
+pub fn pack_app_intent_eint_bytes(
+    op_id: u32,
+    json_vars: &str,
+) -> Result<Vec<u8>, error::KernelError> {
+    match op_id {
+        APP_OP_STEP_BATCH => {
+            let req: StepBatchRequest =
+                serde_json::from_str(json_vars).map_err(|e| error::KernelError::WireDecode {
+                    boundary: "StepBatchRequest",
+                    detail: e.to_string(),
+                })?;
+            pack_eint_bytes(op_id, &req)
+        }
+        APP_OP_FORK_FROM_CUT => {
+            let req: ForkFromCutRequest =
+                serde_json::from_str(json_vars).map_err(|e| error::KernelError::WireDecode {
+                    boundary: "ForkFromCutRequest",
+                    detail: e.to_string(),
+                })?;
+            pack_eint_bytes(op_id, &req)
+        }
+        APP_OP_SEEK_CUT => {
+            let req: SeekCutRequest =
+                serde_json::from_str(json_vars).map_err(|e| error::KernelError::WireDecode {
+                    boundary: "SeekCutRequest",
+                    detail: e.to_string(),
+                })?;
+            pack_eint_bytes(op_id, &req)
+        }
+        APP_OP_RESET_CURSOR => pack_eint_bytes(op_id, &()),
+        APP_OP_LOAD_SCENARIO => {
+            let req: LoadScenarioRequest =
+                serde_json::from_str(json_vars).map_err(|e| error::KernelError::WireDecode {
+                    boundary: "LoadScenarioRequest",
+                    detail: e.to_string(),
+                })?;
+            pack_eint_bytes(op_id, &req)
+        }
+        other => Err(error::KernelError::WireDecode {
+            boundary: "op_id",
+            detail: format!("unknown application op_id 0x{other:08x}"),
+        }),
+    }
+}
+
+/// Packs a canonical-CBOR `ObservationRequest` (`CommitBoundary` + `Head`) for `warp_wasm::observe`.
+///
+/// # Errors
+///
+/// Returns a JS error if request construction fails.
+#[wasm_bindgen]
+pub fn pack_head_observe_cbor(worldline_name: &str) -> Result<Uint8Array, JsValue> {
+    let bytes = pack_head_observe_cbor_bytes(worldline_name)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    Ok(to_uint8array(&bytes))
+}
+
+/// Native byte helper for [`pack_head_observe_cbor`].
+///
+/// # Errors
+///
+/// Returns [`error::KernelError`] if CBOR encoding fails.
+pub fn pack_head_observe_cbor_bytes(worldline_name: &str) -> Result<Vec<u8>, error::KernelError> {
+    let req = ObservationRequest::builtin_one_shot(
+        ObservationCoordinate {
+            worldline_id: WorldlineId::from_bytes(worldline_bytes(worldline_name)),
+            at: ObservationAt::Frontier,
+        },
+        ObservationFrame::CommitBoundary,
+        ObservationProjection::Head,
+    )
+    .map_err(|e| error::KernelError::WireDecode {
+        boundary: "ObservationRequest::Head",
+        detail: format!("{e:?}"),
+    })?;
+    echo_wasm_abi::encode_cbor(&req).map_err(|e| error::KernelError::WireDecode {
+        boundary: "encode_cbor(Head)",
+        detail: e.to_string(),
+    })
+}
+
+/// Packs a canonical-CBOR `ObservationRequest` (`QueryView` + `Query`) for `warp_wasm::observe`.
+///
+/// # Errors
+///
+/// Returns a JS error if `json_vars` is invalid.
+#[wasm_bindgen]
+pub fn pack_query_observe_cbor(
+    worldline_name: &str,
+    query_id: u32,
+    json_vars: &str,
+) -> Result<Uint8Array, JsValue> {
+    let bytes = pack_query_observe_cbor_bytes(worldline_name, query_id, json_vars)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    Ok(to_uint8array(&bytes))
+}
+
+/// Native byte helper for [`pack_query_observe_cbor`].
+///
+/// # Errors
+///
+/// Returns [`error::KernelError`] if vars JSON or CBOR encoding fails.
+pub fn pack_query_observe_cbor_bytes(
+    worldline_name: &str,
+    query_id: u32,
+    json_vars: &str,
+) -> Result<Vec<u8>, error::KernelError> {
+    let vars_bytes = if json_vars.trim().is_empty() {
+        Vec::new()
+    } else if query_id == QUERY_CHAT_COMPARE {
+        let parsed: CompareQueryVars =
+            serde_json::from_str(json_vars).map_err(|e| error::KernelError::WireDecode {
+                boundary: "CompareQueryVars",
+                detail: e.to_string(),
+            })?;
+        echo_wasm_abi::encode_cbor(&parsed).map_err(|e| error::KernelError::WireDecode {
+            boundary: "encode_cbor(CompareQueryVars)",
+            detail: e.to_string(),
+        })?
+    } else {
+        let parsed: CutQueryVars =
+            serde_json::from_str(json_vars).map_err(|e| error::KernelError::WireDecode {
+                boundary: "CutQueryVars",
+                detail: e.to_string(),
+            })?;
+        echo_wasm_abi::encode_cbor(&parsed).map_err(|e| error::KernelError::WireDecode {
+            boundary: "encode_cbor(CutQueryVars)",
+            detail: e.to_string(),
+        })?
+    };
+
+    let req = ObservationRequest::builtin_one_shot(
+        ObservationCoordinate {
+            worldline_id: WorldlineId::from_bytes(worldline_bytes(worldline_name)),
+            at: ObservationAt::Frontier,
+        },
+        ObservationFrame::QueryView,
+        ObservationProjection::Query {
+            query_id,
+            vars_bytes,
+        },
+    )
+    .map_err(|e| error::KernelError::WireDecode {
+        boundary: "ObservationRequest::Query",
+        detail: format!("{e:?}"),
+    })?;
+    echo_wasm_abi::encode_cbor(&req).map_err(|e| error::KernelError::WireDecode {
+        boundary: "encode_cbor(Query)",
+        detail: e.to_string(),
+    })
+}
+
+/// Decodes a CBOR response envelope returned by `warp_wasm::dispatch_intent` into lossless JSON.
+///
+/// # Errors
+///
+/// Returns a JS error if the CBOR bytes cannot be decoded.
+#[wasm_bindgen]
+pub fn decode_dispatch_envelope_json(cbor_bytes: &[u8]) -> Result<String, JsValue> {
+    decode_dispatch_envelope_json_native(cbor_bytes)
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Native helper for [`decode_dispatch_envelope_json`].
+///
+/// # Errors
+///
+/// Returns [`error::KernelError`] if decoding fails.
+pub fn decode_dispatch_envelope_json_native(
+    cbor_bytes: &[u8],
+) -> Result<String, error::KernelError> {
+    if let Ok(ok) = echo_wasm_abi::decode_cbor::<OkEnvelope<DispatchResponse>>(cbor_bytes) {
+        let d = ok.data;
+        let val = serde_json::json!({
+            "ok": true,
+            "accepted": d.accepted,
+            "intent_id_hex": hex::encode(&d.intent_id),
+            "submission_id_hex": d.submission_id.as_ref().map(hex::encode),
+            "submission_generation": d.submission_generation.map(ids::U64Str),
+        });
+        return serde_json::to_string(&val).map_err(|e| error::KernelError::WireDecode {
+            boundary: "DispatchResponse->json",
+            detail: e.to_string(),
+        });
+    }
+    let err =
+        echo_wasm_abi::decode_cbor::<ErrEnvelope>(cbor_bytes).map_err(|e| error::KernelError::WireDecode {
+            boundary: "ErrEnvelope",
+            detail: e.to_string(),
+        })?;
+    serde_json::to_string(&serde_json::json!({
+        "ok": false,
+        "code": err.code,
+        "message": err.message,
+    }))
+    .map_err(|e| error::KernelError::WireDecode {
+        boundary: "ErrEnvelope->json",
+        detail: e.to_string(),
+    })
+}
+
+/// Decodes a CBOR response envelope returned by `warp_wasm::observe` into lossless JSON.
+///
+/// # Errors
+///
+/// Returns a JS error if the CBOR bytes cannot be decoded.
+#[wasm_bindgen]
+pub fn decode_observe_envelope_json(cbor_bytes: &[u8]) -> Result<String, JsValue> {
+    decode_observe_envelope_json_native(cbor_bytes)
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Native helper for [`decode_observe_envelope_json`].
+///
+/// # Errors
+///
+/// Returns [`error::KernelError`] if decoding fails.
+pub fn decode_observe_envelope_json_native(
+    cbor_bytes: &[u8],
+) -> Result<String, error::KernelError> {
+    if let Ok(ok) = echo_wasm_abi::decode_cbor::<OkEnvelope<ObservationArtifact>>(cbor_bytes) {
+        let art = ok.data;
+        let state_root_hex = to_hex_slice(&art.resolved.state_root);
+        let commit_hash_hex = to_hex_slice(&art.resolved.commit_hash);
+        let artifact_hash_hex = to_hex_slice(&art.artifact_hash);
+        let echo_tick = ids::U64Str(art.resolved.resolved_worldline_tick.as_u64());
+
+        let payload_json = match art.payload {
+            ObservationPayload::Head { head } => serde_json::json!({
+                "kind": "head",
+                "worldline_tick": ids::U64Str(head.worldline_tick.as_u64()),
+                "state_root_hex": to_hex_slice(&head.state_root),
+                "commit_id_hex": to_hex_slice(&head.commit_id),
+            }),
+            ObservationPayload::Snapshot { snapshot } => serde_json::json!({
+                "kind": "snapshot",
+                "worldline_tick": ids::U64Str(snapshot.worldline_tick.as_u64()),
+                "state_root_hex": to_hex_slice(&snapshot.state_root),
+                "commit_id_hex": to_hex_slice(&snapshot.commit_id),
+            }),
+            ObservationPayload::QueryBytes { data } => {
+                let parsed: serde_json::Value =
+                    serde_json::from_slice(&data).map_err(|e| error::KernelError::WireDecode {
+                        boundary: "QueryBytes JSON",
+                        detail: e.to_string(),
+                    })?;
+                serde_json::json!({
+                    "kind": "query_bytes",
+                    "data": parsed,
+                })
+            }
+            ObservationPayload::TruthChannels { .. } => serde_json::json!({
+                "kind": "truth_channels",
+            }),
+        };
+
+        return serde_json::to_string(&serde_json::json!({
+            "ok": true,
+            "resolved": {
+                "worldline_tick": echo_tick,
+                "state_root_hex": state_root_hex,
+                "commit_hash_hex": commit_hash_hex,
+            },
+            "artifact_hash_hex": artifact_hash_hex,
+            "payload": payload_json,
+        }))
+        .map_err(|e| error::KernelError::WireDecode {
+            boundary: "ObservationArtifact->json",
+            detail: e.to_string(),
+        });
+    }
+
+    let err =
+        echo_wasm_abi::decode_cbor::<ErrEnvelope>(cbor_bytes).map_err(|e| error::KernelError::WireDecode {
+            boundary: "ErrEnvelope",
+            detail: e.to_string(),
+        })?;
+    serde_json::to_string(&serde_json::json!({
+        "ok": false,
+        "code": err.code,
+        "message": err.message,
+    }))
+    .map_err(|e| error::KernelError::WireDecode {
+        boundary: "ErrEnvelope->json",
+        detail: e.to_string(),
+    })
+}
+
+fn to_hex_slice(bytes: &[u8]) -> String {
+    if let Ok(arr) = <[u8; 32]>::try_from(bytes) {
+        hex32(&arr)
+    } else {
+        hex::encode(bytes)
+    }
+}
+
+fn to_uint8array(bytes: &[u8]) -> Uint8Array {
+    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+    let out = Uint8Array::new_with_length(len);
+    out.copy_from(bytes);
+    out
+}

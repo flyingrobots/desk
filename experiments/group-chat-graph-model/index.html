@@ -1,0 +1,1093 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Who gets to speak? · Echo Group Chat Causal Debugger</title>
+  <link rel="stylesheet" href="./tokens.css">
+  <style>
+    :root {
+      color-scheme: light;
+    }
+
+    html.dark {
+      color-scheme: dark;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      scrollbar-width: thin;
+      scrollbar-color: var(--input) transparent;
+    }
+
+    *::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+
+    *::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    *::-webkit-scrollbar-thumb {
+      background-color: var(--input);
+      border-radius: 9999px;
+      border: 2px solid transparent;
+      background-clip: content-box;
+    }
+
+    *::-webkit-scrollbar-thumb:hover {
+      background-color: var(--muted-foreground);
+    }
+
+    *::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100vh;
+      background: var(--background);
+      color: var(--foreground);
+      font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 16px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    code, pre, kbd, .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+      width: 100%;
+      max-width: 100vw;
+      overflow-x: hidden;
+    }
+
+    /* Alert banner for Gate 1 WASM failure */
+    .wasm-alert {
+      margin: 0.65rem 1rem 0;
+      padding: 0.8rem 1rem;
+      border-radius: 0.5rem;
+      border: 2px solid var(--destructive);
+      background: var(--card);
+      color: var(--foreground);
+    }
+
+    .wasm-alert[hidden] {
+      display: none !important;
+    }
+
+    .wasm-alert-title {
+      font-weight: 700;
+      color: var(--destructive);
+      margin-bottom: 0.2rem;
+    }
+
+    /* Top transport & dual-coordinate header */
+    .top-header {
+      flex: 0 0 auto;
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      padding: 0.6rem 1rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .brand-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.55rem;
+    }
+
+    .brand-title-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.55rem;
+    }
+
+    .brand-title {
+      margin: 0;
+      font-size: 1.1rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .brand-subtitle {
+      font-size: 0.82rem;
+      color: var(--muted-foreground);
+    }
+
+    .toolbar-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.4rem;
+    }
+
+    /* shadcn-styled controls */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.32rem;
+      padding: 0.34rem 0.65rem;
+      font-size: 0.82rem;
+      font-weight: 600;
+      line-height: 1.25;
+      border-radius: 0.375rem;
+      border: 1px solid var(--border);
+      background: var(--secondary);
+      color: var(--secondary-foreground);
+      cursor: pointer;
+      transition: background-color 120ms ease, border-color 120ms ease;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--accent);
+      color: var(--accent-foreground);
+    }
+
+    .btn:focus-visible,
+    .select-input:focus-visible,
+    .text-input:focus-visible,
+    .tab-btn:focus-visible,
+    .matrix-cell-btn:focus-visible {
+      outline: 2px solid var(--ring);
+      outline-offset: 2px;
+    }
+
+    .btn:disabled,
+    .select-input:disabled,
+    .text-input:disabled,
+    .tab-btn:disabled {
+      opacity: 0.48;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      opacity: 0.92;
+      background: var(--primary);
+      color: var(--primary-foreground);
+    }
+
+    .btn-active {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 1px var(--primary);
+    }
+
+    .btn[hidden] {
+      display: none !important;
+    }
+
+    .select-input,
+    .text-input {
+      padding: 0.34rem 0.55rem;
+      font-size: 0.82rem;
+      border-radius: 0.375rem;
+      border: 1px solid var(--input);
+      background: var(--background);
+      color: var(--foreground);
+    }
+
+    kbd {
+      display: inline-block;
+      padding: 0.06rem 0.3rem;
+      font-size: 0.72rem;
+      font-weight: 600;
+      border-radius: 0.25rem;
+      border: 1px solid var(--border);
+      background: var(--muted);
+      color: var(--muted-foreground);
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      padding: 0.12rem 0.48rem;
+      font-size: 0.73rem;
+      font-weight: 600;
+      border-radius: 9999px;
+      border: 1px solid var(--border);
+      background: var(--muted);
+      color: var(--foreground);
+      white-space: nowrap;
+    }
+
+    .badge-primary {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+
+    .badge-destructive {
+      background: var(--card);
+      color: var(--destructive);
+      border-color: var(--destructive);
+    }
+
+    .badge-accent {
+      background: var(--accent);
+      color: var(--accent-foreground);
+    }
+
+    /* Coordinate strip */
+    .coord-strip {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 0.45rem;
+    }
+
+    .coord-card {
+      padding: 0.38rem 0.6rem;
+      border-radius: 0.375rem;
+      border: 1px solid var(--border);
+      background: var(--background);
+      min-width: 0;
+      transition: border-color 180ms ease, box-shadow 180ms ease;
+    }
+
+    .coord-card.is-pulsing {
+      border-color: var(--destructive);
+      box-shadow: 0 0 0 1px var(--destructive);
+    }
+
+    .coord-label {
+      font-size: 0.69rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted-foreground);
+    }
+
+    .coord-value {
+      font-size: 0.86rem;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Event-derived milestone stepper */
+    .milestone-rail {
+      display: flex;
+      align-items: center;
+      gap: 0.32rem;
+      overflow-x: auto;
+      padding-bottom: 0.15rem;
+    }
+
+    .milestone-chip {
+      flex: 0 0 auto;
+      padding: 0.18rem 0.5rem;
+      font-size: 0.74rem;
+      font-weight: 600;
+      border-radius: 0.35rem;
+      border: 1px solid var(--border);
+      background: var(--background);
+      color: var(--foreground);
+      cursor: pointer;
+    }
+
+    .milestone-chip:hover {
+      background: var(--accent);
+      color: var(--accent-foreground);
+    }
+
+    .milestone-chip.is-current {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+
+    .milestone-chip.is-refusal {
+      border-color: var(--destructive);
+    }
+
+    /* Main 3-column workbench */
+    .workbench-grid {
+      flex: 1;
+      display: grid;
+      grid-template-columns: minmax(295px, 26fr) minmax(410px, 43fr) minmax(335px, 31fr);
+      gap: 0.7rem;
+      padding: 0.65rem 1rem 0.75rem;
+      min-height: 0;
+    }
+
+    .pane-card {
+      display: flex;
+      flex-direction: column;
+      border: 1px solid var(--border);
+      border-radius: 0.5rem;
+      background: var(--card);
+      color: var(--card-foreground);
+      min-width: 0;
+      min-height: 440px;
+      overflow: hidden;
+    }
+
+    .pane-header {
+      flex: 0 0 auto;
+      padding: 0.55rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.45rem;
+      background: var(--sidebar);
+      color: var(--sidebar-foreground);
+    }
+
+    .pane-subheader {
+      flex: 0 0 auto;
+      padding: 0.4rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.4rem;
+      background: var(--muted);
+    }
+
+    .pane-title {
+      margin: 0;
+      font-size: 0.92rem;
+      font-weight: 700;
+    }
+
+    .pane-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 0.65rem 0.75rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+    }
+
+    /* Transcript & Activity Rail */
+    .message-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .msg-card {
+      text-align: left;
+      width: 100%;
+      padding: 0.55rem 0.7rem;
+      border-radius: 0.45rem;
+      border: 1px solid var(--border);
+      background: var(--background);
+      color: var(--foreground);
+      cursor: pointer;
+    }
+
+    .msg-card:hover {
+      border-color: var(--ring);
+    }
+
+    .msg-card.is-selected {
+      border: 2px solid var(--primary);
+      background: var(--secondary);
+    }
+
+    .msg-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.35rem;
+      font-size: 0.76rem;
+      color: var(--muted-foreground);
+      margin-bottom: 0.2rem;
+    }
+
+    .msg-author {
+      font-weight: 700;
+      color: var(--foreground);
+    }
+
+    .msg-text {
+      font-size: 0.89rem;
+      word-break: break-word;
+    }
+
+    .typing-banner {
+      padding: 0.45rem 0.65rem;
+      border-radius: 0.4rem;
+      border: 1px dashed var(--primary);
+      background: var(--secondary);
+      color: var(--secondary-foreground);
+      font-size: 0.83rem;
+      font-weight: 600;
+    }
+
+    .typing-banner[hidden] {
+      display: none !important;
+    }
+
+    .section-heading {
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted-foreground);
+      margin: 0.2rem 0 0.1rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .refused-card {
+      text-align: left;
+      width: 100%;
+      padding: 0.55rem 0.7rem;
+      border-radius: 0.45rem;
+      border: 1px dashed var(--destructive);
+      background: var(--background);
+      color: var(--foreground);
+      cursor: pointer;
+    }
+
+    .refused-card:hover {
+      background: var(--accent);
+    }
+
+    .refused-card.is-selected {
+      border: 2px solid var(--destructive);
+      background: var(--secondary);
+    }
+
+    .composer-footer {
+      flex: 0 0 auto;
+      border-top: 1px solid var(--border);
+      padding: 0.55rem 0.75rem;
+      background: var(--sidebar);
+      display: flex;
+      flex-direction: column;
+      gap: 0.45rem;
+    }
+
+    .composer-row {
+      display: flex;
+      gap: 0.4rem;
+    }
+
+    .composer-row .text-input {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .live-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+    }
+
+    /* Graph canvas & Choreography overlays */
+    .tab-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.3rem;
+    }
+
+    .tab-btn {
+      padding: 0.26rem 0.58rem;
+      font-size: 0.78rem;
+      font-weight: 600;
+      border-radius: 0.35rem;
+      border: 1px solid var(--border);
+      background: var(--background);
+      color: var(--foreground);
+      cursor: pointer;
+    }
+
+    .tab-btn.is-active {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+
+    .graph-stage-wrap {
+      position: relative;
+      flex: 1;
+      min-height: 360px;
+      background: var(--background);
+      overflow: hidden;
+    }
+
+    #graph-svg {
+      width: 100%;
+      height: 100%;
+      min-height: 360px;
+      display: block;
+    }
+
+    .choreography-hud {
+      position: absolute;
+      top: 0.55rem;
+      left: 0.55rem;
+      right: 0.55rem;
+      pointer-events: none;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.4rem;
+      padding: 0.4rem 0.65rem;
+      border-radius: 0.42rem;
+      border: 1px solid var(--border);
+      background: color-mix(in oklab, var(--card) 90%, transparent);
+      font-size: 0.78rem;
+      z-index: 4;
+    }
+
+    .choreography-hud[hidden] {
+      display: none !important;
+    }
+
+    .stage-dots {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.24rem;
+    }
+
+    .stage-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 9999px;
+      background: var(--border);
+    }
+
+    .stage-dot.is-active {
+      background: var(--primary);
+      transform: scale(1.25);
+    }
+
+    .stage-dot.is-done {
+      background: var(--chart-2);
+    }
+
+    .unchanged-root-callout {
+      position: absolute;
+      left: 0.65rem;
+      right: 0.65rem;
+      bottom: 0.65rem;
+      padding: 0.55rem 0.8rem;
+      border-radius: 0.45rem;
+      border: 2px solid var(--destructive);
+      background: color-mix(in oklab, var(--card) 94%, transparent);
+      color: var(--foreground);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      font-size: 0.84rem;
+      z-index: 4;
+    }
+
+    .unchanged-root-callout[hidden] {
+      display: none !important;
+    }
+
+    .graph-caption-bar {
+      flex: 0 0 auto;
+      padding: 0.4rem 0.75rem;
+      border-top: 1px solid var(--border);
+      background: var(--muted);
+      color: var(--muted-foreground);
+      font-size: 0.77rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.45rem;
+    }
+
+    /* Inspector blocks & Interactive Footprint Matrix */
+    .explanation-banner {
+      flex: 0 0 auto;
+      margin: 0.55rem 0.75rem 0;
+      padding: 0.55rem 0.7rem;
+      border-radius: 0.45rem;
+      border-left: 3px solid var(--primary);
+      border-top: 1px solid var(--border);
+      border-right: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      background: var(--secondary);
+      color: var(--secondary-foreground);
+      font-size: 0.82rem;
+    }
+
+    .explanation-banner.is-refusal {
+      border-left-color: var(--destructive);
+    }
+
+    .explanation-headline {
+      font-weight: 700;
+      margin-bottom: 0.18rem;
+    }
+
+    .inspector-box {
+      padding: 0.6rem 0.72rem;
+      border-radius: 0.45rem;
+      border: 1px solid var(--border);
+      background: var(--background);
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+    }
+
+    .inspector-box-title {
+      font-size: 0.84rem;
+      font-weight: 700;
+      margin: 0;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.35rem;
+    }
+
+    .kv-table, .data-table, .matrix-grid {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.8rem;
+    }
+
+    .kv-table th, .kv-table td,
+    .data-table th, .data-table td,
+    .matrix-grid th, .matrix-grid td {
+      padding: 0.3rem 0.42rem;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: top;
+      word-break: break-word;
+    }
+
+    .kv-table th, .data-table th, .matrix-grid th {
+      color: var(--muted-foreground);
+      font-weight: 600;
+      word-break: normal;
+      overflow-wrap: normal;
+      min-width: 118px;
+    }
+
+    .data-table th, .matrix-grid th {
+      min-width: 0;
+    }
+
+    .matrix-cell-btn {
+      width: 100%;
+      padding: 0.32rem 0.4rem;
+      border-radius: 0.32rem;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--foreground);
+      font-size: 0.74rem;
+      font-weight: 700;
+      cursor: pointer;
+      text-align: center;
+    }
+
+    .matrix-cell-btn.is-selected {
+      outline: 2px solid var(--ring);
+      outline-offset: 1px;
+    }
+
+    .matrix-cell-btn.cls-shared_reads {
+      border-color: var(--chart-3);
+      background: var(--secondary);
+    }
+
+    .matrix-cell-btn.cls-independent {
+      border-color: var(--chart-2);
+    }
+
+    .matrix-cell-btn.cls-read_write_conflict {
+      border-color: var(--chart-1);
+      color: var(--chart-1);
+    }
+
+    .matrix-cell-btn.cls-write_write_conflict {
+      border-color: var(--destructive);
+      color: var(--destructive);
+    }
+
+    .matrix-cell-btn.cls-unavailable_evidence {
+      border-style: dashed;
+      color: var(--muted-foreground);
+    }
+
+    .prompt-pre {
+      margin: 0;
+      padding: 0.55rem;
+      border-radius: 0.375rem;
+      border: 1px solid var(--border);
+      background: var(--muted);
+      color: var(--foreground);
+      font-size: 0.76rem;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 195px;
+      overflow-y: auto;
+    }
+
+    /* Command palette modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: color-mix(in oklab, var(--foreground) 45%, transparent);
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      padding: 4rem 1rem 1rem;
+      z-index: 50;
+    }
+
+    .modal-backdrop[hidden] {
+      display: none !important;
+    }
+
+    .modal-dialog {
+      width: 100%;
+      max-width: 560px;
+      border-radius: 0.5rem;
+      border: 1px solid var(--border);
+      background: var(--popover);
+      color: var(--popover-foreground);
+      padding: 1rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.7rem;
+    }
+
+    .palette-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 0.38rem;
+      max-height: 330px;
+      overflow-y: auto;
+    }
+
+    @media (min-width: 1121px) {
+      .app-shell {
+        height: 100vh;
+        overflow: hidden;
+      }
+      .pane-card {
+        min-height: 0;
+        max-height: none;
+        height: 100%;
+      }
+    }
+
+    @media (max-width: 1120px) {
+      .coord-strip {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .workbench-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .pane-card {
+        max-height: none;
+        min-height: 380px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition: none !important;
+        animation: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <div id="wasm-error-banner" data-testid="wasm-error-banner" class="wasm-alert" role="alert" hidden>
+      <div class="wasm-alert-title">Echo WebAssembly Kernel Unavailable</div>
+      <div id="wasm-error-detail">
+        Failed to initialize <code>group_chat_kernel_bg.wasm</code>. No JavaScript fallback simulator exists; interactive stepping and room controls remain disabled.
+      </div>
+    </div>
+
+    <header class="top-header">
+      <div class="brand-row">
+        <div class="brand-title-group">
+          <h1 class="brand-title">Who gets to speak?</h1>
+          <span class="brand-subtitle">Cinematic causal debugger on real Echo <code>warp-core</code> WASM</span>
+          <span id="kernel-status-badge" data-testid="kernel-status-badge" class="badge">Booting Echo WASM…</span>
+        </div>
+
+        <div class="toolbar-group">
+          <label for="scenario-select" class="brand-subtitle">Scenario</label>
+          <select id="scenario-select" data-testid="scenario-select" class="select-input" aria-label="Loaded scenario" disabled>
+            <option value="wallet">Wallet Walkthrough</option>
+            <option value="duplicate_bid_control">Negative Control · Competing Slot Bids</option>
+            <option value="empty">Empty Room (Genesis)</option>
+          </select>
+
+          <label for="worldline-select" class="brand-subtitle">Branch</label>
+          <select id="worldline-select" data-testid="worldline-select" class="select-input" aria-label="Active worldline" disabled></select>
+
+          <button id="btn-prev" data-testid="btn-prev" class="btn" type="button" disabled title="Previous cut (h or Left Arrow)">
+            ← Back <kbd>h</kbd>
+          </button>
+          <button id="btn-next" data-testid="btn-next" class="btn btn-primary" type="button" disabled title="Next cut (l or Right Arrow)">
+            Step → <kbd>l</kbd>
+          </button>
+
+          <label for="playback-mode-select" class="brand-subtitle">Pacing</label>
+          <select id="playback-mode-select" data-testid="playback-mode-select" class="select-input" aria-label="Playback pacing mode" disabled>
+            <option value="cinematic" selected>Cinematic</option>
+            <option value="normal">Normal</option>
+            <option value="instant">Instant</option>
+            <option value="manual">Manual</option>
+          </select>
+
+          <button id="btn-autoplay" data-testid="btn-autoplay" class="btn" type="button" disabled title="Toggle autoplay (Space then p)">
+            Autoplay <kbd>Space p</kbd>
+          </button>
+          <button id="btn-fork" data-testid="btn-fork" class="btn" type="button" disabled title="Fork a child worldline at this cut (f)">
+            Fork <kbd>f</kbd>
+          </button>
+          <button id="btn-compare" data-testid="btn-compare" class="btn" type="button" disabled title="Compare two worldlines side by side (c)">
+            Compare <kbd>c</kbd>
+          </button>
+          <button id="btn-reset" data-testid="btn-reset" class="btn" type="button" disabled title="Return cursor to genesis w0@c0 without deleting branches (Space then r)">
+            Genesis <kbd>Space r</kbd>
+          </button>
+
+          <select id="theme-select" data-testid="theme-select" class="select-input" aria-label="Color theme">
+            <option value="system">System</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+
+          <button id="btn-palette" data-testid="btn-palette" class="btn" type="button" disabled title="Open command palette (Esc)">
+            Commands <kbd>Esc</kbd>
+          </button>
+        </div>
+      </div>
+
+      <div class="coord-strip" aria-label="Simulation coordinates">
+        <div id="coord-card-cut" class="coord-card">
+          <div class="coord-label">Experiment Cut</div>
+          <div id="coord-cut" data-testid="coord-cut" class="coord-value mono">—</div>
+        </div>
+        <div id="coord-card-echo" class="coord-card">
+          <div class="coord-label">Echo Committed Tick</div>
+          <div id="coord-echo-tick" data-testid="coord-echo-tick" class="coord-value mono">—</div>
+        </div>
+        <div id="coord-card-time" class="coord-card">
+          <div class="coord-label">Logical Time</div>
+          <div id="coord-time" data-testid="coord-time" class="coord-value mono">—</div>
+        </div>
+        <div id="coord-card-floor" class="coord-card">
+          <div class="coord-label">Floor Epoch &amp; Phase</div>
+          <div id="coord-floor" data-testid="coord-floor" class="coord-value mono">—</div>
+        </div>
+        <div id="coord-card-root" class="coord-card">
+          <div class="coord-label">Echo State Root</div>
+          <div id="coord-root" data-testid="coord-root" class="coord-value mono">—</div>
+        </div>
+      </div>
+
+      <nav id="milestone-rail" data-testid="milestone-rail" class="milestone-rail" aria-label="Executed worldline cuts"></nav>
+    </header>
+
+    <main class="workbench-grid">
+      <!-- Left Pane: Transcript + Refused Activity Rail + Live Composer -->
+      <section class="pane-card" aria-labelledby="transcript-pane-title">
+        <div class="pane-header">
+          <h2 id="transcript-pane-title" class="pane-title">Room Transcript &amp; Activity</h2>
+          <span id="room-policy-badge" class="badge mono">floor-v1</span>
+        </div>
+
+        <div class="pane-body">
+          <div id="request-queue" data-testid="request-queue"></div>
+
+          <div class="section-heading">
+            <span>Published Transcript</span>
+            <span><kbd>j</kbd> / <kbd>k</kbd> cycle items</span>
+          </div>
+          <div id="transcript-list" data-testid="transcript-list" class="message-list"></div>
+
+          <div id="typing-indicator" data-testid="typing-indicator" class="typing-banner" hidden></div>
+
+          <div class="section-heading">
+            <span>Refused &amp; Displaced Attempts</span>
+            <span id="refused-count-badge" class="badge">0</span>
+          </div>
+          <div id="activity-rail" data-testid="activity-rail" class="message-list"></div>
+        </div>
+
+        <div class="composer-footer">
+          <div id="composer-hint" data-testid="composer-hint" class="brand-subtitle">
+            Post as James (interrupts active leases; forks automatically at historical cuts).
+          </div>
+          <form id="composer-form" class="composer-row">
+            <input
+              id="composer-input"
+              data-testid="composer-input"
+              class="text-input"
+              type="text"
+              placeholder="Say something or @agy / @codex / @local…"
+              autocomplete="off"
+              disabled
+            >
+            <button id="composer-send" data-testid="composer-send" class="btn btn-primary" type="submit" disabled>
+              Send
+            </button>
+          </form>
+          <div id="live-actions" data-testid="live-actions" class="live-actions"></div>
+        </div>
+      </section>
+
+      <!-- Center Pane: D3 Graph Canvas + Persistent Camera + Choreography HUD -->
+      <section class="pane-card" aria-labelledby="graph-pane-title">
+        <div class="pane-header">
+          <h2 id="graph-pane-title" class="pane-title">Graph Projection</h2>
+          <div class="tab-row" role="tablist" aria-label="Graph projection mode">
+            <button id="graph-tab-room" data-testid="graph-tab-room" class="tab-btn is-active" role="tab" aria-selected="true" type="button" disabled>
+              Room at a cut
+            </button>
+            <button id="graph-tab-evidence" data-testid="graph-tab-evidence" class="tab-btn" role="tab" aria-selected="false" type="button" disabled>
+              Evidence DAG
+            </button>
+            <button id="graph-tab-history" data-testid="graph-tab-history" class="tab-btn" role="tab" aria-selected="false" type="button" disabled>
+              Worldline history
+            </button>
+          </div>
+        </div>
+
+        <div class="pane-subheader">
+          <div class="tab-row" role="group" aria-label="Camera mode">
+            <span class="brand-subtitle">Camera:</span>
+            <button id="cam-mode-follow" data-testid="cam-mode-follow" class="tab-btn is-active" type="button" disabled>
+              Follow Activity
+            </button>
+            <button id="cam-mode-fit" data-testid="cam-mode-fit" class="tab-btn" type="button" disabled>
+              Fit World
+            </button>
+            <button id="cam-mode-free" data-testid="cam-mode-free" class="tab-btn" type="button" disabled>
+              Free Camera
+            </button>
+            <button id="btn-resume-follow" data-testid="btn-resume-follow" class="btn btn-primary" type="button" hidden>
+              Resume Following <kbd>g</kbd>
+            </button>
+          </div>
+          <button id="btn-toggle-older-msgs" data-testid="btn-toggle-older-msgs" class="btn" type="button" disabled>
+            Window: Sliding
+          </button>
+        </div>
+
+        <div class="graph-stage-wrap">
+          <div id="choreography-hud" data-testid="choreography-hud" class="choreography-hud" hidden>
+            <div>
+              <span id="hud-event-badge" class="badge badge-primary mono">STEP</span>
+              <strong id="hud-stage-label" data-testid="hud-stage-label" style="margin-left:0.35rem;">Settled</strong>
+            </div>
+            <div style="display:flex;align-items:center;gap:0.45rem;">
+              <span id="hud-stage-dots" class="stage-dots"></span>
+              <span class="badge mono" title="Intermediate animation frames are pure visual projections of committed Echo evidence; no intermediate kernel states are fabricated.">
+                Evidence projection
+              </span>
+            </div>
+          </div>
+
+          <svg id="graph-svg" data-testid="graph-svg" aria-label="D3 graph visualization"></svg>
+
+          <div id="unchanged-root-callout" data-testid="unchanged-root-callout" class="unchanged-root-callout" hidden>
+            <div>
+              <strong>The history advanced. The room didn't change.</strong>
+              <span id="unchanged-root-detail" class="brand-subtitle" style="margin-left:0.4rem;"></span>
+            </div>
+            <span class="badge badge-destructive mono">Echo tick &amp; state_root unchanged</span>
+          </div>
+        </div>
+
+        <div class="graph-caption-bar">
+          <span id="graph-structure-badge" data-testid="graph-structure-badge" class="badge">WARP State Graph · Cyclic next/prev navigational links legal</span>
+          <span id="graph-summary-note" class="mono">Pan/zoom enters Free Camera · Press g to resume Follow Activity</span>
+        </div>
+      </section>
+
+      <!-- Right Pane: Deterministic Explanation + Causal Inspector, Matrix & Branch Compare -->
+      <section class="pane-card" aria-labelledby="inspector-pane-title">
+        <div class="pane-header">
+          <div style="display:flex;align-items:center;gap:0.45rem;">
+            <h2 id="inspector-pane-title" class="pane-title">Inspector</h2>
+            <button
+              id="btn-pin-inspector"
+              data-testid="btn-pin-inspector"
+              class="btn"
+              type="button"
+              aria-pressed="false"
+              disabled
+              title="Pin current inspector view so autoplay will not switch away"
+            >
+              Auto-Follow
+            </button>
+          </div>
+          <div class="tab-row" role="tablist" aria-label="Inspector tab">
+            <button id="insp-tab-provenance" data-testid="insp-tab-provenance" class="tab-btn is-active" role="tab" aria-selected="true" type="button" disabled>
+              Provenance
+            </button>
+            <button id="insp-tab-footprints" data-testid="insp-tab-footprints" class="tab-btn" role="tab" aria-selected="false" type="button" disabled>
+              Footprints &amp; Matrix
+            </button>
+            <button id="insp-tab-compare" data-testid="insp-tab-compare" class="tab-btn" role="tab" aria-selected="false" type="button" disabled>
+              Compare
+            </button>
+          </div>
+        </div>
+
+        <div id="deterministic-explanation-card" data-testid="deterministic-explanation-card" class="explanation-banner">
+          <div id="explanation-headline" class="explanation-headline">Booting Echo WASM…</div>
+          <div id="explanation-detail" class="brand-subtitle">Deterministic explanation will appear once the room loads.</div>
+        </div>
+
+        <div id="inspector-content" data-testid="inspector-content" class="pane-body"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Command Palette Dialog -->
+  <div id="palette-backdrop" data-testid="palette-backdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="palette-title" hidden>
+    <div class="modal-dialog">
+      <div class="brand-row">
+        <strong id="palette-title">Command Palette</strong>
+        <button id="palette-close" data-testid="palette-close" class="btn" type="button">Close <kbd>Esc</kbd></button>
+      </div>
+      <div id="palette-list" class="palette-actions"></div>
+    </div>
+  </div>
+
+  <script src="./vendor/d3.min.js"></script>
+  <script src="./vendor/gsap.min.js"></script>
+  <script type="module" src="./transport.js"></script>
+</body>
+</html>

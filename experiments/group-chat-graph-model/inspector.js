@@ -1,0 +1,730 @@
+// Causal Provenance, Interactive 5-Class Footprint Matrix, Native Receipt Inspector, and Worldline Comparator (§2, §3, §4, §5, §6).
+
+function esc(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function shortHex(hexStr, len = 14) {
+  const s = String(hexStr ?? "");
+  return s.length > len ? `${s.slice(0, len)}…` : s;
+}
+
+function classifyBadgeLabel(cls) {
+  switch (cls) {
+    case "shared_reads":
+      return "Shared Reads (R/R)";
+    case "read_write_conflict":
+      return "R/W Conflict";
+    case "write_write_conflict":
+      return "W/W Conflict";
+    case "independent":
+      return "Independent";
+    default:
+      return "Unavailable";
+  }
+}
+
+function renderObservationBlock(obs, heading, testIdPrefix) {
+  if (!obs) {
+    return "";
+  }
+  const pinnedBadge = obs.pinned_origin_message_id
+    ? `<span class="badge badge-primary">Pinned origin: ${esc(obs.pinned_origin_message_id)}</span>`
+    : "";
+  const selectedList = (obs.selected_message_ids || []).join(", ") || "(empty room)";
+  const excludedList =
+    obs.excluded_message_ids && obs.excluded_message_ids.length > 0
+      ? ` (excluded outside last-15 window: ${esc(obs.excluded_message_ids.join(", "))})`
+      : "";
+
+  return `
+    <div class="inspector-box" data-testid="${esc(testIdPrefix)}-box">
+      <h3 class="inspector-box-title">
+        <span>${esc(heading)}</span>
+        <span class="badge mono">${esc(obs.observation_id)}</span>
+      </h3>
+      <table class="kv-table">
+        <tbody>
+          <tr><th>Observed Cut</th><td class="mono">${esc(obs.source_cut_id)} (${esc(obs.observed_at_ms)} ms)</td></tr>
+          <tr><th>Agent &amp; Config</th><td class="mono">${esc(obs.agent_id)} · ${esc(obs.agent_config_rev)}</td></tr>
+          <tr><th>Policy &amp; Frontier</th><td class="mono">${esc(obs.assembly_policy_version)} · seq ${esc(obs.transcript_frontier_seq)}</td></tr>
+          <tr><th>Selected Messages</th><td class="mono">${esc(selectedList)}${excludedList} ${pinnedBadge}</td></tr>
+          <tr><th>BLAKE3 Digest</th><td class="mono" title="${esc(obs.content_digest)}">${esc(shortHex(obs.content_digest, 20))}</td></tr>
+        </tbody>
+      </table>
+      <div class="brand-subtitle">Exact Assembled Input (<span role="img" aria-label="AI fixture">🤖</span> <code>[AI · Fixture]</code>):</div>
+      <pre class="prompt-pre" data-testid="${esc(testIdPrefix)}-assembled-input">${esc(obs.assembled_input)}</pre>
+    </div>
+  `;
+}
+
+function renderAwardAndLeaseBlock(chain) {
+  if (!chain) {
+    return "";
+  }
+  const lease = chain.lease;
+  const award = chain.award_decision;
+  const bidObsMap = chain.bid_observations || {};
+  let awardBody = "";
+
+  if (award && award.basis) {
+    if (award.basis.kind === "resolved_round") {
+      const b = award.basis;
+      const rows = (b.slot_outcomes || [])
+        .map((s) => {
+          const raw =
+            s.status === "pass"
+              ? "Pass"
+              : s.status === "timed_out"
+                ? "Timed out"
+                : String(s.raw_score_tenths ?? "—");
+          const pen = s.status !== "score" ? "—" : s.recency_penalized ? `−${s.penalty_tenths}` : "0";
+          const adj =
+            s.status !== "score"
+              ? "—"
+              : String(s.adjusted_score_tenths ?? "—");
+          const resultText = s.won
+            ? `<span class="badge badge-primary">Winner</span>`
+            : s.status === "pass"
+              ? `<span class="badge">Abstained</span>`
+              : s.status === "timed_out"
+                ? `<span class="badge badge-destructive">Timed out</span>`
+                : !s.qualified
+                  ? `<span class="badge badge-destructive">Below threshold</span>`
+                  : `<span class="badge">Outscored</span>`;
+          return `
+            <tr>
+              <td class="mono">${esc(s.agent_id)}</td>
+              <td class="mono">${esc(raw)}</td>
+              <td class="mono">${esc(pen)}</td>
+              <td class="mono"><strong>${esc(adj)}</strong></td>
+              <td class="mono">${esc(b.threshold_tenths)}</td>
+              <td>${resultText}</td>
+            </tr>
+          `;
+        })
+        .join("");
+
+      const bidObsDetails = Object.entries(bidObsMap)
+        .map(
+          ([agentId, bobs]) => `
+            <details>
+              <summary class="mono" style="cursor:pointer;font-size:0.78rem;">
+                Reopen ${esc(agentId)} bid prompt (${esc(bobs.observation_id)})
+              </summary>
+              <pre class="prompt-pre">${esc(bobs.assembled_input)}</pre>
+            </details>
+          `
+        )
+        .join("");
+
+      awardBody = `
+        <div class="brand-subtitle">
+          Score Breakdown · Round <code>${esc(b.round_id)}</code> · Consecutive bots = ${esc(b.consecutive_bots)},
+          recent two speakers = [${esc((b.recent_two_authors || []).join(", "))}]
+        </div>
+        <table class="data-table" data-testid="award-bid-table">
+          <thead>
+            <tr><th>Agent</th><th>Raw</th><th>Recency</th><th>Final</th><th>Thr</th><th>Result</th></tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+        ${bidObsDetails}
+      `;
+    } else if (award.basis.kind === "direct_request") {
+      const b = award.basis;
+      awardBody = `
+        <div class="brand-subtitle" data-testid="direct-award-note">
+          Granted directly via FIFO <code>MentionRequest</code> <code>${esc(b.request_id)}</code> targeting
+          <strong>@${esc(b.target_agent_id)}</strong> from human message <code>${esc(b.origin_message_id)}</code>.
+          No bidding round was opened or invented.
+        </div>
+      `;
+    }
+  }
+
+  const endedHtml = chain.grant_ended_by_human_message
+    ? `
+      <div class="inspector-box" data-testid="grant-ended-by-box">
+        <h3 class="inspector-box-title">
+          <span>Grant Ended By Human Interruption</span>
+          <span class="badge badge-destructive">${esc(chain.grant_ended_by_human_message.message_id)}</span>
+        </h3>
+        <div>
+          <strong>${esc(chain.grant_ended_by_human_message.author_id)}</strong> (${esc(chain.grant_ended_by_human_message.posted_at_ms)} ms, epoch → ${esc(chain.grant_ended_by_human_message.epoch_at_post)}):
+          “${esc(chain.grant_ended_by_human_message.text)}”
+        </div>
+      </div>
+    `
+    : "";
+
+  const leaseHtml = lease
+    ? `
+      <table class="kv-table">
+        <tbody>
+          <tr><th>Lease ID &amp; Status</th><td class="mono">${esc(lease.lease_id)} · <strong>${esc(lease.status)}</strong></td></tr>
+          <tr><th>Holder &amp; Epoch</th><td class="mono">${esc(lease.holder_agent_id)} · epoch ${esc(lease.epoch)}</td></tr>
+          <tr><th>Typing Jitter</th><td class="mono">${esc(lease.jitter_ms)} ms (granted ${esc(lease.granted_at_ms)} ms → typing due ${esc(lease.typing_deadline_ms)} ms)</td></tr>
+          ${lease.reissued_from_lease_id ? `<tr><th>Rebound On Fork</th><td class="mono">from parent ${esc(lease.reissued_from_lease_id)}</td></tr>` : ""}
+          ${lease.ended_at_cut_id ? `<tr><th>Ended At Cut</th><td class="mono">${esc(lease.ended_at_cut_id)}</td></tr>` : ""}
+        </tbody>
+      </table>
+    `
+    : "";
+
+  return `
+    ${endedHtml}
+    <div class="inspector-box" data-testid="award-lease-box">
+      <h3 class="inspector-box-title">
+        <span>Floor Grant &amp; Score Breakdown</span>
+        ${award ? `<span class="badge mono">${esc(award.award_decision_id)}</span>` : ""}
+      </h3>
+      ${leaseHtml}
+      ${awardBody}
+    </div>
+  `;
+}
+
+export function renderProvenanceTab(container, provenance, room, callbacks) {
+  if (!provenance) {
+    container.innerHTML = `<div class="inspector-box">Select any transcript message, refused reply, or graph node to inspect its causal chain.</div>`;
+    return;
+  }
+
+  const kind = provenance.focus_kind;
+
+  if (kind === "refused_candidate") {
+    const cand = provenance.candidate || {};
+    const disp = cand.disposition || {};
+    const reasonBadge =
+      disp.outcome === "refused_pre_tick"
+        ? `RefusedPreTick · ${disp.code}`
+        : `DisplacedByConflict · beat by ${disp.winner_candidate_id}`;
+    const reasonDetail = disp.detail || "";
+    const invEpoch = provenance.chain?.invocation?.expected_epoch;
+
+    container.innerHTML = `
+      <div class="inspector-box" data-testid="refused-candidate-summary">
+        <h3 class="inspector-box-title">
+          <span>Admission Boundary Refusal</span>
+          <span class="badge badge-destructive">${esc(reasonBadge)}</span>
+        </h3>
+        <div class="brand-subtitle">
+          Evaluated at <code>${esc(provenance.refused_at_cut_id)}</code> (${esc(provenance.refused_at_time_ms)} ms) ·
+          Actor: <strong>${esc(cand.actor_id || "unknown")}</strong>
+          ${cand.fixture_label ? `· <span role="img" aria-label="AI fixture">🤖</span> <code>[AI · Fixture: ${esc(cand.fixture_label)}]</code>` : ""}
+        </div>
+        ${
+          invEpoch !== undefined
+            ? `<div class="mono" style="font-size:0.8rem;">Expected epoch: <strong>${esc(invEpoch)}</strong> · Room epoch at arrival: <strong>${esc(room?.floor?.epoch)}</strong> · Echo tick: <strong>${esc(room?.echo_tick)} (${room?.room_mutated ? "mutated" : "unchanged"})</strong></div>`
+            : ""
+        }
+        ${
+          cand.attempted_text
+            ? `<blockquote style="margin:0.25rem 0;padding:0.45rem 0.65rem;border-left:3px solid var(--destructive);background:var(--muted);">“${esc(cand.attempted_text)}”</blockquote>`
+            : ""
+        }
+        <div><strong>Why it stayed out of the transcript:</strong> ${esc(reasonDetail)}</div>
+        <div class="live-actions">
+          <button type="button" class="btn" data-action="compare-w0-w1">Compare w0 vs w1</button>
+        </div>
+      </div>
+      ${renderAwardAndLeaseBlock(provenance.chain)}
+      ${renderObservationBlock(provenance.chain?.generation_observation, "Generation Context Received Before Cancellation", "gen")}
+    `;
+    container.querySelector('[data-action="compare-w0-w1"]')?.addEventListener("click", () => {
+      callbacks?.onOpenCompare?.("w0", "w1");
+    });
+    return;
+  }
+
+  if (kind === "agent_message") {
+    const msg = provenance.message || {};
+    container.innerHTML = `
+      <div class="inspector-box" data-testid="agent-message-summary">
+        <h3 class="inspector-box-title">
+          <span>Published Agent Reply · ${esc(msg.message_id?.toUpperCase())}</span>
+          <span class="badge badge-primary"><span role="img" aria-label="AI fixture">🤖</span> [AI · Fixture]</span>
+        </h3>
+        <div><strong>${esc(msg.author_id)}</strong> at ${esc(msg.posted_at_ms)} ms (epoch ${esc(msg.epoch_at_post)}):</div>
+        <div>“${esc(msg.text)}”</div>
+        <div class="brand-subtitle">Fixture provenance: <code>${esc(provenance.fixture_label)}</code></div>
+      </div>
+      ${renderAwardAndLeaseBlock(provenance.chain)}
+      ${renderObservationBlock(provenance.chain?.generation_observation, "Exact Generation Context (ObservationRecord)", "gen")}
+    `;
+    return;
+  }
+
+  if (kind === "human_message") {
+    const msg = provenance.message || {};
+    container.innerHTML = `
+      <div class="inspector-box" data-testid="human-message-summary">
+        <h3 class="inspector-box-title">
+          <span>Human Message · ${esc(msg.message_id?.toUpperCase())}</span>
+          <span class="badge">[Human Submission]</span>
+        </h3>
+        <div><strong>${esc(msg.author_id)}</strong> at ${esc(msg.posted_at_ms)} ms (epoch → ${esc(msg.epoch_at_post)}):</div>
+        <div>“${esc(msg.text)}”</div>
+        <table class="kv-table">
+          <tbody>
+            <tr><th>Submission ID</th><td class="mono">${esc(msg.submission_id)}</td></tr>
+            <tr><th>Mentioned Agents</th><td class="mono">${esc((msg.mentioned_agents || []).join(", ") || "none")}</td></tr>
+            <tr><th>External Human Context</th><td class="mono">${esc(provenance.unobserved_human_context)} (recorded as unknown per RFC 0007)</td></tr>
+          </tbody>
+        </table>
+      </div>
+    `;
+    return;
+  }
+
+  if (kind === "invocation") {
+    const inv = provenance.chain?.invocation || {};
+    container.innerHTML = `
+      <div class="inspector-box">
+        <h3 class="inspector-box-title">
+          <span>Generation Invocation</span>
+          <span class="badge mono">${esc(inv.invocation_id)}</span>
+        </h3>
+        <table class="kv-table">
+          <tbody>
+            <tr><th>Status</th><td class="mono"><strong>${esc(inv.status)}</strong></td></tr>
+            <tr><th>Holder &amp; Epoch</th><td class="mono">${esc(inv.holder_agent_id)} · expected epoch ${esc(inv.expected_epoch)}</td></tr>
+            <tr><th>Window</th><td class="mono">${esc(inv.issued_at_ms)} ms → deadline ${esc(inv.generation_deadline_ms)} ms</td></tr>
+          </tbody>
+        </table>
+      </div>
+      ${renderAwardAndLeaseBlock(provenance.chain)}
+      ${renderObservationBlock(provenance.chain?.generation_observation, "Exact Generation Context", "gen")}
+    `;
+    return;
+  }
+
+  if (kind === "observation") {
+    container.innerHTML = renderObservationBlock(provenance.observation, "Inspecting ObservationRecord", "obs");
+    return;
+  }
+
+  if (kind === "floor_lease") {
+    container.innerHTML = renderAwardAndLeaseBlock({
+      lease: provenance.lease,
+      award_decision: provenance.award,
+      bid_observations: provenance.bid_observations,
+    });
+    return;
+  }
+
+  if (kind === "award_decision") {
+    const aw = provenance.award_decision;
+    container.innerHTML = renderAwardAndLeaseBlock({
+      lease: null,
+      award_decision: aw,
+      bid_observations: {},
+    });
+    return;
+  }
+
+  if (kind === "mention_request") {
+    const r = provenance.mention_request || {};
+    container.innerHTML = `
+      <div class="inspector-box">
+        <h3 class="inspector-box-title">
+          <span>Direct @Mention Request</span>
+          <span class="badge mono">${esc(r.request_id)}</span>
+        </h3>
+        <table class="kv-table">
+          <tbody>
+            <tr><th>Target Agent</th><td class="mono">@${esc(r.target_agent_id)}</td></tr>
+            <tr><th>Status</th><td class="mono"><strong>${esc(r.status)}</strong></td></tr>
+            <tr><th>Origin Message</th><td class="mono">${esc(r.origin_message_id)} (${esc(r.origin_submission_id)})</td></tr>
+            ${r.fulfilled_by_message_id ? `<tr><th>Fulfilled By</th><td class="mono">${esc(r.fulfilled_by_message_id)}</td></tr>` : ""}
+          </tbody>
+        </table>
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML = `
+    <div class="inspector-box">
+      <h3 class="inspector-box-title"><span>Room Causal Ledger Overview</span></h3>
+      <div class="brand-subtitle">
+        Cut <code>${esc(room?.cut_id)}</code> · Observations recorded: <strong>${esc(provenance.observation_count)}</strong> ·
+        Awards: <strong>${esc(provenance.award_count)}</strong> · Invocations: <strong>${esc(provenance.invocation_count)}</strong>.
+      </div>
+      <div>Click any published message, refused attempt in the Activity Rail, or graph node to inspect its full provenance chain.</div>
+    </div>
+  `;
+}
+
+function renderCandidateAccessDetail(candId, candMap, observedMap) {
+  const cand = candMap.get(candId);
+  const obs = observedMap.get(candId);
+  const title = cand ? `${cand.label} (${candId})` : candId;
+  if (obs) {
+    return `
+      <div class="inspector-box">
+        <div class="mono" style="font-weight:700;font-size:0.78rem;">${esc(title)} · Rule <code>${esc(obs.rule_name)}</code> (${esc(obs.posture)})</div>
+        <table class="kv-table">
+          <tbody>
+            <tr><th>Declared Reads (${esc(obs.declared_reads.length)})</th><td class="mono">${esc(obs.declared_reads.join(", ") || "∅")}</td></tr>
+            <tr><th>Observed Reads (${esc(obs.observed_exec_reads.length)})</th><td class="mono">${esc(obs.observed_exec_reads.join(", ") || "∅")}</td></tr>
+            <tr><th>Declared Writes (${esc(obs.declared_writes.length)})</th><td class="mono">${esc(obs.declared_writes.join(", ") || "∅")}</td></tr>
+            <tr><th>Observed Writes (${esc(obs.observed_exec_writes.length)})</th><td class="mono">${esc(obs.observed_exec_writes.join(", ") || "∅")}</td></tr>
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+  if (cand) {
+    return `
+      <div class="inspector-box">
+        <div class="mono" style="font-weight:700;font-size:0.78rem;">${esc(title)} · Pre-Engine Candidate (not executed in commit)</div>
+        <table class="kv-table">
+          <tbody>
+            <tr><th>Declared Reads (${esc((cand.declared_reads || []).length)})</th><td class="mono">${esc((cand.declared_reads || []).join(", ") || "∅")}</td></tr>
+            <tr><th>Declared Writes (${esc((cand.declared_writes || []).length)})</th><td class="mono">${esc((cand.declared_writes || []).join(", ") || "∅")}</td></tr>
+            <tr><th>Observed Execution</th><td class="mono">Displaced before engine ingress (zero observed graph accesses)</td></tr>
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+  return "";
+}
+
+export function renderFootprintsTab(container, decision, footprints, selectedMatrixPair, callbacks) {
+  if (!decision) {
+    container.innerHTML = `<div class="inspector-box">No step decision loaded.</div>`;
+    return;
+  }
+
+  const candidates = decision.candidate_outcomes || [];
+  const candMap = new Map(candidates.map((c) => [c.candidate_id, c]));
+  const observedList = footprints?.observed_accesses || [];
+  const observedMap = new Map(observedList.map((a) => [a.candidate_id, a]));
+  const pairs = footprints?.pairwise_independence || [];
+
+  // Build N×N interactive Footprint Independence Matrix (§3)
+  let matrixSectionHtml = "";
+  if (pairs.length > 0) {
+    const involvedIds = [];
+    for (const p of pairs) {
+      if (!involvedIds.includes(p.candidate_a)) {
+        involvedIds.push(p.candidate_a);
+      }
+      if (!involvedIds.includes(p.candidate_b)) {
+        involvedIds.push(p.candidate_b);
+      }
+    }
+    const pairLookup = new Map();
+    for (const p of pairs) {
+      pairLookup.set(`${p.candidate_a}::${p.candidate_b}`, p);
+      pairLookup.set(`${p.candidate_b}::${p.candidate_a}`, p);
+    }
+
+    const activePairKey =
+      selectedMatrixPair && pairLookup.has(selectedMatrixPair)
+        ? selectedMatrixPair
+        : `${pairs[0].candidate_a}::${pairs[0].candidate_b}`;
+    const activeCell = pairLookup.get(activePairKey);
+
+    const shortLabel = (cid) => {
+      const c = candMap.get(cid);
+      if (!c) {
+        return cid.replace("cand-sub-", "");
+      }
+      return c.actor_id ? `${c.actor_id} (${c.ingress_ordinal ?? "t"})` : c.kind;
+    };
+
+    const headerCols = involvedIds.map((id) => `<th class="mono">${esc(shortLabel(id))}</th>`).join("");
+    const gridRows = involvedIds
+      .map((rowId, rIdx) => {
+        const cols = involvedIds
+          .map((colId, cIdx) => {
+            if (rowId === colId) {
+              return `<td class="mono" style="text-align:center;color:var(--muted-foreground);">self</td>`;
+            }
+            const cell = pairLookup.get(`${rowId}::${colId}`);
+            if (!cell) {
+              return `<td>—</td>`;
+            }
+            const canonicalKey = `${cell.candidate_a}::${cell.candidate_b}`;
+            const isSel = canonicalKey === activePairKey;
+            const cls = cell.classification || (cell.independent ? "independent" : "write_write_conflict");
+            return `
+              <td>
+                <button
+                  type="button"
+                  class="matrix-cell-btn cls-${esc(cls)} ${isSel ? "is-selected" : ""}"
+                  data-testid="matrix-cell-${rIdx}-${cIdx}"
+                  data-matrix-pair="${esc(canonicalKey)}"
+                >
+                  ${esc(classifyBadgeLabel(cls))}
+                </button>
+              </td>
+            `;
+          })
+          .join("");
+        return `<tr><th class="mono">${esc(shortLabel(rowId))}</th>${cols}</tr>`;
+      })
+      .join("");
+
+    const cellDetailHtml = activeCell
+      ? `
+        <div class="inspector-box" data-testid="matrix-cell-detail">
+          <h4 class="inspector-box-title">
+            <span>Selected Pair: <code>${esc(shortLabel(activeCell.candidate_a))} × ${esc(shortLabel(activeCell.candidate_b))}</code></span>
+            <span class="badge ${activeCell.independent ? "badge-primary" : "badge-destructive"}">
+              ${esc(classifyBadgeLabel(activeCell.classification))} · ${esc(activeCell.evidence_posture || "declared")}
+            </span>
+          </h4>
+          <table class="kv-table">
+            <tbody>
+              <tr><th>Shared Reads (R/R)</th><td class="mono">${esc((activeCell.shared_reads || []).join(", ") || "∅")}</td></tr>
+              <tr><th>Read/Write Conflicts</th><td class="mono">${esc((activeCell.rw_conflicts || []).join(", ") || "∅")}</td></tr>
+              <tr><th>Write/Write Conflicts</th><td class="mono">${esc((activeCell.ww_conflicts || []).join(", ") || "∅")}</td></tr>
+            </tbody>
+          </table>
+          ${renderCandidateAccessDetail(activeCell.candidate_a, candMap, observedMap)}
+          ${renderCandidateAccessDetail(activeCell.candidate_b, candMap, observedMap)}
+        </div>
+      `
+      : "";
+
+    matrixSectionHtml = `
+      <div class="inspector-box" data-testid="footprint-matrix-box">
+        <h3 class="inspector-box-title">
+          <span>Pairwise Footprint Independence Matrix</span>
+          <span class="badge">Click cell to inspect</span>
+        </h3>
+        <div class="brand-subtitle">
+          Distinguishes Shared Reads (R/R), Read/Write Conflicts, Write/Write Conflicts, Independent, and Unavailable evidence.
+        </div>
+        <div style="overflow-x:auto;">
+          <table class="matrix-grid" data-testid="footprint-matrix-grid">
+            <thead><tr><th>Candidate</th>${headerCols}</tr></thead>
+            <tbody>${gridRows}</tbody>
+          </table>
+        </div>
+        ${cellDetailHtml}
+      </div>
+    `;
+  }
+
+  const candRows = candidates
+    .map((c) => {
+      const d = c.disposition || {};
+      const status =
+        d.outcome === "accepted"
+          ? `<span class="badge badge-primary">ACCEPTED</span> ${esc(d.effect_summary)}`
+          : d.outcome === "refused_pre_tick"
+            ? `<span class="badge badge-destructive">REFUSED (${esc(d.code)})</span> ${esc(d.detail)}`
+            : `<span class="badge badge-destructive">DISPLACED</span> ${esc(d.detail)}`;
+      return `
+        <tr>
+          <td class="mono">R${esc(c.rank)}</td>
+          <td class="mono">${esc(c.ingress_ordinal ?? "timer")}</td>
+          <td>${esc(c.label)}</td>
+          <td>${status}</td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  const native = decision.native_echo;
+  const nativeHtml = native
+    ? `
+      <div class="inspector-box" data-testid="native-commit-box">
+        <h3 class="inspector-box-title">
+          <span>Native Echo <code>CommitOutcome</code></span>
+          <span class="badge badge-primary mono">tx ${esc(native.tx_id)}</span>
+        </h3>
+        <table class="kv-table">
+          <tbody>
+            <tr><th>Echo Tick</th><td class="mono">${esc(decision.echo_tick_before)} → ${esc(decision.echo_tick_after)}</td></tr>
+            <tr><th>Commit Hash</th><td class="mono" title="${esc(native.commit_hash_hex)}">${esc(shortHex(native.commit_hash_hex, 22))}</td></tr>
+            <tr><th>State Root</th><td class="mono" title="${esc(native.state_root_hex)}">${esc(shortHex(native.state_root_hex, 22))}</td></tr>
+            <tr><th>Patch Digest</th><td class="mono" title="${esc(native.patch_digest_hex)}">${esc(shortHex(native.patch_digest_hex, 22))} (${esc(native.patch_op_count)} WarpOps)</td></tr>
+            <tr><th>Receipt Entries</th><td class="mono">${esc(
+              (native.receipt_entries || [])
+                .map((e) => `#${e.entry_index} ${e.rule_name} [${e.disposition}]`)
+                .join(" · ")
+            )}</td></tr>
+          </tbody>
+        </table>
+        <details>
+          <summary class="mono" style="cursor:pointer;font-size:0.78rem;">Inspect ${esc(native.patch_op_count)} canonical WarpTickPatchV1 ops</summary>
+          <pre class="prompt-pre">${esc((native.patch_ops || []).join("\n"))}</pre>
+        </details>
+      </div>
+    `
+    : `
+      <div class="inspector-box" data-testid="zero-commit-box">
+        <h3 class="inspector-box-title">
+          <span>Zero-Mutation Refusal Step</span>
+          <span class="badge badge-destructive">Echo Root Unchanged</span>
+        </h3>
+        <div>
+          Experiment cut advanced to <code>${esc(decision.cut_id)}</code>, while Echo committed tick remained
+          <code>${esc(decision.echo_tick_after)}</code> and <code>state_root</code> stayed
+          <code title="${esc(decision.post_root_hex)}">${esc(shortHex(decision.post_root_hex, 20))}</code>.
+        </div>
+      </div>
+    `;
+
+  const accessBlocks = observedList
+    .map(
+      (a) => `
+        <div class="inspector-box" data-testid="footprint-rule-card">
+          <h3 class="inspector-box-title">
+            <span class="mono">${esc(a.rule_name)}</span>
+            <span class="badge badge-primary">${esc(a.sound ? "Sound · Enforced" : "Unsound")}</span>
+          </h3>
+          <div class="brand-subtitle mono">Posture: ${esc(a.posture)} · Undeclared: ${esc(a.undeclared_accesses?.length || 0)}</div>
+          <table class="kv-table">
+            <tbody>
+              <tr><th>Declared Reads (${esc(a.declared_reads.length)})</th><td class="mono">${esc(a.declared_reads.join(", "))}</td></tr>
+              <tr><th>Declared Writes (${esc(a.declared_writes.length)})</th><td class="mono">${esc(a.declared_writes.join(", "))}</td></tr>
+              <tr><th>Observed Exec Reads (${esc(a.observed_exec_reads.length)})</th><td class="mono">${esc(a.observed_exec_reads.join(", "))}</td></tr>
+              <tr><th>Observed Exec Writes (${esc(a.observed_exec_writes.length)})</th><td class="mono">${esc(a.observed_exec_writes.join(", "))}</td></tr>
+            </tbody>
+          </table>
+        </div>
+      `
+    )
+    .join("");
+
+  container.innerHTML = `
+    ${matrixSectionHtml}
+    <div class="inspector-box">
+      <h3 class="inspector-box-title">
+        <span>Step Admission &amp; Arbitration (${esc(decision.cut_id)})</span>
+        <span class="badge mono">${esc(decision.logical_time_ms)} ms</span>
+      </h3>
+      <div>${esc(decision.summary)}</div>
+      <table class="data-table">
+        <thead>
+          <tr><th>Rank</th><th>Ord</th><th>Candidate</th><th>Disposition</th></tr>
+        </thead>
+        <tbody>${candRows || `<tr><td colspan="4">Genesis cut (no candidates)</td></tr>`}</tbody>
+      </table>
+    </div>
+    ${nativeHtml}
+    ${accessBlocks}
+  `;
+
+  container.querySelectorAll("[data-matrix-pair]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      callbacks?.onSelectMatrixCell?.(btn.getAttribute("data-matrix-pair"));
+    });
+  });
+}
+
+export function renderCompareTab(container, comparison, branches, leftId, rightId, callbacks) {
+  const optionsHtml = (selectedId) =>
+    (branches || [])
+      .map(
+        (b) =>
+          `<option value="${esc(b.worldline_id)}" ${b.worldline_id === selectedId ? "selected" : ""}>${esc(b.worldline_id)} · ${esc(b.label)}</option>`
+      )
+      .join("");
+
+  if (!comparison) {
+    container.innerHTML = `<div class="inspector-box">Select two worldlines to compare.</div>`;
+    return;
+  }
+
+  const fmtTuple = (tuple, isRoot = false) => {
+    if (!tuple) {
+      return "None (identical)";
+    }
+    const [cutIdx, lVal, rVal] = tuple;
+    return `Cut #${cutIdx} — Left: ${isRoot ? shortHex(lVal, 16) : lVal} vs Right: ${isRoot ? shortHex(rVal, 16) : rVal}`;
+  };
+
+  const activationText = comparison.branch_activation_cut
+    ? `${comparison.branch_activation_cut[0]} — ${comparison.branch_activation_cut[1]}`
+    : "None";
+
+  const alignedRowsHtml = (comparison.aligned_rows || [])
+    .map((row) => {
+      const l = row.left;
+      const r = row.right;
+      return `
+        <tr>
+          <td class="mono">#${esc(row.cut_index)}</td>
+          <td>
+            ${
+              l
+                ? `<button type="button" class="btn" style="width:100%;justify-content:flex-start;text-align:left;" data-seek-wl="${esc(comparison.left_worldline_id)}" data-seek-cut="${esc(l.cut_index)}">
+                    <span class="mono">${esc(l.cut_id)}</span> · ${esc(l.summary)}
+                  </button>`
+                : `<span class="brand-subtitle">—</span>`
+            }
+          </td>
+          <td>
+            ${
+              r
+                ? `<button type="button" class="btn" style="width:100%;justify-content:flex-start;text-align:left;" data-seek-wl="${esc(comparison.right_worldline_id)}" data-seek-cut="${esc(r.cut_index)}">
+                    <span class="mono">${esc(r.cut_id)}</span> · ${esc(r.summary)}
+                  </button>`
+                : `<span class="brand-subtitle">—</span>`
+            }
+          </td>
+          <td>${row.equal_roots ? `<span class="badge">Equal Root</span>` : `<span class="badge badge-accent">Diverged</span>`}</td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  container.innerHTML = `
+    <div class="inspector-box" data-testid="compare-summary-box">
+      <h3 class="inspector-box-title"><span>Side-by-Side Worldline Comparison</span></h3>
+      <div class="toolbar-group">
+        <label class="brand-subtitle" for="cmp-left-select">Left</label>
+        <select id="cmp-left-select" data-testid="cmp-left-select" class="select-input">${optionsHtml(leftId)}</select>
+        <label class="brand-subtitle" for="cmp-right-select">Right</label>
+        <select id="cmp-right-select" data-testid="cmp-right-select" class="select-input">${optionsHtml(rightId)}</select>
+      </div>
+      <table class="kv-table">
+        <tbody>
+          <tr><th>Common Ancestor Cut</th><td class="mono" data-testid="cmp-common-cut">${esc(comparison.common_cut_id)} (${esc(shortHex(comparison.common_root_hex, 18))})</td></tr>
+          <tr><th>Branch Activation Step</th><td class="mono" data-testid="cmp-branch-activation">${esc(activationText)}</td></tr>
+          <tr><th>First Changed Input</th><td data-testid="cmp-first-input">${esc(fmtTuple(comparison.first_changed_input))}</td></tr>
+          <tr><th>First Changed Decision</th><td data-testid="cmp-first-decision">${esc(fmtTuple(comparison.first_changed_decision))}</td></tr>
+          <tr><th>First Changed State Root</th><td class="mono" data-testid="cmp-first-root">${esc(fmtTuple(comparison.first_changed_root, true))}</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="inspector-box">
+      <h3 class="inspector-box-title"><span>Aligned History Cuts (from ${esc(comparison.common_cut_id)})</span></h3>
+      <table class="data-table" data-testid="cmp-aligned-table">
+        <thead>
+          <tr><th>Idx</th><th>${esc(comparison.left_worldline_id)}</th><th>${esc(comparison.right_worldline_id)}</th><th>Root</th></tr>
+        </thead>
+        <tbody>${alignedRowsHtml}</tbody>
+      </table>
+    </div>
+  `;
+
+  const leftSel = container.querySelector("#cmp-left-select");
+  const rightSel = container.querySelector("#cmp-right-select");
+  const triggerChange = () => {
+    callbacks?.onChangeComparePair?.(leftSel.value, rightSel.value);
+  };
+  leftSel?.addEventListener("change", triggerChange);
+  rightSel?.addEventListener("change", triggerChange);
+
+  container.querySelectorAll("[data-seek-wl]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const wl = btn.getAttribute("data-seek-wl");
+      const cut = Number(btn.getAttribute("data-seek-cut"));
+      callbacks?.onSeekCut?.(wl, cut);
+    });
+  });
+}
