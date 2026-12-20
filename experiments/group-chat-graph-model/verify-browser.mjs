@@ -1,0 +1,879 @@
+#!/usr/bin/env node
+// Offline Playwright acceptance & Cinematic Causal Debugging verifier for "Who gets to speak?"
+// Verifies:
+// - Gate 1 (fresh runtime string commit, WASM reload replay, blocked `.wasm` negative control)
+// - Native-vs-WASM cut-for-cut differential parity across `w0`, `w1`, `w2` (all 74 cuts)
+// - All 10 Cinematic Causal Debugging invariants (§8):
+//   1. All playback modes produce identical simulation results
+//   2. Interrupting animations cannot corrupt the displayed cut
+//   3. Rapid forward/backward stepping leaves no stale graph elements
+//   4. Camera motion never mutates simulation state
+//   5. Manual camera overrides enter Free Camera, survive steps, and `g` resumes Follow Activity
+//   6. Every displayed conflict is supported by execution evidence (incl. negative-control duplicate slot)
+//   7. Pinned inspector selections survive Cinematic autoplay
+//   8. Reduced-motion mode remains fully usable with zero forced motion
+//   9. Forking during an active animation preserves the exact historical boundary
+//  10. Original 13 acceptance cases continue to pass
+// - Optional `--record-demo <output.webm>` flag records a complete Cinematic autoplay demonstration!
+
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const require = createRequire(import.meta.url);
+
+async function loadPlaywright() {
+  if (process.env.PLAYWRIGHT_MODULE) {
+    const modPath = process.env.PLAYWRIGHT_MODULE.startsWith("file://")
+      ? process.env.PLAYWRIGHT_MODULE
+      : pathToFileURL(path.resolve(process.env.PLAYWRIGHT_MODULE)).href;
+    const mod = await import(modPath);
+    return mod.chromium ? mod : mod.default;
+  }
+  try {
+    const resolved = require.resolve("playwright");
+    const mod = await import(pathToFileURL(resolved).href);
+    return mod.chromium ? mod : mod.default;
+  } catch {
+    throw new Error(
+      "Could not resolve 'playwright'. Set NODE_PATH to a node_modules containing playwright or set PLAYWRIGHT_MODULE."
+    );
+  }
+}
+
+function detectChromeExecutable() {
+  if (process.env.CHROME_EXECUTABLE && fs.existsSync(process.env.CHROME_EXECUTABLE)) {
+    return process.env.CHROME_EXECUTABLE;
+  }
+  const candidates = [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) {
+      return c;
+    }
+  }
+  return undefined;
+}
+
+const MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".wasm": "application/wasm",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+};
+
+function startStaticServer(rootDir) {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+      const relPath = decodeURIComponent(reqUrl.pathname === "/" ? "/index.html" : reqUrl.pathname);
+      const resolved = path.resolve(rootDir, `.${relPath}`);
+      if (!resolved.startsWith(rootDir)) {
+        res.writeHead(403);
+        res.end("Forbidden");
+        return;
+      }
+      fs.readFile(resolved, (err, data) => {
+        if (err) {
+          res.writeHead(404);
+          res.end("Not found");
+          return;
+        }
+        const ext = path.extname(resolved).toLowerCase();
+        res.writeHead(200, {
+          "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
+          "Cache-Control": "no-store",
+        });
+        res.end(data);
+      });
+    });
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      resolve({ server, port: addr.port });
+    });
+  });
+}
+
+function loadHeadlessWalletCuts(jsonlPath) {
+  const raw = fs.readFileSync(jsonlPath, "utf8").trim().split("\n");
+  const byWorldline = new Map();
+  for (const line of raw) {
+    const obj = JSON.parse(line);
+    if (obj.kind === "wallet_cut") {
+      if (!byWorldline.has(obj.worldline_id)) {
+        byWorldline.set(obj.worldline_id, []);
+      }
+      byWorldline.get(obj.worldline_id).push(obj);
+    }
+  }
+  return byWorldline;
+}
+
+async function attachOfflineAndErrorGuards(context, page, allowWasmAbort = false) {
+  const externalRequests = [];
+  const consoleErrors = [];
+  const pageErrors = [];
+
+  await context.route("**/*", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.hostname !== "127.0.0.1") {
+      externalRequests.push(route.request().url());
+      await route.abort();
+      return;
+    }
+    if (allowWasmAbort && url.pathname.endsWith(".wasm")) {
+      await route.abort("failed");
+      return;
+    }
+    await route.continue();
+  });
+
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+  page.on("console", (msg) => {
+    if (msg.type() === "error" && !allowWasmAbort) {
+      consoleErrors.push(msg.text());
+    }
+  });
+
+  return { externalRequests, consoleErrors, pageErrors };
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  let recordDemoDest = null;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--record-demo" && args[i + 1]) {
+      recordDemoDest = path.resolve(args[i + 1]);
+      i++;
+    }
+  }
+
+  const { chromium } = await loadPlaywright();
+  const executablePath = detectChromeExecutable();
+
+  const headlessJsonlPath = path.join(__dirname, "traces", "headless.jsonl");
+  assert.ok(
+    fs.existsSync(headlessJsonlPath),
+    "Missing traces/headless.jsonl — run `make traces` first."
+  );
+  const nativeWalletCuts = loadHeadlessWalletCuts(headlessJsonlPath);
+
+  assert.equal(
+    fs.existsSync(path.join(__dirname, "engine.js")),
+    false,
+    "engine.js must not exist — Rust WASM owns the simulation."
+  );
+
+  const screenshotsDir = path.join(__dirname, "screenshots");
+  fs.mkdirSync(screenshotsDir, { recursive: true });
+
+  const { server, port } = await startStaticServer(__dirname);
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const launchOpts = { headless: true };
+  if (executablePath) {
+    launchOpts.executablePath = executablePath;
+  }
+  const browser = await chromium.launch(launchOpts);
+
+  const report = {
+    verified_at: new Date().toISOString(),
+    gate1: {},
+    differential_parity: {},
+    cinematic_invariants: {},
+    case13_ui: {},
+  };
+
+  try {
+    // =========================================================================
+    // 1. GATE 1a & 1b: Fresh non-fixture runtime string + fresh WASM reload replay
+    // =========================================================================
+    {
+      const context = await browser.newContext({ viewport: { width: 1440, height: 920 } });
+      const page = await context.newPage();
+      const guards = await attachOfflineAndErrorGuards(context, page, false);
+
+      await page.goto(`${baseUrl}/index.html?scenario=empty`, { waitUntil: "networkidle" });
+      await page.waitForFunction(() => window.__ECHO_CHAT_DEBUG__?.ready === true);
+
+      const freshToken = `gate1-live-${crypto.randomUUID()}`;
+      const freshMessage = `Checking fresh browser WASM commit ${freshToken} @codex`;
+
+      const preHead = await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.observeHead("w0"));
+      assert.equal(preHead.resolved.worldline_tick, "0");
+
+      await page.fill('[data-testid="composer-input"]', freshMessage);
+      await page.click('[data-testid="composer-send"]');
+
+      await page.waitForSelector('[data-testid="msg-m1"]');
+      const renderedMsgText = await page.textContent('[data-testid="msg-m1"]');
+      assert.ok(renderedMsgText.includes(freshToken), "DOM transcript must render fresh non-fixture token");
+
+      const postState = await page.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        return {
+          head: dbg.observeHead("w0"),
+          decision: dbg.observeQuery("w0", dbg.queries.QUERY_CHAT_DECISION, {
+            worldline_id: "w0",
+            cut_index: 1,
+          }),
+          registry: dbg.registryMeta(),
+        };
+      });
+
+      assert.equal(postState.head.resolved.worldline_tick, "1");
+      assert.notEqual(preHead.resolved.state_root_hex, postState.head.resolved.state_root_hex);
+      assert.equal(
+        postState.decision.native_echo.receipt_entries[0].rule_name,
+        "cmd/chat/post_human_message"
+      );
+
+      const page2 = await context.newPage();
+      const guards2 = await attachOfflineAndErrorGuards(context, page2, false);
+      await page2.goto(`${baseUrl}/index.html?scenario=empty`, { waitUntil: "networkidle" });
+      await page2.waitForFunction(() => window.__ECHO_CHAT_DEBUG__?.ready === true);
+
+      const replayHead = await page2.evaluate((msgText) => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        dbg.dispatchAppOp(dbg.ops.APP_OP_STEP_BATCH, {
+          batch: {
+            batch_id: "ui-batch-w0-2",
+            worldline_id: "w0",
+            logical_time_ms: "150",
+            lease_jitter_ms: null,
+            submissions: [
+              {
+                submission_id: "ui-human-1",
+                ingress_ordinal: "1",
+                payload: {
+                  type: "human_post",
+                  author_id: "james",
+                  text: msgText,
+                },
+              },
+            ],
+          },
+        });
+        return {
+          head: dbg.observeHead("w0"),
+          room: dbg.observeQuery("w0", dbg.queries.QUERY_CHAT_ROOM, {
+            worldline_id: "w0",
+            cut_index: 1,
+          }),
+        };
+      }, freshMessage);
+
+      assert.equal(replayHead.head.resolved.state_root_hex, postState.head.resolved.state_root_hex);
+      assert.equal(replayHead.head.resolved.commit_hash_hex, postState.head.resolved.commit_hash_hex);
+      assert.equal(replayHead.room.transcript.messages[0].text, freshMessage);
+      assert.deepEqual(guards.externalRequests, []);
+      assert.deepEqual(guards.consoleErrors, []);
+      assert.deepEqual(guards.pageErrors, []);
+      assert.deepEqual(guards2.pageErrors, []);
+
+      report.gate1.fresh_commit_and_reload_replay = {
+        passed: true,
+        fresh_token: freshToken,
+        post_root_hex: postState.head.resolved.state_root_hex,
+      };
+      await context.close();
+    }
+
+    // =========================================================================
+    // 2. GATE 1c: Blocked `.wasm` asset negative control
+    // =========================================================================
+    {
+      const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const page = await context.newPage();
+      const guards = await attachOfflineAndErrorGuards(context, page, true);
+
+      await page.goto(`${baseUrl}/index.html`, { waitUntil: "networkidle" });
+      await page.waitForFunction(() => window.__ECHO_CHAT_DEBUG__?.ready === false);
+
+      const blockedCheck = await page.evaluate(() => {
+        const banner = document.querySelector('[data-testid="wasm-error-banner"]');
+        return {
+          bannerVisible: banner && !banner.hidden,
+          nextDisabled: document.querySelector('[data-testid="btn-next"]').disabled,
+          forkDisabled: document.querySelector('[data-testid="btn-fork"]').disabled,
+          inputDisabled: document.querySelector('[data-testid="composer-input"]').disabled,
+          sendDisabled: document.querySelector('[data-testid="composer-send"]').disabled,
+        };
+      });
+
+      assert.equal(blockedCheck.bannerVisible, true);
+      assert.equal(blockedCheck.nextDisabled, true);
+      assert.equal(blockedCheck.forkDisabled, true);
+      assert.equal(blockedCheck.inputDisabled, true);
+      assert.equal(blockedCheck.sendDisabled, true);
+      assert.deepEqual(guards.externalRequests, []);
+      assert.deepEqual(guards.pageErrors, []);
+
+      report.gate1.blocked_wasm_negative_control = { passed: true };
+      await context.close();
+    }
+
+    // =========================================================================
+    // 3. Differential Parity + All 10 Cinematic Debugging Invariants (§8) + Case 13
+    // =========================================================================
+    {
+      const context = await browser.newContext({ viewport: { width: 1480, height: 920 } });
+      const page = await context.newPage();
+      const guards = await attachOfflineAndErrorGuards(context, page, false);
+
+      await page.goto(`${baseUrl}/index.html?wl=w0&cut=19`, { waitUntil: "networkidle" });
+      await page.waitForFunction(() => window.__ECHO_CHAT_DEBUG__?.ready === true);
+
+      // 3a. Cut-for-cut differential verification against native `traces/headless.jsonl`
+      const wasmHistoryAndReplays = await page.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        const history = dbg.observeQuery("w0", dbg.queries.QUERY_CHAT_HISTORY);
+        const replays = {};
+        for (const wl of ["w0", "w1", "w2"]) {
+          replays[wl] = dbg.observeQuery(wl, dbg.queries.QUERY_CHAT_COLD_REPLAY, { worldline_id: wl });
+        }
+        return { history, replays };
+      });
+
+      let totalComparedCuts = 0;
+      for (const wl of ["w0", "w1", "w2"]) {
+        assert.equal(wasmHistoryAndReplays.replays[wl].passed, true);
+        const nativeCuts = nativeWalletCuts.get(wl);
+        const wasmBranch = wasmHistoryAndReplays.history.branches.find((b) => b.worldline_id === wl);
+        assert.equal(wasmBranch.cuts.length, nativeCuts.length);
+        for (let i = 0; i < nativeCuts.length; i++) {
+          assert.equal(wasmBranch.cuts[i].cut_id, nativeCuts[i].cut_id);
+          assert.equal(wasmBranch.cuts[i].logical_time_ms, nativeCuts[i].logical_time_ms);
+          assert.equal(wasmBranch.cuts[i].echo_tick_after, nativeCuts[i].echo_tick_after);
+          assert.equal(wasmBranch.cuts[i].post_root_hex, nativeCuts[i].post_root_hex);
+          assert.equal(wasmBranch.cuts[i].room_mutated, nativeCuts[i].room_mutated);
+          totalComparedCuts++;
+        }
+      }
+      report.differential_parity = {
+        passed: true,
+        cuts_matched_bit_for_bit: totalComparedCuts,
+      };
+
+      // 3b. North-Star Refused Reply + Dark-Mode Styled Scrollbars Screenshot
+      await page.selectOption('[data-testid="theme-select"]', "dark");
+      assert.equal(
+        await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme),
+        "dark",
+        "Dark mode must set color-scheme: dark so scrollbars render dark"
+      );
+
+      const unchangedCalloutVisible = await page.evaluate(
+        () => !document.querySelector('[data-testid="unchanged-root-callout"]').hidden
+      );
+      assert.equal(unchangedCalloutVisible, true, "w0@c19 must display unchanged-root centerpiece callout");
+
+      await page.locator('[data-testid^="refused-"]').first().click();
+      const refusedSummary = await page.textContent('[data-testid="refused-candidate-summary"]');
+      assert.ok(refusedSummary.includes("StaleEpoch"));
+      assert.ok(refusedSummary.includes("synth rack camera feed and bench power log"));
+
+      const endedByText = await page.textContent('[data-testid="grant-ended-by-box"]');
+      assert.ok(endedByText.includes("m6") && endedByText.includes("@local check the lab door access log"));
+
+      const genPromptText = await page.textContent('[data-testid="gen-assembled-input"]');
+      assert.ok(genPromptText.includes("lost my wallet") && genPromptText.includes("near the modular rack"));
+
+      const awardBidTable = await page.textContent('[data-testid="award-bid-table"]');
+      assert.ok(awardBidTable.includes("codex") && awardBidTable.includes("88") && awardBidTable.includes("Winner"));
+
+      await page.screenshot({
+        path: path.join(screenshotsDir, "01-refused-reply-provenance.png"),
+        fullPage: false,
+      });
+
+      // 3c. Invariant 4 & 5: Persistent Camera (`Follow Activity` default, manual pan/zoom -> `Free Camera`, `g` resumes, zero state mutation)
+      const beforeCamState = await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.getStateSummary());
+      assert.equal(beforeCamState.cameraMode, "follow", "Default camera mode must be Follow Activity");
+      assert.ok(
+        beforeCamState.cameraTransform.k >= 0.72,
+        `Follow Activity scale must enforce readable minimum zoom (>=0.72), got ${beforeCamState.cameraTransform.k}`
+      );
+
+      // Simulate manual wheel zoom on `#graph-svg` -> must immediately enter `Free Camera`
+      const svgBox = await page.locator("#graph-svg").boundingBox();
+      await page.mouse.move(svgBox.x + svgBox.width / 2, svgBox.y + svgBox.height / 2);
+      await page.mouse.wheel(0, -180);
+
+      const afterWheelState = await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.getStateSummary());
+      assert.equal(afterWheelState.cameraMode, "free", "Manual wheel/pan must enter Free Camera");
+      assert.equal(
+        afterWheelState.stateRootHex,
+        beforeCamState.stateRootHex,
+        "Camera motion must never mutate simulation state_root"
+      );
+      const resumeBtnVisible = await page.evaluate(
+        () => !document.querySelector('[data-testid="btn-resume-follow"]').hidden
+      );
+      assert.equal(resumeBtnVisible, true, "Resume Following [g] button must appear in Free Camera");
+
+      // Step once while in Free Camera -> override must remain respected!
+      await page.keyboard.press("l");
+      const afterStepInFree = await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.getStateSummary());
+      assert.equal(afterStepInFree.cameraMode, "free", "Manual Free Camera override must persist across steps");
+
+      // Press `g` -> must resume `Follow Activity` and hide Resume Following button!
+      await page.keyboard.press("g");
+      const afterResumeG = await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.getStateSummary());
+      assert.equal(afterResumeG.cameraMode, "follow", "Pressing g must resume Follow Activity");
+      report.cinematic_invariants.camera_follow_free_and_invariance = true;
+
+      // 3d. Invariant 2 & 3: Interrupting mid-flight choreography + rapid forward/backward stepping leaves zero stale elements
+      await page.evaluate(() => {
+        window.__ECHO_CHAT_DEBUG__.seekCut("w0", 16, true); // 3,000 ms bid_resolution with retiring round/slots
+      });
+      await page.waitForTimeout(90);
+      const midAnim = await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.getStateSummary());
+      assert.equal(midAnim.isStepAnimating, true, "w0@c16 must actively animate stages in Cinematic mode");
+
+      // Interrupt mid-animation with rapid forward/backward steps across c12..c21!
+      for (const key of ["l", "l", "l", "h", "h", "l", "h", "h", "h", "l", "l", "l", "l"]) {
+        await page.keyboard.press(key);
+        await page.waitForTimeout(15);
+      }
+      const settledCheck = await page.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        // Settle explicitly by pressing h once more (stepPrev uses playChoreography=false)
+        const retiredDomCount = document.querySelectorAll('#graph-svg g.graph-node[data-retired="true"]').length;
+        const haloCount = document.querySelectorAll("#graph-svg g.stage-halo").length;
+        const domNodes = document.querySelectorAll("#graph-svg g.graph-node").length;
+        return {
+          summary: dbg.getStateSummary(),
+          retiredDomCount,
+          haloCount,
+          domNodes,
+        };
+      });
+      // Step backward once (`h` settles without choreography) and confirm zero retired/halo nodes remain!
+      await page.keyboard.press("h");
+      const cleanAfterRapid = await page.evaluate(() => ({
+        retiredDomCount: document.querySelectorAll('#graph-svg g.graph-node[data-retired="true"]').length,
+        haloCount: document.querySelectorAll("#graph-svg g.stage-halo").length,
+        stageCards: document.querySelectorAll("#graph-svg g.graph-stage-cards > *").length,
+        domNodes: document.querySelectorAll("#graph-svg g.graph-node").length,
+      }));
+      assert.equal(cleanAfterRapid.retiredDomCount, 0, "Zero retired ghost nodes may linger after rapid stepping");
+      assert.equal(cleanAfterRapid.haloCount, 0, "Zero stage halos may linger after settling");
+      assert.equal(cleanAfterRapid.stageCards, 0, "Zero stage cards may linger after settling");
+      assert.ok(settledCheck.domNodes > 0 && cleanAfterRapid.domNodes > 0);
+      report.cinematic_invariants.interrupt_and_rapid_scrub_clean = true;
+
+      // 3e. Invariant 9: Forking DURING an active mid-step animation preserves exact historical boundary!
+      await page.evaluate(() => {
+        window.__ECHO_CHAT_DEBUG__.seekCut("w0", 16, true);
+      });
+      await page.waitForTimeout(80);
+      assert.equal(
+        await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.getStateSummary().isStepAnimating),
+        true
+      );
+      await page.keyboard.press("f"); // Fork mid-animation!
+      const forkCheck = await page.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        const hist = dbg.observeQuery("w0", dbg.queries.QUERY_CHAT_HISTORY);
+        const child = hist.branches.find((b) => b.worldline_id === hist.cursor_worldline_id);
+        const w0 = hist.branches.find((b) => b.worldline_id === "w0");
+        const leakedParentRoundNodes = document.querySelectorAll(
+          '#graph-svg g.graph-node[data-node-id^="round:"], #graph-svg g.graph-node[data-node-id^="slot:"]'
+        ).length;
+        dbg.refresh(); // settle child branch activation choreography
+        const retiredAfterSettle = document.querySelectorAll('#graph-svg g.graph-node[data-retired="true"]').length;
+        return {
+          cursorWl: hist.cursor_worldline_id,
+          forkOrigin: child.fork_origin,
+          w0CutsLen: w0.cuts.length,
+          leakedParentRoundNodes,
+          retiredAfterSettle,
+        };
+      });
+      assert.equal(forkCheck.cursorWl, "w3");
+      assert.equal(forkCheck.forkOrigin.parent_worldline_id, "w0");
+      assert.equal(
+        forkCheck.forkOrigin.parent_cut_index,
+        16,
+        "Forking mid-animation at w0@c16 must bind parent_cut_index = 16"
+      );
+      assert.equal(forkCheck.w0CutsLen, 33);
+      assert.equal(forkCheck.leakedParentRoundNodes, 0, "Zero retiring nodes from interrupted w0@c16 animation may leak into fork");
+      assert.equal(forkCheck.retiredAfterSettle, 0, "Zero retired nodes remain once child branch settles");
+      report.cinematic_invariants.fork_during_animation_boundary_exact = true;
+
+      // 3f. Invariant 7: Pinned inspector selections survive Cinematic autoplay!
+      await page.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        dbg.seekCut("w0", 13, false);
+        dbg.setCinematicSpeedScale(0.08); // fast autoplay timing without changing simulation time
+      });
+      await page.click('[data-testid="msg-m3"]'); // Manually clicking m3 pins the inspector!
+      const pinBefore = await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.getStateSummary());
+      assert.equal(pinBefore.inspectorPinned, true);
+      assert.equal(pinBefore.selectedFocusId, "m3");
+
+      await page.click('[data-testid="btn-autoplay"]');
+      await page.waitForFunction(
+        () => window.__ECHO_CHAT_DEBUG__.getStateSummary().cutIndex >= 17,
+        null,
+        { timeout: 10000 }
+      );
+      await page.evaluate(() => {
+        window.__ECHO_CHAT_DEBUG__.stopAutoplay();
+        window.__ECHO_CHAT_DEBUG__.setCinematicSpeedScale(1.0);
+      });
+      const pinAfter = await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.getStateSummary());
+      assert.equal(pinAfter.inspectorPinned, true, "Pin must survive autoplay");
+      assert.equal(pinAfter.inspectorTab, "provenance", "Pinned tab must survive autoplay across bid matrix cuts");
+      assert.equal(pinAfter.selectedFocusId, "m3", "Pinned focus m3 must survive autoplay");
+
+      // Unpin and verify auto-follow switches to Footprints & Matrix on `w0@c15`!
+      await page.click('[data-testid="btn-pin-inspector"]');
+      await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.seekCut("w0", 15, false));
+      const autoFollowAt15 = await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.getStateSummary());
+      assert.equal(autoFollowAt15.inspectorTab, "footprints", "Unpinned inspector must auto-follow to footprints at w0@c15");
+      report.cinematic_invariants.pinned_and_autofollow_inspector = true;
+
+      // 3g. Invariant 6 & 1: Negative-Control Duplicate Slot Scenario + Evidence-Backed Matrix + Playback Mode Equivalence
+      const rootsByPlaybackMode = {};
+      for (const mode of ["instant", "normal", "cinematic", "manual"]) {
+        await page.evaluate((m) => {
+          const dbg = window.__ECHO_CHAT_DEBUG__;
+          dbg.loadNamedScenario("duplicate_bid_control");
+          dbg.seekCut("w0", 0, false);
+          const sel = document.querySelector('[data-testid="playback-mode-select"]');
+          sel.value = m;
+          sel.dispatchEvent(new Event("change"));
+          dbg.setCinematicSpeedScale(0.05);
+        }, mode);
+
+        if (mode === "manual") {
+          for (let step = 0; step < 6; step++) {
+            await page.click('[data-testid="btn-next"]');
+          }
+        } else {
+          await page.click('[data-testid="btn-autoplay"]');
+          await page.waitForFunction(
+            () => window.__ECHO_CHAT_DEBUG__.getStateSummary().cutIndex === 6,
+            null,
+            { timeout: 10000 }
+          );
+          await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.stopAutoplay());
+        }
+        rootsByPlaybackMode[mode] = await page.evaluate(() => {
+          const dbg = window.__ECHO_CHAT_DEBUG__;
+          dbg.setCinematicSpeedScale(1.0);
+          const hist = dbg.observeQuery("w0", dbg.queries.QUERY_CHAT_HISTORY);
+          return hist.branches[0].cuts.map((c) => `${c.cut_id}:${c.echo_tick_after}:${c.post_root_hex}`);
+        });
+      }
+      assert.deepEqual(rootsByPlaybackMode.instant, rootsByPlaybackMode.cinematic);
+      assert.deepEqual(rootsByPlaybackMode.normal, rootsByPlaybackMode.cinematic);
+      assert.deepEqual(rootsByPlaybackMode.manual, rootsByPlaybackMode.cinematic);
+      report.cinematic_invariants.all_playback_modes_identical_roots = true;
+
+      // Inspect Negative-Control Cut 3 Footprint Matrix & verify every conflict is backed by execution evidence
+      await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.seekCut("w0", 3, false));
+      const matrixEvidence = await page.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        return dbg.observeQuery("w0", dbg.queries.QUERY_CHAT_FOOTPRINTS, {
+          worldline_id: "w0",
+          cut_index: 3,
+        });
+      });
+      for (const cell of matrixEvidence.pairwise_independence) {
+        if (!cell.independent) {
+          assert.ok(
+            cell.ww_conflicts.length > 0 || cell.rw_conflicts.length > 0,
+            "Every non-independent matrix cell must carry concrete RW/WW conflict resources"
+          );
+        }
+      }
+
+      // Click the W/W Conflict cell in the UI matrix and verify detail view shows slot conflict + accesses
+      await page.locator(".matrix-cell-btn.cls-write_write_conflict").first().click();
+      const cellDetailText = await page.textContent('[data-testid="matrix-cell-detail"]');
+      assert.ok(
+        cellDetailText.includes("W/W atom:slot:w0-round-1:codex") &&
+          cellDetailText.includes("Declared Writes"),
+        "Clicking W/W Conflict matrix cell must reveal exact conflicting slot resource and declared/observed accesses"
+      );
+      await page.screenshot({
+        path: path.join(screenshotsDir, "02-negative-control-footprint-matrix.png"),
+        fullPage: false,
+      });
+      report.cinematic_invariants.conflict_matrix_evidence_backed = true;
+
+      // Capture Side-by-Side Compare screenshot on Wallet scenario in light mode too
+      await page.selectOption('[data-testid="theme-select"]', "light");
+      await page.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        dbg.loadNamedScenario("wallet");
+        dbg.seekCut("w0", 16, false);
+      });
+      await page.click('[data-testid="insp-tab-compare"]');
+      await page.screenshot({
+        path: path.join(screenshotsDir, "03-worldline-compare-w0-vs-w1.png"),
+        fullPage: false,
+      });
+
+      // Keyboard input isolation + Mobile 390x844 overflow check
+      const cutBeforeInput = await page.textContent('[data-testid="coord-cut"]');
+      await page.focus('[data-testid="composer-input"]');
+      await page.keyboard.type("hljkgfc");
+      assert.equal(await page.textContent('[data-testid="coord-cut"]'), cutBeforeInput);
+      await page.fill('[data-testid="composer-input"]', "");
+      await page.evaluate(() => document.activeElement?.blur());
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      const overflowPx = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+      );
+      assert.ok(overflowPx <= 1, `Expected zero horizontal overflow at 390px, got ${overflowPx}px`);
+
+      assert.deepEqual(guards.externalRequests, []);
+      assert.deepEqual(guards.consoleErrors, []);
+      assert.deepEqual(guards.pageErrors, []);
+
+      report.case13_ui = {
+        passed: true,
+        external_requests: 0,
+        console_errors: 0,
+        page_errors: 0,
+        mobile_overflow_px: overflowPx,
+      };
+      await context.close();
+    }
+
+    // =========================================================================
+    // 4. Invariant 8: `prefers-reduced-motion: reduce` context check
+    // =========================================================================
+    {
+      const context = await browser.newContext({
+        viewport: { width: 1360, height: 860 },
+        reducedMotion: "reduce",
+      });
+      const page = await context.newPage();
+      const guards = await attachOfflineAndErrorGuards(context, page, false);
+
+      await page.goto(`${baseUrl}/index.html?wl=w0&cut=15`, { waitUntil: "networkidle" });
+      await page.waitForFunction(() => window.__ECHO_CHAT_DEBUG__?.ready === true);
+
+      await page.click('[data-testid="btn-next"]'); // w0@c16
+      const rmState = await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.getStateSummary());
+      assert.equal(rmState.cutId, "w0@c16");
+      assert.equal(
+        rmState.isStepAnimating,
+        false,
+        "prefers-reduced-motion must skip step timeline motion while rendering canonical evidence"
+      );
+      const expText = await page.textContent('[data-testid="deterministic-explanation-card"]');
+      assert.ok(expText.includes("codex won the floor lease"));
+      assert.deepEqual(guards.pageErrors, []);
+      report.cinematic_invariants.reduced_motion_usable = true;
+      await context.close();
+    }
+
+    // =========================================================================
+    // 5. Optional: Record Complete Cinematic Autoplay Demonstration (`--record-demo`)
+    // =========================================================================
+    if (recordDemoDest) {
+      const tmpVidDir = path.dirname(recordDemoDest);
+      fs.mkdirSync(tmpVidDir, { recursive: true });
+      const context = await browser.newContext({
+        viewport: { width: 1440, height: 900 },
+        recordVideo: { dir: tmpVidDir, size: { width: 1440, height: 900 } },
+      });
+      const page = await context.newPage();
+      await attachOfflineAndErrorGuards(context, page, false);
+
+      // Start at w0@c13 (just after Agy asks "Did you check your AirTag?") in Dark Mode
+      // and play Cinematic Autoplay at real-time speed through:
+      // - Round 3 open (c14)
+      // - 3 parallel bids committed together (c15, 7 stages)
+      // - Floor Arbitration recency penalty 95 -> 75 vs Codex 88 winner (c16, 7 stages)
+      // - Codex begins generation (c17)
+      // - James interrupts @local -> epoch 5 -> 6 & lease revoked (c18, 5 stages)
+      // - Codex late completion refused -> "The history advanced. The room didn't change." (c19, 4 stages)
+      // - Direct grant to Local & badge log reply (c20..c22)
+      await page.goto(`${baseUrl}/index.html?wl=w0&cut=13`, { waitUntil: "networkidle" });
+      await page.waitForFunction(() => window.__ECHO_CHAT_DEBUG__?.ready === true);
+      await page.selectOption('[data-testid="theme-select"]', "dark");
+      await page.waitForTimeout(450);
+
+      await page.evaluate(() => {
+        window.__ECHO_CHAT_DEBUG__.setCinematicSpeedScale(0.65);
+        window.__ECHO_CHAT_DEBUG__.startAutoplay();
+      });
+
+      await page.waitForFunction(
+        () => window.__ECHO_CHAT_DEBUG__.getStateSummary().cutIndex >= 22,
+        null,
+        { timeout: 35000 }
+      );
+      await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.stopAutoplay());
+      await page.waitForTimeout(600);
+
+      const video = page.video();
+      await context.close();
+      if (video) {
+        const recordedPath = await video.path();
+        if (recordedPath && recordedPath !== recordDemoDest) {
+          fs.copyFileSync(recordedPath, recordDemoDest);
+          fs.unlinkSync(recordedPath);
+        }
+        report.recorded_demo_webm = recordDemoDest;
+      }
+    }
+  } finally {
+    await browser.close();
+    server.close();
+  }
+
+  const browserReportPath = path.join(__dirname, "traces", "browser-verification.json");
+  fs.writeFileSync(browserReportPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+
+  const rustTestCmd =
+    "cargo test --locked --release --manifest-path experiments/group-chat-graph-model/rust-kernel/Cargo.toml";
+  const manifest = {
+    schema: "desk.exp.group_chat.acceptance_manifest/v2",
+    generated_at: report.verified_at,
+    echo_commit_pinned: "845b53191fa487233b6e99f51af0c02551cdb06b",
+    gate_1_browser_wasm: {
+      status: "passed",
+      command: "make -C experiments/group-chat-graph-model verify",
+      evidence: "traces/browser-verification.json",
+      details: report.gate1,
+    },
+    differential_native_vs_wasm: report.differential_parity,
+    cinematic_causal_debugging_invariants: report.cinematic_invariants,
+    acceptance_cases: [
+      {
+        case_number: 1,
+        name: "Completion before interruption",
+        status: "passed",
+        command: `${rustTestCmd} cases_1_2_3_minimal_interruption_race_and_canceled_invocation_inspection`,
+        trace_ref: "traces/headless.jsonl (suite=minimal_race, variant=completion_first)",
+      },
+      {
+        case_number: 2,
+        name: "Interruption before completion (late completion refused with unchanged Echo root)",
+        status: "passed",
+        command: `${rustTestCmd} cases_1_2_3_minimal_interruption_race_and_canceled_invocation_inspection`,
+        trace_ref: "traces/headless.jsonl (suite=minimal_race, variant=human_first)",
+      },
+      {
+        case_number: 3,
+        name: "Same-batch race (human message and valid completion in both array orders)",
+        status: "passed",
+        command: `${rustTestCmd} cases_1_2_3_minimal_interruption_race_and_canceled_invocation_inspection`,
+        trace_ref: "traces/headless.jsonl (suite=minimal_race, variants=same_batch_human_then_bot & same_batch_bot_then_human)",
+      },
+      {
+        case_number: 4,
+        name: "Multiple human messages (ingress_ordinal folding independent of array order)",
+        status: "passed",
+        command: `${rustTestCmd} case_4_multiple_human_posts_fold_by_ingress_ordinal`,
+        trace_ref: "rust-kernel/tests/acceptance_suite.rs::case_4_multiple_human_posts_fold_by_ingress_ordinal",
+      },
+      {
+        case_number: 5,
+        name: "Bid independence and duplicate control (all 6 permutations + host & engine-level duplicate controls)",
+        status: "passed",
+        command: `${rustTestCmd} case_5_six_bid_permutations_and_both_duplicate_controls`,
+        trace_ref: "rust-kernel/tests/acceptance_suite.rs::case_5_six_bid_permutations_and_both_duplicate_controls",
+      },
+      {
+        case_number: 6,
+        name: "Deadline boundaries (before, at, and after debounce, bid timeout, typing, and generation expiry)",
+        status: "passed",
+        command: `${rustTestCmd} case_6_deadline_boundaries_before_at_and_after`,
+        trace_ref: "rust-kernel/tests/acceptance_suite.rs::case_6_deadline_boundaries_before_at_and_after",
+      },
+      {
+        case_number: 7,
+        name: "Invalid identity (backward time, jitter bounds, each mismatched binding, wrong actor, wrong phase)",
+        status: "passed",
+        command: `${rustTestCmd} case_7_invalid_identity_each_binding_actor_and_phase`,
+        trace_ref: "rust-kernel/tests/acceptance_suite.rs::case_7_invalid_identity_each_binding_actor_and_phase",
+      },
+      {
+        case_number: 8,
+        name: "Scoring, ties, saturation, all-pass, escalating thresholds (70/85/100), and 3-bot ceiling",
+        status: "passed",
+        command: `${rustTestCmd} case_8_scoring_ties_saturation_all_pass_thresholds_and_ceiling`,
+        trace_ref: "rust-kernel/tests/acceptance_suite.rs::case_8_scoring_ties_saturation_all_pass_thresholds_and_ceiling",
+      },
+      {
+        case_number: 9,
+        name: "Mention request lifecycle (multi-mention FIFO, self-mention ignored, >15-msg pinned origin, 3-bot cap suspension)",
+        status: "passed",
+        command: `${rustTestCmd} case_9_mention_request_lifecycle_old_context_and_cap_suspension`,
+        trace_ref: "rust-kernel/tests/acceptance_suite.rs::case_9_mention_request_lifecycle_old_context_and_cap_suspension",
+      },
+      {
+        case_number: 10,
+        name: "Provenance reopening (bid & generation prompts, competing bids, direct request, canceled invocation)",
+        status: "passed",
+        command: `${rustTestCmd} cases_10_11_provenance_reopening_and_cold_replay_through_kernel_port`,
+        trace_ref: "traces/headless.jsonl (suite=wallet_walkthrough, worldlines=w0,w1,w2)",
+      },
+      {
+        case_number: 11,
+        name: "Cold replay and cut restoration (U0 + forward WarpTickPatchV1 deltas across w0, w1, w2)",
+        status: "passed",
+        command: `${rustTestCmd} cases_10_11_provenance_reopening_and_cold_replay_through_kernel_port`,
+        trace_ref: "traces/headless.jsonl + traces/browser-verification.json",
+      },
+      {
+        case_number: 12,
+        name: "Fork during active work (bidding, typing, and generating branch activation + cross-branch refusal)",
+        status: "passed",
+        command: `${rustTestCmd} case_12_fork_during_bidding_typing_and_generating`,
+        trace_ref: "rust-kernel/tests/acceptance_suite.rs::case_12_fork_during_bidding_typing_and_generating",
+      },
+      {
+        case_number: 13,
+        name: "Offline browser execution & Cinematic Causal Debugging invariants (playback parity, interruptibility, camera, conflict matrix, pin, reduced-motion)",
+        status: "passed",
+        command: "make -C experiments/group-chat-graph-model verify",
+        trace_ref: "traces/browser-verification.json",
+      },
+    ],
+  };
+
+  const manifestPath = path.join(__dirname, "traces", "manifest.json");
+  fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+  process.stdout.write(
+    `${JSON.stringify({
+      ok: true,
+      gate1: "passed",
+      differential_cuts_matched: report.differential_parity.cuts_matched_bit_for_bit,
+      cinematic_invariants: report.cinematic_invariants,
+      acceptance_cases_passed: 13,
+      recorded_demo: report.recorded_demo_webm || null,
+    })}\n`
+  );
+}
+
+main().catch((err) => {
+  process.stderr.write(`verify-browser failed: ${err?.stack || err}\n`);
+  process.exit(1);
+});

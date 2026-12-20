@@ -1,0 +1,28 @@
+[package]
+name = "group-chat-kernel"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "headless"
+path = "src/bin/headless.rs"
+
+[dependencies]
+blake3 = { version = "1.0", default-features = false }
+echo-edict-canonical = { git = "https://github.com/flyingrobots/echo.git", rev = "845b53191fa487233b6e99f51af0c02551cdb06b", default-features = false }
+echo-wasm-abi = { git = "https://github.com/flyingrobots/echo.git", rev = "845b53191fa487233b6e99f51af0c02551cdb06b", default-features = false, features = ["std"] }
+hex = { version = "0.4", default-features = false, features = ["alloc"] }
+js-sys = "=0.3.107"
+serde = { version = "1.0", default-features = false, features = ["alloc", "derive"] }
+serde_json = { version = "1.0", default-features = false, features = ["alloc", "std"] }
+warp-core = { git = "https://github.com/flyingrobots/echo.git", rev = "845b53191fa487233b6e99f51af0c02551cdb06b", default-features = false, features = ["native_rule_bootstrap", "footprint_enforce_release"] }
+warp-wasm = { git = "https://github.com/flyingrobots/echo.git", rev = "845b53191fa487233b6e99f51af0c02551cdb06b", default-features = false, features = ["engine"] }
+wasm-bindgen = "=0.2.130"
+
+[workspace]

@@ -1,0 +1,7 @@
+rust-kernel/target/
+pkg/
+vendor/
+node_modules/
+screenshots/
+traces/
+recordings/
