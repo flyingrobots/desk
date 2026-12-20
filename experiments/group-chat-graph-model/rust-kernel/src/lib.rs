@@ -9,6 +9,8 @@
 
 /// Room-boundary validation, 5-rank race arbitration, and `Engine::commit_with_state` driver.
 pub mod admission;
+/// Pure versioned domain observation law `derive_floor_award` and canonical CBOR request bindings.
+pub mod award_law;
 /// Genesis room graph bootstrap, rule installation, and deterministic ID allocator.
 pub mod bootstrap;
 /// Canonical `edict.canonical-cbor/v1` room node attachments.
