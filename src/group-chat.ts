@@ -63,6 +63,9 @@ export interface GroupChatCallbacks {
   onTypingIndicator?(agentId: string, typing: boolean): void;
   onPostMessage?(agentId: string, reply: string): void;
   onBidFailures?(failures: readonly { readonly id: string; readonly error: string }[]): void;
+  onGenerateFailure?(agentId: string, error: string): void;
+  onEvaluationStarted?(): void;
+  onRoundSettled?(): void;
 }
 
 export interface GroupChatRoomOptions {
@@ -190,30 +193,75 @@ function cleanBidReason(raw: string | undefined): string | undefined {
   return trimmed === '' ? undefined : trimmed.slice(0, 80);
 }
 
+function extractBalancedLeadingJsonObject(text: string): string | null {
+  if (!text.startsWith('{')) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return text.slice(0, index + 1);
+      }
+    }
+  }
+  return null;
+}
+
+function tryParseJsonBidObject(candidate: string): FloorBid | null {
+  try {
+    const parsed: unknown = JSON.parse(candidate);
+    if (!isRecord(parsed)) return null;
+    if (parsed['pass'] === true) return { pass: true, score: 0 };
+    const numeric = parsed['score'];
+    if (typeof numeric === 'number' && Number.isFinite(numeric)) {
+      const reason = typeof parsed['reason'] === 'string' ? cleanBidReason(parsed['reason']) : undefined;
+      return {
+        pass: false,
+        score: clampBidScore(numeric),
+        ...(reason !== undefined ? { reason } : {}),
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export function parseFloorBid(raw: string): FloorBid {
   const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/giu, '').trim();
   if (withoutThink === '') return { pass: true, score: 0 };
 
-  const jsonMatch = /\{[\s\S]*\}/u.exec(withoutThink);
-  if (withoutThink.startsWith('{') || (jsonMatch !== null && withoutThink.startsWith('```'))) {
-    try {
-      const candidate = withoutThink.startsWith('{') ? withoutThink : (jsonMatch?.[0] ?? '');
-      const parsed: unknown = JSON.parse(candidate);
-      if (isRecord(parsed)) {
-        if (parsed['pass'] === true) return { pass: true, score: 0 };
-        const numeric = parsed['score'];
-        if (typeof numeric === 'number' && Number.isFinite(numeric)) {
-          const reason = typeof parsed['reason'] === 'string' ? cleanBidReason(parsed['reason']) : undefined;
-          return {
-            pass: false,
-            score: clampBidScore(numeric),
-            ...(reason !== undefined ? { reason } : {}),
-          };
-        }
-      }
-    } catch {
-      // Fall through to line parsers.
+  const fencedBlockRegex = /```(?:json)?\s*([\s\S]*?)```/giu;
+  let fencedMatch: RegExpExecArray | null;
+  while ((fencedMatch = fencedBlockRegex.exec(withoutThink)) !== null) {
+    const body = fencedMatch[1]?.trim() ?? '';
+    if (body !== '') {
+      const parsedFenced = tryParseJsonBidObject(body);
+      if (parsedFenced !== null) return parsedFenced;
     }
+  }
+
+  const leadingObject = extractBalancedLeadingJsonObject(withoutThink);
+  if (leadingObject !== null) {
+    const parsedLeading = tryParseJsonBidObject(leadingObject);
+    if (parsedLeading !== null) return parsedLeading;
   }
 
   const lines = withoutThink
@@ -247,7 +295,11 @@ export function parseFloorBid(raw: string): FloorBid {
   }
 
   const firstLine = lines[0]?.replace(/`+|\*\*+/gu, '') ?? '';
-  if (firstLine === '' || /^\[?PASS\]?(?:\b|\s|$)/iu.test(firstLine)) {
+  if (
+    firstLine === ''
+    || /^\[?PASS\]?(?:\b|\s|$)/iu.test(firstLine)
+    || /\b(?:i\s+will\s+pass|i\s+pass|passing)\b/iu.test(firstLine)
+  ) {
     return { pass: true, score: 0 };
   }
 
@@ -262,15 +314,30 @@ export function parseFloorBid(raw: string): FloorBid {
     };
   }
 
-  const numericLead = /^\[?(-?\d+(?:\.\d+)?)\s*(?:\/\s*10)?\]?(?:$|[\s:=-]+(.*)$)/u.exec(firstLine);
-  if (numericLead !== null) {
-    const score = clampBidScore(Number(numericLead[1]));
-    const reason = cleanBidReason(numericLead[2]);
-    return {
-      pass: false,
-      score,
-      ...(reason !== undefined ? { reason } : {}),
-    };
+  if (!/^\d{4}-\d{2}/u.test(firstLine)) {
+    const slashTenLead = /^\[?(-?\d+(?:\.\d+)?)\s*\/\s*10\]?(?:$|[\s:=-]+(.*)$)/u.exec(firstLine);
+    if (slashTenLead !== null) {
+      const score = clampBidScore(Number(slashTenLead[1]));
+      const reason = cleanBidReason(slashTenLead[2]);
+      return {
+        pass: false,
+        score,
+        ...(reason !== undefined ? { reason } : {}),
+      };
+    }
+
+    const numericLead = /^\[?(-?\d+(?:\.\d+)?)\]?(?:$|\s*[:=—–-]\s*(.*)$)/u.exec(firstLine);
+    if (numericLead !== null) {
+      const numeric = Number(numericLead[1]);
+      if (Number.isFinite(numeric) && numeric >= 0 && numeric <= 10) {
+        const reason = cleanBidReason(numericLead[2]);
+        return {
+          pass: false,
+          score: clampBidScore(numeric),
+          ...(reason !== undefined ? { reason } : {}),
+        };
+      }
+    }
   }
 
   const legacyHand = /^(?:\[HAND\]|HAND(?=\s|:|-|$))(?:[\s:=-]+(.*))?$/iu.exec(firstLine);
@@ -481,6 +548,7 @@ export class GroupChatRoom {
   private typingAgentId: string | null = null;
   private botDebounceHeld = false;
   private heldBotDebounceEpoch: number | null = null;
+  private readonly attemptedInCurrentBurst = new Set<string>();
   private phase: 'idle' | 'debouncing' | 'evaluating' | 'typing' | 'generating' = 'idle';
 
   constructor(options: GroupChatRoomOptions) {
@@ -555,6 +623,7 @@ export class GroupChatRoom {
   stop(): void {
     this.currentEpoch += 1;
     this.botDebounceHeld = false;
+    this.attemptedInCurrentBurst.clear();
     this.cancelInFlight();
     this.phase = 'idle';
   }
@@ -566,6 +635,7 @@ export class GroupChatRoom {
     this.currentEpoch += 1;
     if (msg.sender.isHuman) {
       this.botDebounceHeld = false;
+      this.attemptedInCurrentBurst.clear();
     }
     this.cancelInFlight();
 
@@ -605,14 +675,37 @@ export class GroupChatRoom {
     });
   }
 
+  private scheduleBotContinuation(expectedEpoch: number): void {
+    if (this.currentEpoch !== expectedEpoch) return;
+    this.phase = 'debouncing';
+    if (this.botDebounceHeld) {
+      this.heldBotDebounceEpoch = expectedEpoch;
+      return;
+    }
+    this.debounceTimer = this.scheduler.setTimer(DEBOUNCE_BOT_MS, () => {
+      this.debounceTimer = null;
+      void this.evaluateFloor(expectedEpoch);
+    });
+  }
+
+  private settleIdle(expectedEpoch: number): void {
+    if (this.currentEpoch !== expectedEpoch) return;
+    this.activeAbort = null;
+    this.phase = 'idle';
+    this.callbacks?.onRoundSettled?.();
+  }
+
   private async evaluateFloor(expectedEpoch: number): Promise<void> {
     if (this.currentEpoch !== expectedEpoch) return;
 
     const roomAgents = this.getAgents();
     if (roomAgents.length === 0) {
-      this.phase = 'idle';
+      this.settleIdle(expectedEpoch);
       return;
     }
+
+    this.callbacks?.onEvaluationStarted?.();
+    if (this.currentEpoch !== expectedEpoch) return;
 
     const controller = new AbortController();
     this.activeAbort = controller;
@@ -624,28 +717,25 @@ export class GroupChatRoom {
     // 1. Deterministic @mention override (skip bidding).
     const mentioned = extractMentionsSinceLastBotTurn(recentWindow, agentIds);
     if (mentioned.yieldToHuman) {
-      if (this.currentEpoch === expectedEpoch) {
-        this.activeAbort = null;
-        this.phase = 'idle';
-      }
+      this.settleIdle(expectedEpoch);
       return;
     }
 
     let selected: readonly string[];
     let isMentioned = false;
     if (mentioned.agents.length > 0) {
-      selected = mentioned.agents;
+      selected = mentioned.agents.filter((id) => !this.attemptedInCurrentBurst.has(id.toLowerCase()));
       isMentioned = true;
     } else {
       // 2. Floor selection via parallel [PASS] / 0..10 bidding.
       selected = await this.selectViaBidding(roomAgents, recentWindow, signal, expectedEpoch);
     }
 
-    if (signal.aborted || this.currentEpoch !== expectedEpoch || selected.length === 0) {
-      if (this.currentEpoch === expectedEpoch) {
-        this.activeAbort = null;
-        this.phase = 'idle';
-      }
+    if (signal.aborted || this.currentEpoch !== expectedEpoch) {
+      return;
+    }
+    if (selected.length === 0) {
+      this.settleIdle(expectedEpoch);
       return;
     }
 
@@ -653,10 +743,7 @@ export class GroupChatRoom {
     const nextAgentId = selected[0];
     const nextAgent = roomAgents.find((agent) => agent.id === nextAgentId);
     if (nextAgent === undefined) {
-      if (this.currentEpoch === expectedEpoch) {
-        this.activeAbort = null;
-        this.phase = 'idle';
-      }
+      this.settleIdle(expectedEpoch);
       return;
     }
     await this.generateAndPost(nextAgent, expectedEpoch, signal, isMentioned);
@@ -728,9 +815,17 @@ export class GroupChatRoom {
     // 2. Generate reply (abortable mid-stream).
     this.phase = 'generating';
     const historySnapshot = this.historyList.slice();
-    let reply: GeneratedReply | null;
+    let reply: GeneratedReply | null = null;
     try {
       reply = await agent.generate(historySnapshot, signal, { mentioned: isMentioned });
+    } catch (error: unknown) {
+      reply = null;
+      if (!signal.aborted && this.currentEpoch === expectedEpoch) {
+        this.callbacks?.onGenerateFailure?.(
+          agent.id,
+          error instanceof Error ? error.message : 'Generation request failed.',
+        );
+      }
     } finally {
       if (this.typingAgentId === agent.id) {
         this.typingAgentId = null;
@@ -745,7 +840,18 @@ export class GroupChatRoom {
 
     this.activeAbort = null;
     if (reply === null || reply.declined) {
-      this.phase = 'idle';
+      this.attemptedInCurrentBurst.add(agent.id.toLowerCase());
+      if (isMentioned) {
+        const recentWindow = this.historyList.slice(-RECENT_WINDOW_SIZE);
+        const agentIds = this.getAgents().map((candidate) => candidate.id);
+        const mentioned = extractMentionsSinceLastBotTurn(recentWindow, agentIds);
+        const remaining = mentioned.agents.filter((id) => !this.attemptedInCurrentBurst.has(id.toLowerCase()));
+        if (!mentioned.yieldToHuman && remaining.length > 0) {
+          this.scheduleBotContinuation(expectedEpoch);
+          return;
+        }
+      }
+      this.settleIdle(expectedEpoch);
       return;
     }
 

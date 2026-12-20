@@ -44,6 +44,7 @@ export interface Agents {
     signal?: AbortSignal,
   ): Promise<AgentBidResult>;
   recordUserTurn?(prompt: string, agent?: string, turnId?: string): Promise<string>;
+  abandonRecordedTurn?(turnId?: string): void;
 }
 
 export interface AgentRun {

@@ -182,6 +182,8 @@ export function createDeskApp(
   let currentBurstTurnId: string | undefined;
   let pendingTurnChain: Promise<string | undefined> = Promise.resolve(undefined);
   let burstMessages = new Set<RoomMessage>();
+  let activeBurstMessages: RoomMessage[] = [];
+  let burstWindowOpen = false;
   const presentedReplies = new Set<string>();
 
   function configuredAgent(profile: AgentProfile, settings: SettingsPanel): AgentProfile {
@@ -216,7 +218,7 @@ export function createDeskApp(
       await pendingTurnChain;
       if (signal.aborted || agents === undefined) return null;
       const expectedEpoch = room.epoch;
-      const burst = latestHumanBurst(history);
+      const burst = activeBurstMessages.length > 0 ? activeBurstMessages : latestHumanBurst(history);
       const prompt = burst.map((entry) => entry.text).join('\n');
       emitFromRoom({ type: 'floor.agent.started', epoch: expectedEpoch, id: profile.id });
       return await new Promise<GeneratedReply | null>((resolve) => {
@@ -338,11 +340,26 @@ export function createDeskApp(
     scheduler: roomScheduler,
     random: roomRandom,
     callbacks: {
+      onEvaluationStarted() {
+        burstWindowOpen = false;
+      },
+      onRoundSettled() {
+        burstWindowOpen = false;
+        agents?.abandonRecordedTurn?.(currentBurstTurnId);
+      },
       onTypingIndicator(agentId, typing) {
         emitFromRoom({ type: 'floor.typing', epoch: room.epoch, id: agentId, typing });
       },
       onBidFailures(failures) {
         emitFromRoom({ type: 'floor.bid.failures', epoch: room.epoch, failures });
+      },
+      onGenerateFailure(agentId, error) {
+        emitFromRoom({
+          type: 'floor.agent.ended',
+          epoch: room.epoch,
+          id: agentId,
+          event: { type: 'agent.ended', error },
+        });
       },
       onPostMessage(agentId, replyText) {
         const epoch = room.epoch;
@@ -375,6 +392,12 @@ export function createDeskApp(
     activeToolAgent?.dispose();
     activeToolAgent = undefined;
     room.stop();
+    agents?.abandonRecordedTurn?.(currentBurstTurnId);
+    burstWindowOpen = false;
+    activeBurstMessages = [];
+    burstMessages = new Set<RoomMessage>();
+    currentBurstTurnId = undefined;
+    pendingTurnChain = Promise.resolve(undefined);
     presentedReplies.clear();
     speechLifetime.abort();
     speechLifetime = new AbortController();
@@ -633,12 +656,13 @@ export function createDeskApp(
       if (submitted === undefined) return { type: 'agent.ended', error: 'Rust declined the prompt.' };
       if (clearDraft) engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
 
-      const lastEntry = room.history.at(-1);
-      const continuesBurst = lastEntry !== undefined && lastEntry.sender.isHuman;
+      const continuesBurst = burstWindowOpen;
       if (!continuesBurst) {
         currentBurstTurnId = undefined;
         pendingTurnChain = Promise.resolve(undefined);
         burstMessages = new Set<RoomMessage>();
+        activeBurstMessages = [];
+        burstWindowOpen = true;
       }
       if (agents.recordUserTurn !== undefined) {
         const record = agents.recordUserTurn;
@@ -659,6 +683,7 @@ export function createDeskApp(
         ...(currentBurstTurnId !== undefined ? { turnId: currentBurstTurnId } : {}),
       };
       burstMessages.add(message);
+      activeBurstMessages.push(message);
       room.onMessage(message);
       return submitted;
     };

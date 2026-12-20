@@ -18,7 +18,7 @@ Once it's running, you can test the composer even before adding an agent profile
 
 1. Press `i` and type a draft.
 2. Press `Esc` to close the prompt, then `i` again to bring your text back.
-3. Press `Enter` in the prompt to submit a message to the room (once profiles are configured in `~/.config/desk/agents.json`, all room agents join the group chat automatically).
+3. Press `Enter` in the prompt to submit your draft. With zero profiles configured, Desk flashes the submitted draft in the workspace; once at least one agent profile is configured in `~/.config/desk/agents.json`, all room agents join the persistent group chat automatically and log turns to `~/.local/state/desk/chat.jsonl`.
 4. Press `Ctrl+C` to quit.
 
 ## Where to go next

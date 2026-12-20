@@ -324,10 +324,10 @@ function startChatAgent(
   tools: PureTools,
   capture?: CaptureInvocation,
   sessionNonce?: string,
-  consumeRecordedTurn?: () => string | undefined,
+  consumeRecordedTurn?: (prompt: string) => string | undefined,
 ): Agents['start'] {
   return (profile, prompt, emit, priorTurn, required = false) => {
-    const preRecordedTurn = consumeRecordedTurn?.();
+    const preRecordedTurn = priorTurn === undefined ? consumeRecordedTurn?.(prompt) : undefined;
     const turn = priorTurn ?? preRecordedTurn ?? randomUUID();
     const userAlreadyRecorded = priorTurn !== undefined || preRecordedTurn !== undefined;
     const agent = profile.id;
@@ -648,18 +648,28 @@ export async function openAgents(
 ): Promise<Agents> {
   const tools = openPureTools(emitTick);
   const logPath = chatLogPath();
-  let latestRecordedTurn: string | undefined;
-  const start = startChatAgent(logPath, tools, capture, options?.sessionNonce, () => {
-    const turn = latestRecordedTurn;
-    latestRecordedTurn = undefined;
-    return turn;
+  let pendingRecorded: { readonly turn: string; readonly prompt: string } | undefined;
+  const start = startChatAgent(logPath, tools, capture, options?.sessionNonce, (prompt) => {
+    const current = pendingRecorded;
+    pendingRecorded = undefined;
+    return current !== undefined && current.prompt === prompt ? current.turn : undefined;
   });
   const bid = bidChatAgent(logPath);
   const recordUserTurn: NonNullable<Agents['recordUserTurn']> = async (prompt, agent = 'floor', turnId) => {
     const turn = turnId ?? randomUUID();
-    latestRecordedTurn = turn;
+    pendingRecorded = {
+      turn,
+      prompt: pendingRecorded !== undefined && pendingRecorded.turn === turn
+        ? `${pendingRecorded.prompt}\n${prompt}`
+        : prompt,
+    };
     await appendChatMessage(logPath, { turn, role: 'user', agent, text: prompt });
     return turn;
+  };
+  const abandonRecordedTurn: NonNullable<Agents['abandonRecordedTurn']> = (turnId) => {
+    if (turnId === undefined || pendingRecorded?.turn === turnId) {
+      pendingRecorded = undefined;
+    }
   };
   const toolShelf = () => tools.shelf();
   const xdg = process.env['XDG_CONFIG_HOME'];
@@ -669,19 +679,39 @@ export async function openAgents(
   try {
     const config: unknown = JSON.parse(await readFile(path, 'utf8'));
     const profiles = await Promise.all(parseAgentProfiles(config).map(discoverOpenAiModels));
-    const defaultAgent = isObject(config) ? config['defaultAgent'] : undefined;
-    if (defaultAgent !== undefined && (typeof defaultAgent !== 'string' || !profiles.some(({ id }) => id === defaultAgent))) {
-      throw new Error('defaultAgent must name a configured profile.');
+    const rawDefaultAgent = isObject(config) ? config['defaultAgent'] : undefined;
+    let validDefaultAgent: string | undefined;
+    let staleDefaultWarning: string | undefined;
+    if (rawDefaultAgent !== undefined) {
+      if (typeof rawDefaultAgent === 'string' && profiles.some(({ id }) => id === rawDefaultAgent)) {
+        validDefaultAgent = rawDefaultAgent;
+      } else {
+        staleDefaultWarning = 'Agent configuration: defaultAgent must name a configured profile; ignoring stale defaultAgent.';
+      }
     }
-    const agents = { profiles, start, bid, recordUserTurn, project: tools.project, toolShelf, ...(defaultAgent ? { defaultAgent } : {}) };
+    const agents: Agents = {
+      profiles,
+      start,
+      bid,
+      recordUserTurn,
+      abandonRecordedTurn,
+      project: tools.project,
+      toolShelf,
+      ...(validDefaultAgent !== undefined ? { defaultAgent: validDefaultAgent } : {}),
+      ...(staleDefaultWarning !== undefined ? { configError: staleDefaultWarning } : {}),
+    };
     try {
       await syncKittensToWarp(profiles, tools.project, randomUUID());
       return agents;
     } catch (error) {
-      return { ...agents, configError: 'Kitten sync failed. ' + (error instanceof Error ? error.message : 'Project unavailable.') };
+      const syncWarning = 'Kitten sync failed. ' + (error instanceof Error ? error.message : 'Project unavailable.');
+      return {
+        ...agents,
+        configError: staleDefaultWarning !== undefined ? `${staleDefaultWarning} ${syncWarning}` : syncWarning,
+      };
     }
   } catch (error) {
-    if (configured === undefined && isObject(error) && error['code'] === 'ENOENT') return { profiles: [], start, bid, recordUserTurn, project: tools.project, toolShelf };
-    return { profiles: [], start, bid, recordUserTurn, project: tools.project, toolShelf, configError: `Agent configuration: ${error instanceof Error ? error.message : 'unavailable'}` };
+    if (configured === undefined && isObject(error) && error['code'] === 'ENOENT') return { profiles: [], start, bid, recordUserTurn, abandonRecordedTurn, project: tools.project, toolShelf };
+    return { profiles: [], start, bid, recordUserTurn, abandonRecordedTurn, project: tools.project, toolShelf, configError: `Agent configuration: ${error instanceof Error ? error.message : 'unavailable'}` };
   }
 }

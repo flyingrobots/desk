@@ -993,10 +993,7 @@ test('Unreadable saved Studio track preserves conversational reply, speech, and 
   assert.ok(runtime.model.notifications.items.some(item => item.title === 'Studio playback failed'));
 });
 
-test(
-  'openAgents does not hijack standalone start() turns after unanswered recordUserTurn and preserves valid profiles on stale defaultAgent (P-9b, R-13)',
-  { skip: 'RED: Baker Street R-4 & R-13 (F-5, F-13)' },
-  async (t) => {
+test('openAgents does not hijack standalone start() turns after unanswered recordUserTurn and preserves valid profiles on stale defaultAgent (P-9b, R-13)', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'desk-turn-hijack-'));
   const config = join(root, 'agents.json');
   const log = join(root, 'chat.jsonl');
@@ -1043,7 +1040,7 @@ test(
 
   const entries = (await readFile(log, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
   const promptBUser = entries.find((e) => e.role === 'user' && e.text === 'standalone prompt B');
-  const promptBReply = entries.find((e) => e.role === 'assistant' && e.text === 'standalone reply');
+  const promptBReply = entries.find((e) => e.role === 'assistant' && e.text.trim() === 'standalone reply');
   assert.ok(promptBUser !== undefined, 'standalone prompt B must be recorded as a user message in chat.jsonl');
   assert.equal(promptBUser.turn, standaloneTurnId);
   assert.equal(promptBReply?.turn, standaloneTurnId);

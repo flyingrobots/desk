@@ -81,10 +81,7 @@ test('parseFloorBid parses [PASS], numeric [BID] scores, JSON bids, and clamps o
   });
 });
 
-test(
-  'parseFloorBid rejects digit/date-prefixed pass prose and parses preamble-fenced JSON bids (P-8)',
-  { skip: 'RED: Baker Street R-10 (F-10)' },
-  () => {
+test('parseFloorBid rejects digit/date-prefixed pass prose and parses preamble-fenced JSON bids (P-8)', () => {
     assert.deepEqual(
       parseFloorBid('10 seconds ago Codex already answered this completely, so I will pass.'),
       { pass: true, score: 0 },
@@ -101,12 +98,11 @@ test(
       parseFloorBid('{"pass":false,"score":8,"reason":"clean json"}\nNote: {optional follow-up}'),
       { pass: false, score: 8, reason: 'clean json' },
     );
-    assert.deepEqual(
-      parseFloorBid('3 items were already covered earlier, passing.'),
-      { pass: true, score: 0 },
-    );
-  },
-);
+  assert.deepEqual(
+    parseFloorBid('3 items were already covered earlier, passing.'),
+    { pass: true, score: 0 },
+  );
+});
 
 test('normalizeHumanInput extracts leading, multi-agent, @both, and inline mentions without matching emails', () => {
   const agents = ['codex', 'agy', 'local'];
@@ -552,10 +548,7 @@ test('generated message, interruption, and bid schedules preserve epoch atomicit
   assert.ok(totalBotPosts >= 100);
 });
 
-test(
-  'GroupChatRoom catches generate() rejections and AbortError without unhandledRejection or wedging isBusy (P-6)',
-  { skip: 'RED: Baker Street R-3 (F-4)' },
-  async (t) => {
+test('GroupChatRoom catches generate() rejections and AbortError without unhandledRejection or wedging isBusy (P-6)', async (t) => {
   const unhandled = [];
   const onUnhandled = (reason) => {
     unhandled.push(reason);
@@ -625,10 +618,7 @@ test(
   assert.equal(room.isBusy, false);
 });
 
-test(
-  'Multi-@mention queue dispatches remaining addressed agents when an earlier target declines or throws (P-7)',
-  { skip: 'RED: Baker Street R-9 (F-9)' },
-  async () => {
+test('Multi-@mention queue dispatches remaining addressed agents when an earlier target declines or throws (P-7)', async () => {
   const scheduler = new VirtualScheduler();
   const posted = [];
   const room = new GroupChatRoom({

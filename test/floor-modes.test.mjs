@@ -910,10 +910,7 @@ test('Explicit @agent addressing skips bidding on the addressed turn and opens f
   assert.equal(bids.length, 3);
 });
 
-test(
-  'Ctrl+X cancellation and all-[PASS] rounds do not bleed text or turnIds into later turns, and @both continues after first failure (P-7, P-9)',
-  { skip: 'RED: Baker Street R-4 & R-9 (F-5, F-9)' },
-  async (t) => {
+test('Ctrl+X cancellation and all-[PASS] rounds do not bleed text or turnIds into later turns, and @both continues after first failure (P-7, P-9)', async (t) => {
   const ctx = initDefaultContext();
   const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
   let roundMode = 'normal';
