@@ -30,6 +30,10 @@ pub const FLOOR_AWARD_LAW_V1: &str = "desk.exp.derive_floor_award/v1";
 pub const DIRECTOR_REQUEST_BINDING_SCHEMA_V1: &str = "desk.exp.director_request_binding/v1";
 /// Canonical schema version string for [`BoundFloorAwardEnvelopeV1`].
 pub const BOUND_FLOOR_AWARD_ENVELOPE_SCHEMA_V1: &str = "desk.exp.bound_floor_award_envelope/v1";
+/// Canonical generated-contract rule name for `OP_RESOLVE_BIDS` (`0x4348_0004` = `1128792068`)
+/// when installed through `TrustedRuntimeHost::register_contract_package` (`A.1.2`).
+pub const CONTRACT_CMD_RESOLVE_BIDS: &str =
+    "cmd/contract/434841545f434f4e54524143545f534348454d415f56315f3834354235333130/1128792068/resolveBids";
 
 /// Maximum encoded byte length accepted for one [`FloorAwardV1`] or [`BoundFloorAwardEnvelopeV1`].
 pub const MAX_AWARD_ENVELOPE_BYTES: usize = 8 * 1024;
@@ -829,8 +833,10 @@ pub fn derive_floor_award(
         ));
     }
 
-    // Verify TickReceipt has single unambiguous Applied `cmd/chat/resolve_bids` entry!
+    // Verify TickReceipt has single unambiguous Applied `cmd/chat/resolve_bids` (or its generated
+    // `TrustedRuntimeHost` contract rule `CONTRACT_CMD_RESOLVE_BIDS`) entry!
     let resolve_rule_id = rule_id_for_name(CMD_RESOLVE_BIDS);
+    let contract_resolve_rule_id = rule_id_for_name(CONTRACT_CMD_RESOLVE_BIDS);
     let entries = applied_transition.receipt.entries();
     let applied_entries: Vec<_> = entries
         .iter()
@@ -846,7 +852,8 @@ pub fn derive_floor_award(
             applied_count: applied_entries.len(),
         });
     }
-    if applied_entries[0].rule_id != resolve_rule_id {
+    let applied_rule_id = applied_entries[0].rule_id;
+    if applied_rule_id != resolve_rule_id && applied_rule_id != contract_resolve_rule_id {
         return Err(AwardDerivationError::NoAppliedResolveBids {
             entry_count: entries.len(),
         });
