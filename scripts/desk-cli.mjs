@@ -91,9 +91,17 @@ export async function deskMain(args, dir, runDesk) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { historyDirectory } = await import('../dist/parley-history.js');
-  const args = process.argv.slice(2);
-  process.exitCode = await deskMain(args.length ? args : ['status'], historyDirectory(), async emitTick => {
-    const { runDesk } = await import('../dist/desk-terminal.js');
-    await runDesk(emitTick);
-  });
+  const { parseDeskCli } = await import('../dist/cli/parse-desk-cli.js');
+  const parsed = parseDeskCli(process.argv.slice(2).length ? process.argv.slice(2) : ['status']);
+  if (!parsed.ok) throw new Error(parsed.error.message);
+  if (parsed.value.kind === 'help' || parsed.value.kind === 'version') {
+    process.stdout.write(`${parsed.value.kind === 'help' ? parsed.value.text : parsed.value.version}\n`);
+    process.exitCode = 0;
+  } else {
+    const args = [parsed.value.invocation.command];
+    process.exitCode = await deskMain(args, historyDirectory(), async emitTick => {
+      const { runDesk } = await import('../dist/desk-terminal.js');
+      await runDesk(emitTick);
+    });
+  }
 }

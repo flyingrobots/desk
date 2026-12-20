@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://flyingrobots.dev/desk/schemas/DeskEngineStatus",
+  "title": "DeskEngineStatus",
+  "type": "object",
+  "required": [
+    "event",
+    "engine"
+  ],
+  "properties": {
+    "event": {
+      "type": "string"
+    },
+    "engine": {
+      "type": "string"
+    }
+  }
+}

@@ -106,7 +106,7 @@ function drawerLayout(columns: number, settings: SettingsPanel, history: History
   };
 }
 
-export function createDeskApp(
+export function createCosmosRuntime(
   ctx: BijouContext, engine: DeskEngine, readHistory: ReadHistory = async () => ({ status: 'missing' }),
   agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0, readChat: () => Promise<RecordSnapshot> = async () => ({ status: 'missing' }), readPaste?: ReadPaste, ambient?: AmbientPort, openJim?: OpenEditor,
 ): App<Model, Message> {
@@ -1631,4 +1631,11 @@ export function createDeskApp(
       return [next, commands];
     },
   };
+}
+
+export function createDeskApp(
+  ctx: BijouContext, engine: DeskEngine, readHistory: ReadHistory = async () => ({ status: 'missing' }),
+  agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0, readChat: () => Promise<RecordSnapshot> = async () => ({ status: 'missing' }), readPaste?: ReadPaste, ambient?: AmbientPort, openJim?: OpenEditor,
+): App<Model, Message> {
+  return createCosmosRuntime(ctx, engine, readHistory, agents, flybys, speech, bunnySeed, readChat, readPaste, ambient, openJim);
 }

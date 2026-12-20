@@ -14,12 +14,13 @@ It's not *that* bad to get running. The main friction you'll encounter is in wra
 
 ## Try the editor
 
-Once it's running, you can test the prompt without setting up an agent account:
+Once it's running, Desk boots, shows the animated contour title screen, and waits for **Enter**. That opens **cosmos**, the existing workspace. You can then test the prompt without setting up an agent account:
 
-1. Press `i` and type a draft.
-2. Press `Esc` to close the prompt, then `i` again to bring your text back.
-3. Open **F2 → Agents**, select **Local preview**, and press `Enter` in the prompt to test a submission.
-4. Press `Ctrl+C` to quit.
+1. Press `Enter` on the title screen to open cosmos.
+2. Press `i` and type a draft.
+3. Press `Esc` to close the prompt, then `i` again to bring your text back.
+4. Open **F2 → Agents**, select **Local preview**, and press `Enter` in the prompt to test a submission.
+5. Press `Ctrl+C` to open the quit confirm, then `Y` or Enter to quit.
 
 ## Where to go next
 

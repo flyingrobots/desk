@@ -8,6 +8,7 @@
     "build": "npm run build:parley && npm run build:wasm && npm run build:echo-pilot",
     "build:wasm": "sh scripts/build-wasm.sh",
     "build:ui": "tsc -p tsconfig.json",
+    "generate:schema": "node scripts/generate-desk-schema.mjs",
     "compile:ui": "node scripts/compile-ui.mjs",
     "start": "node dist/main.js",
     "test": "npm run build:ui && node --test test/*.test.mjs",
@@ -21,7 +22,8 @@
     "@flyingrobots/bijou": "latest",
     "@flyingrobots/bijou-node": "latest",
     "@flyingrobots/bijou-tui": "latest",
-    "@flyingrobots/bijou-tui-app": "latest"
+    "@flyingrobots/bijou-tui-app": "latest",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
