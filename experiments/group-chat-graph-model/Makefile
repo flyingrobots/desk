@@ -48,12 +48,18 @@ traces:
 	rustup run "$(RUST_TOOLCHAIN)" cargo run $(CARGO_FLAGS) --release --manifest-path rust-kernel/Cargo.toml --bin headless -- --all > traces/headless.jsonl
 
 verify: vendor traces
-	rm -f traces/bundles/honest.bundle.cbor
-	BUILD_TEST_HARNESS=1 CARGO_FLAGS="$(CARGO_FLAGS)" RUST_TOOLCHAIN="$(RUST_TOOLCHAIN)" bash ./build.sh
-	rustup run "$(RUST_TOOLCHAIN)" cargo build $(CARGO_FLAGS) --release --manifest-path rust-kernel/Cargo.toml --bin echo-presentation-verify
-	node ./verify-browser.mjs
-	test -s traces/bundles/honest.bundle.cbor
-	$(MAKE) test
+	@VERIFY_RUN_NONCE="gate-a1-$$(date -u +%Y%m%dT%H%M%SZ)-$$$$"; \
+	rm -f traces/verify-run-manifest.json traces/bundles/honest.bundle.cbor \
+	      traces/bundles/honest/bundle.cbor traces/bundles/honest-time-first/bundle.cbor \
+	      traces/bundles/lying-permissive/bundle.cbor traces/bundles/truncated/bundle.cbor \
+	      traces/bundles/agy-control/bundle.cbor traces/trusted/*.cbor traces/verdicts/*.json; \
+	BUILD_TEST_HARNESS=1 CARGO_FLAGS="$(CARGO_FLAGS)" RUST_TOOLCHAIN="$(RUST_TOOLCHAIN)" bash ./build.sh && \
+	rustup run "$(RUST_TOOLCHAIN)" cargo build $(CARGO_FLAGS) --release --manifest-path rust-kernel/Cargo.toml --bin echo-presentation-verify && \
+	VERIFY_RUN_NONCE="$$VERIFY_RUN_NONCE" node ./verify-browser.mjs && \
+	test -s traces/verify-run-manifest.json && \
+	test -s traces/bundles/honest.bundle.cbor && \
+	test -s traces/bundles/lying-permissive/bundle.cbor && \
+	REQUIRE_BROWSER_FIXTURES=1 VERIFY_RUN_NONCE="$$VERIFY_RUN_NONCE" $(MAKE) test
 
 clean:
 	rustup run "$(RUST_TOOLCHAIN)" cargo clean --manifest-path rust-kernel/Cargo.toml

@@ -1106,25 +1106,34 @@ export function renderLyingBridgeAttemptBlock(lie) {
   return `
     <div class="inspector-box" data-testid="lying-bridge-inspector-box" style="border-color:var(--destructive);">
       <h3 class="inspector-box-title">
-        <span>Lying Bridge Inspector · Semantic Verification</span>
+        <span>Lying Bridge Inspector · Live Consumer Pre-Commit Guard</span>
         <span class="badge badge-destructive mono" data-testid="lying-bridge-withheld-badge">FOCUS WITHHELD</span>
       </h3>
+      <div class="brand-subtitle" data-testid="lying-bridge-fixture-disclosure">
+        <code>[SYNTHETIC LYING COURIER INJECTION]</code> Four distinct architectural operations separated:
+      </div>
       <table class="kv-table">
         <tbody>
           <tr>
-            <th>Native Parent Check</th>
+            <th>1. Citation Recording</th>
+            <td class="mono" data-testid="lying-bridge-citation-recorded">
+              <code>TrustedRuntimeHost</code> intake records 176B <code>IngressCausalParent::TickReceipt</code> citation (does not evaluate domain award semantics at admission)
+            </td>
+          </tr>
+          <tr>
+            <th>2. Retained Parent Check</th>
             <td class="mono" data-testid="lying-bridge-parent-green" style="color:var(--success, #16a34a);">
-              <strong>GREEN · VALID</strong> (176B <code>CausalTickReceiptRef</code> ${esc(shortHex(lie.cited_parent_receipt_ref_hex, 20))}… → <code>W_chat</code> tick ${esc(lie.cited_parent_chat_tick_after)})
+              <strong>GREEN · VALID</strong> (176B <code>CausalTickReceiptRef</code> ${esc(shortHex(lie.cited_parent_receipt_ref_hex, 20))}… resolved in <code>W_chat</code> retained provenance at tick ${esc(lie.cited_parent_chat_tick_after)})
             </td>
           </tr>
           <tr>
-            <th><code>derive_floor_award</code> Check</th>
+            <th>3. <code>derive_floor_award</code> Law</th>
             <td class="mono" data-testid="lying-bridge-award-red" style="color:var(--destructive);">
-              <strong>RED · MISMATCH</strong> (expected <code>${esc(lie.derived_expected_winner)}</code> / <code>${esc(lie.derived_expected_lease_id)}</code>, claimed <code>${esc(lie.claimed_payload_winner)}</code>)
+              <strong>RED · MISMATCH</strong> (domain award law on cited <code>W_chat</code> transition derived <code>${esc(lie.derived_expected_winner)}</code> / <code>${esc(lie.derived_expected_lease_id)}</code>; courier claimed <code>${esc(lie.claimed_payload_winner)}</code>)
             </td>
           </tr>
           <tr>
-            <th>Live Consumer Guard</th>
+            <th>4. Live Consumer Guard</th>
             <td class="mono" data-testid="lying-bridge-guard-detail">
               <code>W_director</code> tick ${esc(lie.director_tick_unchanged)} unchanged · <code>FocusLease == None</code> · ${esc(lie.guard_rejection_reason)}
             </td>

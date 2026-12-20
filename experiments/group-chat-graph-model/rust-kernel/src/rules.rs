@@ -5,7 +5,31 @@ pub mod branches;
 pub mod leases;
 pub mod messages;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+
+std::thread_local! {
+    static THREAD_RULE_MATCHER_INVOCATIONS: Cell<usize> = const { Cell::new(0) };
+    static THREAD_RULE_EXECUTOR_INVOCATIONS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Records one rewrite-rule matcher evaluation on the current thread (`INV-27`).
+pub fn record_rule_matcher_invocation() {
+    THREAD_RULE_MATCHER_INVOCATIONS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+/// Records one rewrite-rule executor invocation on the current thread (`INV-27`).
+pub fn record_rule_executor_invocation() {
+    THREAD_RULE_EXECUTOR_INVOCATIONS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+/// Returns `(matcher_invocations, executor_invocations)` observed on the current thread (`INV-27` independent zero-execution oracle).
+#[must_use]
+pub fn current_thread_rule_invocation_counts() -> (usize, usize) {
+    let m = THREAD_RULE_MATCHER_INVOCATIONS.with(Cell::get);
+    let e = THREAD_RULE_EXECUTOR_INVOCATIONS.with(Cell::get);
+    (m, e)
+}
 
 use warp_core::{
     ActualFootprint, AttachmentKey, AttachmentOwner, ConflictPolicy, EdgeKey, EdgeRecord, Engine,

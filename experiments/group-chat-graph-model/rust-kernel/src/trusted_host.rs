@@ -203,6 +203,13 @@ impl TrustedGateA1Host {
         &self.host
     }
 
+    /// Read-only access to the underlying [`TrustedRuntimeHost`] for `test-fault-harness` provenance audits (`INV-30`).
+    #[cfg(feature = "test-fault-harness")]
+    #[must_use]
+    pub const fn runtime_host(&self) -> &TrustedRuntimeHost {
+        &self.host
+    }
+
     pub(crate) fn inner_host_mut(&mut self) -> &mut TrustedRuntimeHost {
         &mut self.host
     }

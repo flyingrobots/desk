@@ -1,12 +1,5 @@
 //! Portable canonical CBOR evidence bundle (`desk.exp.presentation_bundle/v1`) and 4-property
 //! cross-instance read-only WAL recovery (`flyingrobots/desk#132`, Gate A.1 `A.1.6`).
-//!
-//! Separately evaluates and reports four distinct portability properties across process / WASM
-//! instance boundaries:
-//! 1. **WAL structural validity** (`recover_from_frames_and_commits`, frame/header checksums, LSN continuity, commit digest chain, tail posture).
-//! 2. **Acknowledgment coverage** (explicitly distinguishing `RecoveryTailPosture::Clean` — absence of trailing uncommitted frames — from host WAL ACK coverage and `WalDurabilityMode`).
-//! 3. **Semantic evidence recovery** (reconstructing original witnessed envelopes, submission attribution, receipt correlations, provenance commits, `CausalTickReceiptRef` parents, and `derive_floor_award` in a fresh host directly from exported WAL records with zero rule re-execution).
-//! 4. **Resumable writer recovery posture** (explicitly reported as out-of-scope for the read-only verifier, documenting crate-private `WorldlineRuntime::attest_complete_witnessed_submissions` and `TrustedRuntimeWal::last_synced_commit_digest`).
 
 #![deny(clippy::arithmetic_side_effects)]
 
@@ -20,11 +13,13 @@ mod restore_host;
 
 use warp_core::{
     CausalReceiptHistoryCompleteness, CausalReceiptHistoryDirection, CausalReceiptHistoryEntry,
-    CausalReceiptHistoryRequest, IngressCausalParent, TrustedRuntimeHost, WorldlineId,
-    WorldlineTick,
+    CausalReceiptHistoryRequest, TrustedRuntimeHost, WorldlineId, WorldlineTick,
 };
 
+#[cfg(feature = "demo-kernel")]
 use crate::trusted_host::TrustedGateA1Host;
+#[cfg(feature = "demo-kernel")]
+use warp_core::IngressCausalParent;
 
 pub use self::bundle_manifest::{
     AcknowledgmentBoundaryV1, BridgeDiagnosticsSectionV1, BundleContractIdentityV1,
@@ -77,16 +72,36 @@ pub enum PortableBundleError {
     ExportPreconditionFailed(String),
     /// Property 1 failure: `recover_from_frames_and_commits`, frame checksum, LSN continuity, commit chain, or non-clean tail failed.
     WalStructuralInvalid(String),
-    /// Property 2 failure: `WalTransactionCommit` lacked host acknowledgment coverage (`RecoveryTailPosture::Clean` alone is insufficient!).
+    /// Required retained WAL material was omitted or digest-truncated (`INCOMPLETE`, `P04`).
+    MissingRetainedMaterial {
+        /// Exact missing WAL coordinate (`submission:<hex>` or `tx:<hex>/lsn:<n>`).
+        coordinate: String,
+        /// Actionable explanation of the missing retained transition or envelope.
+        detail: String,
+    },
+    /// Exported manifest frontier/root/commit disagreed with WAL-recovered provenance (`P07`).
+    ManifestTipMismatch {
+        /// Worldline label (`"chat_worldline"` or `"director_worldline"`).
+        worldline: &'static str,
+        /// Mismatched manifest field (`"tip_frontier_tick"`, `"tip_state_root"`, `"tip_commit_hash"`).
+        field: &'static str,
+        /// Value claimed in the exported bundle manifest.
+        manifest_value: String,
+        /// Value reconstructed directly from WAL provenance.
+        recovered_value: String,
+    },
+    /// Producer omitted acknowledgment handle/receipt testimony on a non-empty clean WAL (`INCOMPLETE`, `P08`).
+    AbsentAcknowledgmentTestimony(String),
+    /// Property 2 failure: producer-supplied `acknowledged_commit_digests` omitted a committed WAL marker (`P08`).
     UnacknowledgedCommitMarker {
         /// 0-based commit index in `wal_commits`.
         commit_index: usize,
         /// Unacknowledged `commit_digest` in 64-char hex.
         commit_digest_hex: String,
     },
-    /// Property 2 failure: accepted submission or receipt was outside the acknowledged boundary.
+    /// Property 2 failure: accepted submission or receipt was outside the acknowledged boundary or ACK testimony was contradictory.
     UnacknowledgedSubmissionOrReceipt(String),
-    /// Property 3 failure: original WAL frames lacked witnessed envelopes or state deltas, or fresh-host causal restoration failed.
+    /// Property 3 failure: fresh-host causal restoration or semantic parent derivation failed.
     SemanticRecoveryFailed(String),
 }
 
@@ -119,6 +134,21 @@ impl core::fmt::Display for PortableBundleError {
             Self::WalStructuralInvalid(detail) => {
                 write!(f, "wal structural validation failed: {detail}")
             }
+            Self::MissingRetainedMaterial { coordinate, detail } => {
+                write!(f, "missing retained wal material at {coordinate}: {detail}")
+            }
+            Self::ManifestTipMismatch {
+                worldline,
+                field,
+                manifest_value,
+                recovered_value,
+            } => write!(
+                f,
+                "manifest {worldline}.{field} ({manifest_value}) disagreed with recovered wal provenance ({recovered_value})"
+            ),
+            Self::AbsentAcknowledgmentTestimony(detail) => {
+                write!(f, "absent producer acknowledgment testimony: {detail}")
+            }
             Self::UnacknowledgedCommitMarker {
                 commit_index,
                 commit_digest_hex,
@@ -138,9 +168,15 @@ impl core::fmt::Display for PortableBundleError {
 
 impl std::error::Error for PortableBundleError {}
 
+pub(crate) struct StructuralWalRecoveryOutcome {
+    pub(crate) restored_host: TrustedRuntimeHost,
+    pub(crate) portability_report: FourPropertyPortabilityReportV1,
+    pub(crate) ack_issue: Option<PortableBundleError>,
+}
+
 impl PresentationEvidenceBundleV1 {
     /// Decodes `bytes`, verifies all 4 cross-instance WAL portability properties, and fails closed
-    /// if recovered `W_director` focus or award state contradicts `derive_floor_award` on `W_chat`.
+    /// on missing ACK testimony or if recovered `W_director` state contradicts `derive_floor_award`.
     ///
     /// # Errors
     ///
@@ -148,8 +184,12 @@ impl PresentationEvidenceBundleV1 {
     pub fn decode_and_recover_read_only(
         bytes: &[u8],
     ) -> Result<(TrustedRuntimeHost, FourPropertyPortabilityReportV1), PortableBundleError> {
-        let (host, report) = Self::decode_and_recover_read_only_unchecked_semantics(bytes)?;
-        if !report
+        let outcome = Self::decode_and_recover_split_ack(bytes)?;
+        if let Some(ack_err) = outcome.ack_issue {
+            return Err(ack_err);
+        }
+        if !outcome
+            .portability_report
             .semantic_evidence_recovery
             .recovered_causal_chain
             .semantic_award_matches_rederived_parent
@@ -158,14 +198,15 @@ impl PresentationEvidenceBundleV1 {
                 "recovered W_director ObservedFloorAward / FocusLease contradicted rederived W_chat FloorAwardV1".to_owned(),
             ));
         }
-        Ok((host, report))
+        Ok((outcome.restored_host, outcome.portability_report))
     }
 
-    /// Internal WAL recovery entry point used by `verifier` Check 2 so Check 4 can pinpoint the
-    /// exact semantic field mismatch (`award.winner_agent_id`) on permissive-lying test bundles (`R-8`).
-    pub(crate) fn decode_and_recover_read_only_unchecked_semantics(
+    /// Internal WAL recovery entry point used by `verifier` so WAL structural recovery (Check 2)
+    /// and acknowledgment evidence (Check 3) remain cleanly separated without suppressing downstream
+    /// replay when only ACK testimony is absent (`P08`).
+    pub(crate) fn decode_and_recover_split_ack(
         bytes: &[u8],
-    ) -> Result<(TrustedRuntimeHost, FourPropertyPortabilityReportV1), PortableBundleError> {
+    ) -> Result<StructuralWalRecoveryOutcome, PortableBundleError> {
         let bundle = Self::from_canonical_cbor(bytes)?;
         if bundle.schema_version != PRESENTATION_BUNDLE_SCHEMA_V1 {
             return Err(PortableBundleError::UnsupportedSchemaVersion(
@@ -178,20 +219,26 @@ impl PresentationEvidenceBundleV1 {
                 bundle.echo_revision
             )));
         }
-        let (scan, submissions_idx, structural_report, ack_report) =
+        let (scan, submissions_idx, structural_report, ack_report, ack_issue) =
             recover_structural::verify_structural_and_ack(&bundle)?;
-        let restored = restore_host::restore_fresh_host_from_wal(&bundle, &scan, &submissions_idx)?;
-        recover_chain::assemble_four_property_report(
+        let restored =
+            restore_host::restore_fresh_host_from_wal(&bundle, &scan, &submissions_idx)?;
+        let (restored_host, portability_report) = recover_chain::assemble_four_property_report(
             &bundle,
             bytes,
             structural_report,
             ack_report,
             restored,
-        )
+        )?;
+        Ok(StructuralWalRecoveryOutcome {
+            restored_host,
+            portability_report,
+            ack_issue,
+        })
     }
 }
 
-/// Paginates `causal_receipt_history` across all cursor pages at a fixed `basis_frontier_tick` (`R-7`).
+/// Paginates `causal_receipt_history` across all cursor pages at a fixed `basis_frontier_tick` (`R-7`, `P06`).
 ///
 /// # Errors
 ///
@@ -203,6 +250,7 @@ pub fn collect_all_causal_receipt_entries(
     page_size: usize,
     max_entries: usize,
 ) -> Result<Vec<CausalReceiptHistoryEntry>, String> {
+    let effective_page_size = page_size.max(1);
     let mut all_entries: Vec<CausalReceiptHistoryEntry> = Vec::new();
     let mut cursor = None;
     let mut pages_fetched: usize = 0;
@@ -217,7 +265,7 @@ pub fn collect_all_causal_receipt_entries(
                 worldline_id,
                 basis_frontier_tick,
                 direction: CausalReceiptHistoryDirection::OldestFirst,
-                page_size,
+                page_size: effective_page_size,
                 cursor: cursor.clone(),
             })
             .map_err(|e| e.to_string())?;
@@ -253,11 +301,12 @@ pub fn collect_all_causal_receipt_entries(
     Ok(all_entries)
 }
 
-/// Runs a self-contained Scene 04 honest export and returns canonical CBOR bundle bytes.
+/// Runs a self-contained Scene 04 honest export and returns canonical CBOR bundle bytes (`demo-kernel` only; excluded from `pkg-verifier` per `P10`).
 ///
 /// # Errors
 ///
 /// Returns [`PortableBundleError`] if export fails.
+#[cfg(feature = "demo-kernel")]
 pub fn build_honest_scene_04_bundle_bytes() -> Result<Vec<u8>, PortableBundleError> {
     let mut producer = TrustedGateA1Host::boot_default_two_worlds(DEFAULT_VERIFY_SESSION_ID)
         .map_err(|e| PortableBundleError::ExportPreconditionFailed(e.to_string()))?;
@@ -265,7 +314,7 @@ pub fn build_honest_scene_04_bundle_bytes() -> Result<Vec<u8>, PortableBundleErr
         .step_scene_04_chat_award_ticketed()
         .map_err(|e| PortableBundleError::ExportPreconditionFailed(e.to_string()))?;
     let (_, award_bytes) = producer
-        .export_ticketed_bound_award(0, "req-scene-04-export", award_ref)
+        .export_ticketed_bound_award(0, "req-scene-04-verify", award_ref)
         .map_err(|e| PortableBundleError::ExportPreconditionFailed(e.to_string()))?;
     producer
         .observe_director_award_with_verified_parent(
@@ -281,7 +330,7 @@ pub fn build_honest_scene_04_bundle_bytes() -> Result<Vec<u8>, PortableBundleErr
     let bundle = PresentationEvidenceBundleV1::export_from_trusted_host(
         &producer,
         Some(BridgeDiagnosticsSectionV1 {
-            delivery_summary: "honest Scene 04 ticketed courier delivery".to_owned(),
+            delivery_summary: "honest_scene_04_reference_export".to_owned(),
             delivery_attempt_count: 1,
         }),
     )?;

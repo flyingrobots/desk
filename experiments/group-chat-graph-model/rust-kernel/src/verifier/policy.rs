@@ -1,25 +1,37 @@
-//! Out-of-band `TrustedVerificationPolicyV1` minting, CBOR codecs, and honest bundle builder.
+//! Out-of-band `TrustedVerificationPolicyV1` canonical CBOR codec and (`demo-kernel`-only) reference minting (`P07`, `P10`).
 
 #![deny(clippy::arithmetic_side_effects)]
 
 use echo_edict_canonical::{CanonicalValueV1, decode_canonical_cbor_v1, encode_canonical_cbor_v1};
-use warp_core::WorldlineState;
 
+#[cfg(feature = "demo-kernel")]
+use warp_core::{IngressCausalParent, ProvenanceStore, WorldlineState, WorldlineTick};
+
+#[cfg(feature = "demo-kernel")]
 use crate::bootstrap::{bootstrap_room_engine, default_room_participants};
+#[cfg(feature = "demo-kernel")]
 use crate::director::{DirectorConfigV1, build_director_genesis_store, director_root_node_id};
+#[cfg(feature = "demo-kernel")]
 use crate::policy::FloorPolicy;
+#[cfg(feature = "demo-kernel")]
 use crate::portable_bundle::{
-    BundleContractIdentityV1, PINNED_ECHO_REVISION_HEX, PresentationEvidenceBundleV1,
+    BridgeDiagnosticsSectionV1, BundleContractIdentityV1, PINNED_ECHO_REVISION_HEX,
+    PresentationEvidenceBundleV1,
 };
+#[cfg(feature = "demo-kernel")]
 use crate::trusted_host::{
     CHAT_CONTRACT_ARTIFACT_HASH_HEX, CHAT_CONTRACT_SCHEMA_SHA256_HEX,
     DIRECTOR_CONTRACT_ARTIFACT_HASH_HEX, DIRECTOR_CONTRACT_SCHEMA_SHA256_HEX, TrustedGateA1Host,
 };
 
+#[cfg(feature = "demo-kernel")]
+use super::VERIFICATION_POLICY_SCHEMA_V1;
+use super::MAX_VERIFICATION_POLICY_BYTES;
+#[cfg(feature = "demo-kernel")]
 use super::trusted_policy::{
-    AnchorPolicy, PrerequisiteOrder, SubjectHistoricalAnchorV1, TrustedVerificationPolicyV1,
+    AnchorOriginKind, AnchorPolicy, PrerequisiteOrder, SubjectHistoricalAnchorV1,
 };
-use super::{MAX_VERIFICATION_POLICY_BYTES, VERIFICATION_POLICY_SCHEMA_V1};
+use super::trusted_policy::TrustedVerificationPolicyV1;
 
 fn json_to_canonical(v: &serde_json::Value) -> Result<CanonicalValueV1, String> {
     match v {
@@ -84,14 +96,53 @@ fn canonical_to_json(v: &CanonicalValueV1) -> serde_json::Value {
     }
 }
 
+#[cfg(feature = "demo-kernel")]
+pub(crate) fn extract_worldline_tip_anchor_from_reference_host(
+    ref_host: &TrustedGateA1Host,
+    wl: warp_core::WorldlineId,
+    provenance_label: &str,
+) -> Result<SubjectHistoricalAnchorV1, String> {
+    let frontier = ref_host
+        .inner_host()
+        .runtime()
+        .worldlines()
+        .get(&wl)
+        .ok_or_else(|| "missing worldline on reference host".to_owned())?;
+    let tip_tick = frontier.frontier_tick();
+    let tip_root = frontier.state().state_root();
+    let tip_commit = if tip_tick == WorldlineTick::ZERO {
+        [0; 32]
+    } else {
+        let last = tip_tick
+            .checked_sub(1)
+            .ok_or_else(|| "tip_tick underflow".to_owned())?;
+        ref_host
+            .inner_host()
+            .provenance()
+            .commit_summary(wl, last)
+            .map_err(|e| e.to_string())?
+            .commit
+            .commit_hash
+    };
+    Ok(SubjectHistoricalAnchorV1 {
+        anchor_provenance: provenance_label.to_owned(),
+        anchor_origin: AnchorOriginKind::RegeneratedReferenceFixture,
+        expected_frontier_tick: tip_tick.as_u64(),
+        expected_tip_state_root: tip_root,
+        expected_tip_commit_hash: tip_commit,
+    })
+}
+
 impl TrustedVerificationPolicyV1 {
     /// Mints the canonical Scene 04 [`TrustedVerificationPolicyV1`] out of band from pinned contract
-    /// package identities, canonical genesis constructors, and (when `anchor_policy` is
-    /// [`AnchorPolicy::Anchored`]) an independent chat-only reference run (`TrustedGateA1Host::boot_chat_only_control()`).
+    /// package identities, canonical genesis constructors, an independent chat-only reference run,
+    /// and (when dual-world anchoring is requested) an independent reference two-world run (`P07`;
+    /// gated to `demo-kernel` so `pkg-verifier` cannot mint policies per `P10`!).
     ///
     /// # Errors
     ///
     /// Returns an error string if reference bootstrap fails.
+    #[cfg(feature = "demo-kernel")]
     pub fn mint_scene_04_out_of_band(
         session_id: &str,
         anchor_policy: AnchorPolicy,
@@ -119,37 +170,45 @@ impl TrustedVerificationPolicyV1 {
         let (chat_pkg_id_hex, dir_pkg_id_opt) = ref_two.installed_package_ids_hex();
         let dir_pkg_id_hex = dir_pkg_id_opt.ok_or_else(|| "missing director pkg id".to_owned())?;
 
-        // Out-of-band historical anchor: run BOTH a standalone chat-only control host (`W_director`
-        // and `director_contract_package` completely absent!) and `W_chat`-only stepping on `ref_two`
-        // (zero `W_director` submissions, zero presentation bridge), asserting identical `state_root`!
-        let historical_anchor = if anchor_policy == AnchorPolicy::Anchored {
-            let mut chat_only =
-                TrustedGateA1Host::boot_chat_only_control().map_err(|e| e.to_string())?;
-            let (_, chat_only_ref) = chat_only
-                .step_scene_04_chat_award_ticketed()
-                .map_err(|e| e.to_string())?;
-            let (_, two_pkg_ref) = ref_two
-                .step_scene_04_chat_award_ticketed()
-                .map_err(|e| e.to_string())?;
-            let chat_only_root = chat_only.current_chat_state_root();
-            let tip_root = ref_two.current_chat_state_root();
-            if chat_only_root != tip_root
-                || chat_only_ref.worldline_tick_after != two_pkg_ref.worldline_tick_after
-            {
-                return Err(
-                    "out-of-band chat-only control state_root diverged from two-package host"
-                        .to_owned(),
-                );
+        let (subject_anchor, director_anchor) = match anchor_policy {
+            AnchorPolicy::Unanchored => (None, None),
+            AnchorPolicy::SubjectOnly => {
+                let mut chat_only =
+                    TrustedGateA1Host::boot_chat_only_control().map_err(|e| e.to_string())?;
+                let (_, chat_only_ref) = chat_only
+                    .step_scene_04_chat_award_ticketed()
+                    .map_err(|e| e.to_string())?;
+                let (_, two_pkg_ref) = ref_two
+                    .step_scene_04_chat_award_ticketed()
+                    .map_err(|e| e.to_string())?;
+                let chat_only_root = chat_only.current_chat_state_root();
+                if chat_only_root != ref_two.current_chat_state_root()
+                    || chat_only_ref.worldline_tick_after != two_pkg_ref.worldline_tick_after
+                {
+                    return Err(
+                        "out-of-band chat-only control state_root diverged from two-package host"
+                            .to_owned(),
+                    );
+                }
+                (
+                    Some(SubjectHistoricalAnchorV1 {
+                        anchor_provenance:
+                            "independent_chat_only_control_verified:w0-b01..=w0-b16@echo-845b531"
+                                .to_owned(),
+                        anchor_origin: AnchorOriginKind::RegeneratedReferenceFixture,
+                        expected_frontier_tick: two_pkg_ref.worldline_tick_after.as_u64(),
+                        expected_tip_state_root: chat_only_root,
+                        expected_tip_commit_hash: two_pkg_ref.commit_hash,
+                    }),
+                    None,
+                )
             }
-            Some(SubjectHistoricalAnchorV1 {
-                anchor_provenance:
-                    "independent_chat_only_control_verified:w0-b01..=w0-b16@echo-845b531".to_owned(),
-                expected_frontier_tick: two_pkg_ref.worldline_tick_after.as_u64(),
-                expected_tip_state_root: chat_only_root,
-                expected_tip_commit_hash: two_pkg_ref.commit_hash,
-            })
-        } else {
-            None
+            AnchorPolicy::Anchored => {
+                Self::mint_dual_anchors_for_order(&mut ref_two, PrerequisiteOrder::EvidenceFirst)?
+            }
+            AnchorPolicy::AnchoredWithOrder(order) => {
+                Self::mint_dual_anchors_for_order(&mut ref_two, order)?
+            }
         };
 
         Ok(Self {
@@ -179,8 +238,119 @@ impl TrustedVerificationPolicyV1 {
             expected_director_genesis_root: dir_genesis_root,
             expected_floor_policy: FloorPolicy::default(),
             selector: dir_cfg.selector,
-            expected_subject_tip_anchor: historical_anchor,
+            expected_subject_tip_anchor: subject_anchor,
+            expected_director_tip_anchor: director_anchor,
         })
+    }
+
+    #[cfg(feature = "demo-kernel")]
+    fn mint_dual_anchors_for_order(
+        ref_two: &mut TrustedGateA1Host,
+        order: PrerequisiteOrder,
+    ) -> Result<
+        (
+            Option<SubjectHistoricalAnchorV1>,
+            Option<SubjectHistoricalAnchorV1>,
+        ),
+        String,
+    > {
+        let mut chat_only =
+            TrustedGateA1Host::boot_chat_only_control().map_err(|e| e.to_string())?;
+        let (_, chat_only_ref) = chat_only
+            .step_scene_04_chat_award_ticketed()
+            .map_err(|e| e.to_string())?;
+        let (_, two_pkg_ref) = ref_two
+            .step_scene_04_chat_award_ticketed()
+            .map_err(|e| e.to_string())?;
+        let chat_only_root = chat_only.current_chat_state_root();
+        if chat_only_root != ref_two.current_chat_state_root()
+            || chat_only_ref.worldline_tick_after != two_pkg_ref.worldline_tick_after
+        {
+            return Err(
+                "out-of-band chat-only control state_root diverged from two-package host"
+                    .to_owned(),
+            );
+        }
+        let (_, award_bytes) = ref_two
+            .export_ticketed_bound_award(0, "req-scene-04-verify", two_pkg_ref)
+            .map_err(|e| e.to_string())?;
+        if order == PrerequisiteOrder::EvidenceFirst {
+            ref_two
+                .observe_director_award_with_verified_parent(
+                    &award_bytes,
+                    vec![IngressCausalParent::TickReceipt {
+                        receipt_ref: two_pkg_ref,
+                    }],
+                )
+                .map_err(|e| e.to_string())?;
+            ref_two
+                .advance_director_time_ticketed(23_600, 2)
+                .map_err(|e| e.to_string())?;
+        } else {
+            ref_two
+                .advance_director_time_ticketed(23_600, 1)
+                .map_err(|e| e.to_string())?;
+            ref_two
+                .observe_director_award_with_verified_parent(
+                    &award_bytes,
+                    vec![IngressCausalParent::TickReceipt {
+                        receipt_ref: two_pkg_ref,
+                    }],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        let dir_wl = ref_two
+            .director_worldline_id()
+            .ok_or_else(|| "missing director worldline".to_owned())?;
+        let order_tag = if order == PrerequisiteOrder::EvidenceFirst {
+            "evidence_first"
+        } else {
+            "due_time_first"
+        };
+        let dir_anchor = extract_worldline_tip_anchor_from_reference_host(
+            ref_two,
+            dir_wl,
+            &format!("independent_reference_director_run:{order_tag}@echo-845b531"),
+        )?;
+        let subj_anchor = SubjectHistoricalAnchorV1 {
+            anchor_provenance:
+                "independent_chat_only_control_verified:w0-b01..=w0-b16@echo-845b531".to_owned(),
+            anchor_origin: AnchorOriginKind::RegeneratedReferenceFixture,
+            expected_frontier_tick: two_pkg_ref.worldline_tick_after.as_u64(),
+            expected_tip_state_root: chat_only_root,
+            expected_tip_commit_hash: two_pkg_ref.commit_hash,
+        };
+        Ok((Some(subj_anchor), Some(dir_anchor)))
+    }
+
+    /// Mints an independent dual-world [`TrustedVerificationPolicyV1`] from a separately executed
+    /// reference [`TrustedGateA1Host`] fixture (`P07`; `demo-kernel` only).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if the reference host lacks required worldlines or provenance.
+    #[cfg(feature = "demo-kernel")]
+    pub fn mint_from_independent_reference_host(
+        session_id: &str,
+        ref_host: &TrustedGateA1Host,
+        provenance_tag: &str,
+    ) -> Result<Self, String> {
+        let mut base = Self::mint_scene_04_out_of_band(session_id, AnchorPolicy::Unanchored)?;
+        let chat_wl = ref_host.chat_worldline_id();
+        let dir_wl = ref_host
+            .director_worldline_id()
+            .ok_or_else(|| "reference host missing W_director".to_owned())?;
+        base.expected_subject_tip_anchor = Some(extract_worldline_tip_anchor_from_reference_host(
+            ref_host,
+            chat_wl,
+            &format!("{provenance_tag}:w_chat"),
+        )?);
+        base.expected_director_tip_anchor = Some(extract_worldline_tip_anchor_from_reference_host(
+            ref_host,
+            dir_wl,
+            &format!("{provenance_tag}:w_director"),
+        )?);
+        Ok(base)
     }
 
     /// Encodes this policy as strict deterministic `edict.canonical-cbor/v1` bytes.
@@ -217,18 +387,16 @@ impl TrustedVerificationPolicyV1 {
     }
 }
 
-/// Builds an honest Scene 04 canonical CBOR bundle in either [`PrerequisiteOrder`].
+/// Builds an honest Scene 04 canonical CBOR bundle in either [`PrerequisiteOrder`] (`demo-kernel` only; excluded from `pkg-verifier` per `P10`).
 ///
 /// # Errors
 ///
 /// Returns an error string if host execution or bundle export fails.
+#[cfg(feature = "demo-kernel")]
 pub fn build_honest_bundle_with_arrival_order(
     session_id: &str,
     order: PrerequisiteOrder,
 ) -> Result<Vec<u8>, String> {
-    use crate::portable_bundle::BridgeDiagnosticsSectionV1;
-    use warp_core::IngressCausalParent;
-
     let mut host =
         TrustedGateA1Host::boot_default_two_worlds(session_id).map_err(|e| e.to_string())?;
     let (_, award_ref) = host

@@ -226,6 +226,29 @@ pub fn build_agy_legally_wins_control_policy_and_bundle(
         .map_err(|e| e.to_string())?
         .state_root();
 
+    let (_, ref_agy_bytes) = ref_two
+        .export_ticketed_bound_award(0, "req-agy-legally-wins", ref_award)
+        .map_err(|e| e.to_string())?;
+    ref_two
+        .observe_director_award_with_verified_parent(
+            &ref_agy_bytes,
+            vec![IngressCausalParent::TickReceipt {
+                receipt_ref: ref_award,
+            }],
+        )
+        .map_err(|e| e.to_string())?;
+    ref_two
+        .advance_director_time_ticketed(23_600, 2)
+        .map_err(|e| e.to_string())?;
+    let ref_dir_wl = ref_two
+        .director_worldline_id()
+        .ok_or_else(|| "missing reference director worldline".to_owned())?;
+    let ref_dir_anchor = crate::verifier::extract_worldline_tip_anchor_from_reference_host(
+        &ref_two,
+        ref_dir_wl,
+        "independent_reference_agy_legally_wins_director@echo-845b531",
+    )?;
+
     let agy_policy = TrustedVerificationPolicyV1 {
         schema_version: VERIFICATION_POLICY_SCHEMA_V1.to_owned(),
         expected_echo_revision: PINNED_ECHO_REVISION_HEX.to_owned(),
@@ -257,10 +280,12 @@ pub fn build_agy_legally_wins_control_policy_and_bundle(
             anchor_provenance:
                 "independent_chat_only_agy_legally_wins_control:w0-b01..=w0-b16@echo-845b531"
                     .to_owned(),
+            anchor_origin: crate::verifier::AnchorOriginKind::RegeneratedReferenceFixture,
             expected_frontier_tick: ref_award.worldline_tick_after.as_u64(),
             expected_tip_state_root: chat_only_tip_root,
             expected_tip_commit_hash: ref_award.commit_hash,
         }),
+        expected_director_tip_anchor: Some(ref_dir_anchor),
     };
 
     // 2. Run the actual two-worldline session using the IDENTICAL `W_director` rules and cue selector!

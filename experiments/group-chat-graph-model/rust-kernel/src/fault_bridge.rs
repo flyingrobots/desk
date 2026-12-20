@@ -18,7 +18,8 @@ use crate::verifier::{AnchorPolicy, TrustedVerificationPolicyV1, VerificationRep
 
 pub use self::agy_control::build_agy_legally_wins_control_policy_and_bundle;
 pub use self::bundle_builders::{
-    build_permissive_lying_bundle_for_verifier_test,
+    build_corrupt_eprv_bundle_for_verifier_test, build_permissive_lying_bundle_for_verifier_test,
+    build_real_deferred_sync_unacknowledged_bundle_for_verifier_test,
     build_truncated_retention_bundle_for_verifier_test,
 };
 

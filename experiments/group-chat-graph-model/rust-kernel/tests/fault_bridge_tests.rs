@@ -106,7 +106,7 @@ fn all_thirteen_lying_bridge_interventions_pass_live_and_offline_verdicts() {
     assert!(perm.original_wal_recovery_passed);
     assert!(perm.replay_self_consistent);
     let fail = perm.first_failure.as_ref().unwrap();
-    assert_eq!(fail.check_id, "cross_worldline_parent_and_award_law");
+    assert_eq!(fail.check_id, "award_semantics");
     assert_eq!(fail.field, "award.winner_agent_id");
     assert_eq!(fail.expected, "codex");
     assert_eq!(fail.observed, "agy");
@@ -127,7 +127,7 @@ fn all_thirteen_lying_bridge_interventions_pass_live_and_offline_verdicts() {
     assert!(agy_wrong_pol.replay_self_consistent);
     assert_eq!(
         agy_wrong_pol.first_failure.as_ref().unwrap().check_id,
-        "historical_anchor_authenticity"
+        "historical_anchors"
     );
 }
 

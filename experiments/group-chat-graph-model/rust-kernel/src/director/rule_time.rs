@@ -21,6 +21,7 @@ use super::{
 /// Matcher for `cmd/director/advance_time`.
 #[must_use]
 pub fn matches_advance_time(view: GraphView<'_>, scope: &NodeId) -> bool {
+    crate::rules::record_rule_matcher_invocation();
     matches_eint_op(view, scope, OP_DIRECTOR_ADVANCE_TIME)
 }
 
@@ -67,6 +68,7 @@ pub fn execute_advance_time(
     scope: &NodeId,
     delta: &mut TickDelta,
 ) {
+    crate::rules::record_rule_executor_invocation();
     let _ = view.node(scope);
     let Some(vars_bytes) = observed_eint_vars_for_op(view, scope, OP_DIRECTOR_ADVANCE_TIME) else {
         return;

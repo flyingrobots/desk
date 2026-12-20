@@ -27,6 +27,7 @@ use crate::schema::{
 /// Matcher for `cmd/chat/evaluate_debounce`.
 #[must_use]
 pub fn matches_evaluate_debounce(view: GraphView<'_>, scope: &NodeId) -> bool {
+    super::record_rule_matcher_invocation();
     matches_eint_op(view, scope, OP_EVALUATE_DEBOUNCE)
 }
 
@@ -116,6 +117,7 @@ pub fn execute_evaluate_debounce(
     scope: &NodeId,
     delta: &mut TickDelta,
 ) {
+    super::record_rule_executor_invocation();
     let _ = view.node(scope);
     let Some(vars_bytes) = observed_eint_vars_for_op(view, scope, OP_EVALUATE_DEBOUNCE) else {
         return;
@@ -327,6 +329,7 @@ pub fn execute_evaluate_debounce(
 /// Matcher for `cmd/chat/record_bid` — minimal EINT op check (§3, §9).
 #[must_use]
 pub fn matches_record_bid(view: GraphView<'_>, scope: &NodeId) -> bool {
+    super::record_rule_matcher_invocation();
     matches_eint_op(view, scope, OP_RECORD_BID)
 }
 
@@ -358,6 +361,7 @@ pub fn execute_record_bid(
     scope: &NodeId,
     delta: &mut TickDelta,
 ) {
+    super::record_rule_executor_invocation();
     let _ = view.node(scope);
     let Some(vars_bytes) = observed_eint_vars_for_op(view, scope, OP_RECORD_BID) else {
         return;
@@ -450,6 +454,7 @@ pub fn execute_record_bid(
 /// Matcher for `cmd/chat/resolve_bids`.
 #[must_use]
 pub fn matches_resolve_bids(view: GraphView<'_>, scope: &NodeId) -> bool {
+    super::record_rule_matcher_invocation();
     matches_eint_op(view, scope, OP_RESOLVE_BIDS)
 }
 
@@ -528,6 +533,7 @@ pub fn execute_resolve_bids(
     scope: &NodeId,
     delta: &mut TickDelta,
 ) {
+    super::record_rule_executor_invocation();
     let _ = view.node(scope);
     let Some(vars_bytes) = observed_eint_vars_for_op(view, scope, OP_RESOLVE_BIDS) else {
         return;
@@ -738,6 +744,7 @@ pub fn execute_resolve_bids(
 /// Matcher for `cmd/chat/expire_bids`.
 #[must_use]
 pub fn matches_expire_bids(view: GraphView<'_>, scope: &NodeId) -> bool {
+    super::record_rule_matcher_invocation();
     matches_eint_op(view, scope, OP_EXPIRE_BIDS)
 }
 
@@ -770,6 +777,7 @@ pub fn execute_expire_bids(
     scope: &NodeId,
     delta: &mut TickDelta,
 ) {
+    super::record_rule_executor_invocation();
     let _ = view.node(scope);
     let Some(vars_bytes) = observed_eint_vars_for_op(view, scope, OP_EXPIRE_BIDS) else {
         return;

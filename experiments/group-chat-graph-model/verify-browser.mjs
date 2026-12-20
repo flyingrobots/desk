@@ -1950,7 +1950,7 @@ async function main() {
         "Clean verifier pkg-verifier/group_chat_kernel_bg.wasm must export verify/recover/strip entry points"
       );
       const leakedRuntimeVerifierExports = verifierExports.filter((name) =>
-        /init_chat|^init$|dispatch_intent|^observe|pack_app_intent|permissive|fault_bridge|truncated_retention|thirteen_interventions|agy_control/i.test(
+        /init_chat|^init$|dispatch_intent|^observe(_cbor)?$|pack_app_intent|permissive|fault_bridge|truncated_retention|thirteen_interventions|agy_control/i.test(
           name
         )
       );
@@ -2048,10 +2048,14 @@ async function main() {
         const wasm = await import("./pkg-verifier/group_chat_kernel.js");
         await wasm.default();
         // Deliberately DO NOT call `wasm.init_chat()`! Zero live kernel, zero UI, zero bridge!
+        const hasInitChat = typeof wasm.init_chat !== "undefined";
+        const hasPermissiveBuilder = typeof wasm.export_permissive_lying_bundle_cbor !== "undefined";
         const u8 = new Uint8Array(rawBytes);
+        const rulesBeforeRecover = wasm.observed_rule_invocation_total_wasm();
         const withDiagReport = JSON.parse(wasm.recover_presentation_bundle_cbor(u8));
         const strippedBytes = wasm.strip_bundle_bridge_diagnostics_cbor(u8);
         const strippedReport = JSON.parse(wasm.recover_presentation_bundle_cbor(strippedBytes));
+        const rulesAfterRecover = wasm.observed_rule_invocation_total_wasm();
 
         // Corrupt 1 byte inside the CBOR payload and confirm fail-closed rejection in WASM
         const corrupted = new Uint8Array(strippedBytes);
@@ -2064,6 +2068,9 @@ async function main() {
         }
         return {
           windowHasChatDebug: Boolean(window.__ECHO_CHAT_DEBUG__),
+          hasInitChat,
+          hasPermissiveBuilder,
+          ruleInvocationsDuringRecover: rulesAfterRecover - rulesBeforeRecover,
           withDiagReport,
           strippedReport,
           strippedByteLen: strippedBytes.length,
@@ -2072,6 +2079,17 @@ async function main() {
       }, Array.from(exportedBuf));
 
       assert.equal(freshRecovery.windowHasChatDebug, false);
+      assert.equal(freshRecovery.hasInitChat, false, "pkg-verifier must not export init_chat");
+      assert.equal(
+        freshRecovery.hasPermissiveBuilder,
+        false,
+        "pkg-verifier must not export permissive fault builders"
+      );
+      assert.equal(
+        freshRecovery.ruleInvocationsDuringRecover,
+        0,
+        "Original-WAL recovery in WASM must invoke 0 rewrite rules (`INV-27`)"
+      );
       assert.equal(freshRecovery.corruptedRejected, true);
       assert.equal(freshRecovery.withDiagReport.bridge_diagnostics_present, true);
       assert.equal(freshRecovery.strippedReport.bridge_diagnostics_present, false);
@@ -2080,7 +2098,9 @@ async function main() {
       const r = freshRecovery.strippedReport;
       assert.equal(r.wal_structural_validity.valid, true);
       assert.equal(r.wal_structural_validity.tail_posture, "Clean");
-      assert.equal(r.acknowledgment_coverage.all_commits_acknowledged, true);
+      assert.equal(r.acknowledgment_coverage.producer_handles_cover_submissions_and_receipts, true);
+      assert.equal(r.acknowledgment_coverage.independent_commit_ack_established, false);
+      assert.equal(r.acknowledgment_coverage.independent_commit_ack_status, "unknown_in_public_api");
       assert.equal(r.acknowledgment_coverage.tail_posture_alone_insufficient, true);
       assert.equal(r.acknowledgment_coverage.strict_filesystem_sync_claimed, false);
       assert.equal(r.semantic_evidence_recovery.recovered_from_original_wal, true);
@@ -2162,18 +2182,32 @@ async function main() {
       fs.mkdirSync(timeFirstDir, { recursive: true });
 
       const policyPath = path.join(trustedDir, "run-policy.cbor");
+      const timeFirstPolicyPath = path.join(trustedDir, "run-policy-time-first.cbor");
+      const subjectOnlyPolicyPath = path.join(trustedDir, "subject-only-policy.cbor");
       const unanchoredPolicyPath = path.join(trustedDir, "unanchored-policy.cbor");
       const honestBundleFile = path.join(honestDir, "bundle.cbor");
       const timeFirstBundleFile = path.join(timeFirstDir, "bundle.cbor");
       const sessionId = "a1-7-browser-dual-order";
 
-      // 1. Mint external trusted policy OUT OF BAND via standalone `echo-presentation-verify` CLI (no bundle input!)
+      // 1. Mint external trusted policies OUT OF BAND via standalone `echo-presentation-verify` CLI (no bundle input!)
       const mintRes = spawnSync(
         verifyBin,
-        ["mint-policy", "--session-id", sessionId, "--out", policyPath],
+        ["mint-policy", "--session-id", sessionId, "--arrival-order", "evidence-first", "--out", policyPath],
         { encoding: "utf8" }
       );
       assert.equal(mintRes.status, 0, `mint-policy failed: ${mintRes.stderr}`);
+      const mintTimeFirstRes = spawnSync(
+        verifyBin,
+        ["mint-policy", "--session-id", sessionId, "--arrival-order", "time-first", "--out", timeFirstPolicyPath],
+        { encoding: "utf8" }
+      );
+      assert.equal(mintTimeFirstRes.status, 0, `mint-policy time-first failed: ${mintTimeFirstRes.stderr}`);
+      const mintSubjOnlyRes = spawnSync(
+        verifyBin,
+        ["mint-policy", "--session-id", sessionId, "--subject-anchor-only", "--out", subjectOnlyPolicyPath],
+        { encoding: "utf8" }
+      );
+      assert.equal(mintSubjOnlyRes.status, 0);
       const mintUnanchoredRes = spawnSync(
         verifyBin,
         [
@@ -2189,6 +2223,7 @@ async function main() {
       assert.equal(mintUnanchoredRes.status, 0);
 
       const policyBuf = fs.readFileSync(policyPath);
+      const timeFirstPolicyBuf = fs.readFileSync(timeFirstPolicyPath);
       const unanchoredPolicyBuf = fs.readFileSync(unanchoredPolicyPath);
 
       // 2. Producer Browser Context: export BOTH arrival orders from browser WASM, strip bridge diagnostics, and CLOSE context!
@@ -2201,6 +2236,9 @@ async function main() {
 
       const exportedDual = await prodPage.evaluate(async (sid) => {
         const wasm = await import("./pkg/group_chat_kernel.js");
+        const shippingHasFaultExports =
+          typeof wasm.export_permissive_lying_bundle_cbor !== "undefined" ||
+          typeof wasm.run_all_thirteen_interventions_wasm !== "undefined";
         const rawEvidenceFirst = window.__ECHO_CHAT_DEBUG__.exportHonestBundleWithOrderBytes(
           sid,
           true
@@ -2213,11 +2251,17 @@ async function main() {
         const strippedEvidenceFirst = wasm.strip_bundle_bridge_diagnostics_cbor(rawEvidenceFirst);
         const strippedTimeFirst = wasm.strip_bundle_bridge_diagnostics_cbor(rawTimeFirst);
         return {
+          shippingHasFaultExports,
           evidenceFirst: Array.from(strippedEvidenceFirst),
           timeFirst: Array.from(strippedTimeFirst),
         };
       }, sessionId);
 
+      assert.equal(
+        exportedDual.shippingHasFaultExports,
+        false,
+        "Shipping pkg/ WASM must not expose fault-harness exports (`INV-28`)"
+      );
       assert.deepEqual(prodGuards.externalRequests, []);
       assert.deepEqual(prodGuards.consoleErrors, []);
       assert.deepEqual(prodGuards.pageErrors, []);
@@ -2240,12 +2284,32 @@ async function main() {
 
       const cliOrderB = spawnSync(
         verifyBin,
-        ["verify", "--policy", policyPath, "--bundle", timeFirstDir, "--json"],
+        ["verify", "--policy", timeFirstPolicyPath, "--bundle", timeFirstDir, "--json"],
         { encoding: "utf8" }
       );
       assert.equal(cliOrderB.status, 0, `CLI Order B failed: ${cliOrderB.stdout} ${cliOrderB.stderr}`);
       const cliOrderBReport = JSON.parse(cliOrderB.stdout.trim()).report;
       assert.equal(cliOrderBReport.verdict, "VERIFIED");
+
+      // Cross-order check (`P07`): EvidenceFirst dual-world policy MUST REJECT DueTimeFirst bundle (`W_director` tip anchor differs!)
+      const cliCrossOrder = spawnSync(
+        verifyBin,
+        ["verify", "--policy", policyPath, "--bundle", timeFirstDir, "--json"],
+        { encoding: "utf8" }
+      );
+      assert.equal(cliCrossOrder.status, 1);
+      assert.equal(JSON.parse(cliCrossOrder.stdout.trim()).report.verdict, "REJECTED");
+
+      // Subject-only policy (`P07`): returns INCOMPLETE at `historical_anchors` while preserving `subject_anchored_causal_focus`
+      const cliSubjOnly = spawnSync(
+        verifyBin,
+        ["verify", "--policy", subjectOnlyPolicyPath, "--bundle", honestDir, "--json"],
+        { encoding: "utf8" }
+      );
+      assert.equal(cliSubjOnly.status, 1);
+      const cliSubjOnlyRep = JSON.parse(cliSubjOnly.stdout.trim()).report;
+      assert.equal(cliSubjOnlyRep.verdict, "INCOMPLETE");
+      assert.equal(cliSubjOnlyRep.verified_claim_scope, "subject_anchored_causal_focus");
 
       const cliIncomplete = spawnSync(
         verifyBin,
@@ -2271,23 +2335,29 @@ async function main() {
 
       await cleanPage.goto(`${baseUrl}/clean-offline-verifier.html`, { waitUntil: "networkidle" });
       const wasmVerdicts = await cleanPage.evaluate(
-        async ({ pol, unanchoredPol, bunA, bunB }) => {
+        async ({ pol, polTf, unanchoredPol, bunA, bunB }) => {
           const wasm = await import("./pkg-verifier/group_chat_kernel.js");
           await wasm.default();
           // NO `wasm.init_chat()`!
           const pBytes = new Uint8Array(pol);
+          const pTfBytes = new Uint8Array(polTf);
           const upBytes = new Uint8Array(unanchoredPol);
           const aBytes = new Uint8Array(bunA);
           const bBytes = new Uint8Array(bunB);
+          const rulesBeforeVerify = wasm.observed_rule_invocation_total_wasm();
+          const orderA = JSON.parse(wasm.verify_presentation_bundle_cbor(pBytes, aBytes));
+          const rulesAfterVerify = wasm.observed_rule_invocation_total_wasm();
           return {
             hasChatDebug: Boolean(window.__ECHO_CHAT_DEBUG__),
-            orderA: JSON.parse(wasm.verify_presentation_bundle_cbor(pBytes, aBytes)),
-            orderB: JSON.parse(wasm.verify_presentation_bundle_cbor(pBytes, bBytes)),
+            ruleInvocationsDuringVerify: rulesAfterVerify - rulesBeforeVerify,
+            orderA,
+            orderB: JSON.parse(wasm.verify_presentation_bundle_cbor(pTfBytes, bBytes)),
             incomplete: JSON.parse(wasm.verify_presentation_bundle_cbor(upBytes, aBytes)),
           };
         },
         {
           pol: Array.from(policyBuf),
+          polTf: Array.from(timeFirstPolicyBuf),
           unanchoredPol: Array.from(unanchoredPolicyBuf),
           bunA: Array.from(evidenceFirstBuf),
           bunB: Array.from(timeFirstBuf),
@@ -2295,6 +2365,10 @@ async function main() {
       );
 
       assert.equal(wasmVerdicts.hasChatDebug, false);
+      assert.ok(
+        wasmVerdicts.ruleInvocationsDuringVerify >= 18,
+        `Standalone WASM verifier reexecution must invoke rewrite rules (got ${wasmVerdicts.ruleInvocationsDuringVerify})`
+      );
       assert.deepEqual(
         wasmVerdicts.orderA,
         cliOrderAReport,
@@ -2442,8 +2516,20 @@ async function main() {
       fs.writeFileSync(agyControlFile, rawAgyBundleBuf);
 
       const runPolicyBuf = fs.readFileSync(runPolicyPath);
+      const runTimeFirstPolicyPath = path.join(trustedDir, "run-policy-time-first.cbor");
+      const runTimeFirstPolicyBuf = fs.readFileSync(runTimeFirstPolicyPath);
       const honestBuf = fs.readFileSync(path.join(honestDir, "bundle.cbor"));
       const timeFirstBuf = fs.readFileSync(path.join(timeFirstDir, "bundle.cbor"));
+
+      // Pre-check exact input byte length & SHA-256 digest of the frozen browser-exported `lying-permissive/bundle.cbor` (`INV-29`)!
+      const frozenLyingDiskBuf = fs.readFileSync(lyingPermFile);
+      assert.equal(frozenLyingDiskBuf.length, lyingBuf.length);
+      const frozenLyingSha256 = crypto.createHash("sha256").update(frozenLyingDiskBuf).digest("hex");
+      assert.equal(
+        frozenLyingSha256,
+        crypto.createHash("sha256").update(lyingBuf).digest("hex"),
+        "Frozen browser-exported lying-permissive bundle bytes must match before CLI & WASM verification (`INV-29`)"
+      );
 
       // 2. Verify all 6 canonical verdict scenarios via standalone native `echo-presentation-verify` CLI!
       function runCliVerify(polFile, bunDirOrFile, expectedExit) {
@@ -2461,11 +2547,17 @@ async function main() {
       }
 
       const cliHonestA = runCliVerify(runPolicyPath, honestDir, 0);
-      const cliHonestB = runCliVerify(runPolicyPath, timeFirstDir, 0);
+      const cliHonestB = runCliVerify(runTimeFirstPolicyPath, timeFirstDir, 0);
       const cliLyingPerm = runCliVerify(runPolicyPath, lyingPermDir, 1);
       const cliTruncated = runCliVerify(runPolicyPath, truncatedDir, 1);
       const cliAgyControl = runCliVerify(agyPolicyPath, agyControlDir, 0);
       const cliAgyVsWallet = runCliVerify(runPolicyPath, agyControlDir, 1);
+
+      // Re-verify exact frozen lying-permissive SHA-256 after CLI execution (`INV-29`)!
+      assert.equal(
+        crypto.createHash("sha256").update(fs.readFileSync(lyingPermFile)).digest("hex"),
+        frozenLyingSha256
+      );
 
       assert.equal(cliHonestA.verdict, "VERIFIED");
       assert.equal(cliHonestB.verdict, "VERIFIED");
@@ -2476,19 +2568,18 @@ async function main() {
         true,
         "Permissive lying bundle must remain self-consistent under ordinary W_director replay while failing cross-worldline semantic derivation!"
       );
-      assert.equal(
-        cliLyingPerm.first_failure.check_id,
-        "cross_worldline_parent_and_award_law"
-      );
+      assert.equal(cliLyingPerm.reexecuted_director_observed_winner, "agy");
+      assert.equal(cliLyingPerm.reexecuted_director_focus_winner, "agy");
+      assert.equal(cliLyingPerm.derived_winner_agent_id, "codex");
+      assert.equal(cliLyingPerm.claimed_winner_agent_id, "agy");
+      assert.equal(cliLyingPerm.first_failure.check_id, "award_semantics");
       assert.equal(cliLyingPerm.first_failure.field, "award.winner_agent_id");
       assert.equal(cliLyingPerm.first_failure.expected, "codex");
       assert.equal(cliLyingPerm.first_failure.observed, "agy");
 
       assert.equal(cliTruncated.verdict, "INCOMPLETE");
-      assert.equal(
-        cliTruncated.first_failure.check_id,
-        "original_wal_recovery_and_ack_coverage"
-      );
+      assert.equal(cliTruncated.replay_self_consistent, false);
+      assert.equal(cliTruncated.first_failure.check_id, "wal_structural_recovery");
 
       assert.equal(cliAgyControl.verdict, "VERIFIED");
       assert.equal(cliAgyControl.derived_winner_agent_id, "agy");
@@ -2497,20 +2588,48 @@ async function main() {
 
       assert.equal(cliAgyVsWallet.verdict, "REJECTED");
       assert.equal(cliAgyVsWallet.replay_self_consistent, true);
-      assert.equal(
-        cliAgyVsWallet.first_failure.check_id,
-        "historical_anchor_authenticity"
-      );
+      assert.equal(cliAgyVsWallet.first_failure.check_id, "historical_anchors");
 
-      // 3. Clean Isolated Browser WASM Verifier (zero `init_chat()`, zero UI, zero bridge):
-      //    assert exact field-for-field `assert.deepEqual` parity across all 6 verdicts!
-      const cleanCtx = await browser.newContext({ viewport: { width: 1024, height: 768 } });
+      // 3. Clean Isolated Browser WASM Verifier (`pkg-verifier/`, zero `init_chat()`, zero bridge)
+      //    + Visual Proof Capture of Echo-based Cross-Worldline Verifier (`INV-02`, `INV-31`)!
+      const cleanCtx = await browser.newContext({ viewport: { width: 1440, height: 920 } });
       const cleanPage = await cleanCtx.newPage();
       await cleanPage.route("**/clean-lying-bridge-verifier.html", async (route) => {
         await route.fulfill({
           status: 200,
           contentType: "text/html",
-          body: "<!doctype html><meta charset='utf-8'><title>Clean Gate A.1 Verifier</title>",
+          body: `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Echo Cross-Worldline Verifier · pkg-verifier WASM</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; padding: 24px 32px; background: #09090b; color: #f4f4f5; font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #27272a; padding-bottom: 14px; margin-bottom: 18px; }
+    .title { font-size: 1.25rem; font-weight: 700; letter-spacing: -0.02em; }
+    .subtitle { color: #a1a1aa; font-size: 0.86rem; margin-top: 4px; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.76rem; font-weight: 700; }
+    .badge-fixture { background: #3f2b05; color: #fbbf24; border: 1px solid #b45309; }
+    .badge-rejected { background: #450a0a; color: #fca5a5; border: 1px solid #dc2626; }
+    .badge-pass { background: #052e16; color: #86efac; border: 1px solid #16a34a; }
+    .sentence-banner { background: #18181b; border: 1px solid #dc2626; border-radius: 10px; padding: 14px 18px; margin-bottom: 18px; display: flex; justify-content: space-between; align-items: center; }
+    .sentence-quote { font-size: 1.12rem; font-weight: 700; color: #fafafa; }
+    .grid { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 18px; }
+    .card { background: #121215; border: 1px solid #27272a; border-radius: 10px; padding: 14px 16px; }
+    .card h3 { margin: 0 0 10px 0; font-size: 0.92rem; color: #e4e4e7; display: flex; justify-content: space-between; align-items: center; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #27272a; vertical-align: top; }
+    th { color: #a1a1aa; font-weight: 600; width: 34%; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .ok { color: #4ade80; font-weight: 700; }
+    .fail { color: #f87171; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div id="verifier-proof-root"></div>
+</body>
+</html>`,
         });
       });
       const cleanGuards = await attachOfflineAndErrorGuards(cleanCtx, cleanPage, false);
@@ -2519,19 +2638,88 @@ async function main() {
         waitUntil: "networkidle",
       });
       const wasmVerdicts = await cleanPage.evaluate(
-        async ({ runPol, agyPol, honA, honB, lying, trunc, agyBun }) => {
+        async ({ runPol, runPolTf, agyPol, honA, honB, lying, trunc, agyBun }) => {
           const wasm = await import("./pkg-verifier/group_chat_kernel.js");
           await wasm.default();
           // Deliberately DO NOT call `wasm.init_chat()`!
           const rp = new Uint8Array(runPol);
+          const rpTf = new Uint8Array(runPolTf);
           const ap = new Uint8Array(agyPol);
           const strippedAgy = wasm.strip_bundle_bridge_diagnostics_cbor(new Uint8Array(agyBun));
+          const lyingPerm = JSON.parse(
+            wasm.verify_presentation_bundle_cbor(rp, new Uint8Array(lying))
+          );
+
+          // Render the live `pkg-verifier` report directly into the isolated verifier DOM (`INV-02`, `INV-31`)!
+          const root = document.getElementById("verifier-proof-root");
+          const checkRows = lyingPerm.checks
+            .map(
+              (c) => `<tr>
+                <td class="mono">#${c.ordinal} ${c.check_id}</td>
+                <td class="mono ${c.status === "PASS" ? "ok" : "fail"}">${c.status}</td>
+                <td class="mono">${c.summary}</td>
+              </tr>`
+            )
+            .join("");
+          const chatTrace = lyingPerm.chat_replay_trace;
+          const dirTrace = lyingPerm.director_replay_trace;
+          root.innerHTML = `
+            <div class="header">
+              <div>
+                <div class="title">Echo Cross-Worldline Verifier · Isolated <code>pkg-verifier</code> WASM</div>
+                <div class="subtitle">Zero <code>init_chat()</code> · Zero <code>GateABridge</code> · Bridge diagnostics stripped · Frozen browser bundle <code>${lyingPerm.bundle_digest_hex.slice(0, 20)}…</code></div>
+              </div>
+              <span class="badge badge-fixture" data-testid="permissive-fixture-label">[PERMISSIVE TEST HARNESS FIXTURE]</span>
+            </div>
+            <div class="sentence-banner" data-testid="earn-sentence-banner">
+              <div>
+                <div class="sentence-quote">“The lie replays perfectly. Echo still rejects it.”</div>
+                <div class="subtitle mono" data-testid="verifier-outcome-summary">
+                  replay_self_consistent = ${lyingPerm.replay_self_consistent} (W_chat ${chatTrace.actual_tick_count}/${chatTrace.expected_tick_count} PASS · W_director ${dirTrace.actual_tick_count}/${dirTrace.expected_tick_count} PASS) · Check #7 award_semantics = FAIL (expected=${lyingPerm.derived_winner_agent_id}, observed=${lyingPerm.claimed_winner_agent_id})
+                </div>
+              </div>
+              <span class="badge badge-rejected" data-testid="verifier-final-verdict">VERDICT · ${lyingPerm.verdict}</span>
+            </div>
+            <div class="grid">
+              <div class="card" data-testid="verifier-checks-card">
+                <h3><span>9 Non-Suppressing Verification Checks</span><span class="badge badge-pass">Checks 1–6 &amp; 8 PASS</span></h3>
+                <table>
+                  <thead><tr><th>Check</th><th>Status</th><th>Evidence</th></tr></thead>
+                  <tbody>${checkRows}</tbody>
+                </table>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:14px;">
+                <div class="card" data-testid="four-operation-attribution-card">
+                  <h3><span>Four Architectural Operations Distinguished</span></h3>
+                  <table>
+                    <tbody>
+                      <tr><th>1. Citation Recording</th><td class="mono"><code>TrustedRuntimeHost</code> intake recorded 176B <code>IngressCausalParent::TickReceipt</code> citation on witnessed envelope</td></tr>
+                      <tr><th>2. Parent Resolution</th><td class="mono ok">PASS · Resolved cited 176B receipt in <code>W_chat</code> retained provenance (tick 16)</td></tr>
+                      <tr><th>3. Replay &amp; Focus</th><td class="mono ok">PASS · Reexecuted <code>W_director</code> focused <code>${lyingPerm.reexecuted_director_focus_winner}</code> on <code>${lyingPerm.focused_lease_id}</code> (0 replay discrepancies)</td></tr>
+                      <tr><th>4. Award Semantics</th><td class="mono fail">FAIL · Echo-based cross-worldline verifier re-derived <code>derive_floor_award</code> = <code>${lyingPerm.derived_winner_agent_id}</code> ≠ claimed <code>${lyingPerm.claimed_winner_agent_id}</code></td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div class="card" data-testid="replay-traces-card">
+                  <h3><span>Completed Worldline Replay Traces</span><span class="badge badge-pass">0 Discrepancies</span></h3>
+                  <table>
+                    <tbody>
+                      <tr><th><code>W_chat</code> (Check #4)</th><td class="mono">${chatTrace.actual_tick_count} ticks reexecuted · ${chatTrace.discrepancy_count} discrepancies · tip commit ${chatTrace.rows[chatTrace.rows.length - 1].recomputed_commit_hash_hex.slice(0, 18)}…</td></tr>
+                      <tr><th><code>W_director</code> (Check #5)</th><td class="mono">${dirTrace.actual_tick_count} ticks reexecuted · ${dirTrace.discrepancy_count} discrepancies · tip commit ${dirTrace.rows[dirTrace.rows.length - 1].recomputed_commit_hash_hex.slice(0, 18)}…</td></tr>
+                      <tr><th>Dependency (Check #8)</th><td class="mono">${lyingPerm.director_dependency_proof.prerequisite_arrival_order} · rule <code>${lyingPerm.director_dependency_proof.focus_committing_rule}</code> · omission kept focus=None</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          `;
+
           return {
             hasChatDebug: Boolean(window.__ECHO_CHAT_DEBUG__),
             strippedAgyBytes: Array.from(strippedAgy),
             honestA: JSON.parse(wasm.verify_presentation_bundle_cbor(rp, new Uint8Array(honA))),
-            honestB: JSON.parse(wasm.verify_presentation_bundle_cbor(rp, new Uint8Array(honB))),
-            lyingPerm: JSON.parse(wasm.verify_presentation_bundle_cbor(rp, new Uint8Array(lying))),
+            honestB: JSON.parse(wasm.verify_presentation_bundle_cbor(rpTf, new Uint8Array(honB))),
+            lyingPerm,
             truncated: JSON.parse(wasm.verify_presentation_bundle_cbor(rp, new Uint8Array(trunc))),
             agyControl: JSON.parse(wasm.verify_presentation_bundle_cbor(ap, strippedAgy)),
             agyVsWallet: JSON.parse(wasm.verify_presentation_bundle_cbor(rp, strippedAgy)),
@@ -2539,14 +2727,67 @@ async function main() {
         },
         {
           runPol: Array.from(runPolicyBuf),
+          runPolTf: Array.from(runTimeFirstPolicyBuf),
           agyPol: Array.from(agyPolicyBuf),
           honA: Array.from(honestBuf),
           honB: Array.from(timeFirstBuf),
-          lying: Array.from(lyingBuf),
+          lying: Array.from(frozenLyingDiskBuf),
           trunc: Array.from(truncatedBuf),
           agyBun: Array.from(rawAgyBundleBuf),
         }
       );
+
+      // Assert visible rendered content, computed CSS visibility, bounding boxes, and factual correctness (`INV-02`, `INV-31`)!
+      const verifierUiProof = await cleanPage.evaluate(() => {
+        function inspectVisible(sel) {
+          const el = document.querySelector(sel);
+          if (!el) return { exists: false };
+          const st = getComputedStyle(el);
+          const rect = el.getBoundingClientRect();
+          return {
+            exists: true,
+            visible:
+              st.display !== "none" &&
+              st.visibility === "visible" &&
+              Number(st.opacity) > 0.9 &&
+              rect.width > 50 &&
+              rect.height >= 12,
+            rect: { width: rect.width, height: rect.height },
+            text: el.textContent.replace(/\s+/g, " ").trim(),
+          };
+        }
+        return {
+          fixtureBadge: inspectVisible('[data-testid="permissive-fixture-label"]'),
+          verdictBadge: inspectVisible('[data-testid="verifier-final-verdict"]'),
+          summaryLine: inspectVisible('[data-testid="verifier-outcome-summary"]'),
+          attributionCard: inspectVisible('[data-testid="four-operation-attribution-card"]'),
+          tracesCard: inspectVisible('[data-testid="replay-traces-card"]'),
+        };
+      });
+      assert.equal(verifierUiProof.fixtureBadge.visible, true, JSON.stringify(verifierUiProof.fixtureBadge));
+      assert.equal(verifierUiProof.fixtureBadge.text, "[PERMISSIVE TEST HARNESS FIXTURE]");
+      assert.equal(verifierUiProof.verdictBadge.visible, true, JSON.stringify(verifierUiProof.verdictBadge));
+      assert.equal(verifierUiProof.verdictBadge.text, "VERDICT · REJECTED");
+      assert.equal(verifierUiProof.summaryLine.visible, true, JSON.stringify(verifierUiProof.summaryLine));
+      assert.ok(
+        verifierUiProof.summaryLine.text.includes("replay_self_consistent = true") &&
+          verifierUiProof.summaryLine.text.includes("W_chat 16/16 PASS") &&
+          verifierUiProof.summaryLine.text.includes("W_director 2/2 PASS") &&
+          verifierUiProof.summaryLine.text.includes("expected=codex, observed=agy")
+      );
+      assert.equal(verifierUiProof.attributionCard.visible, true);
+      assert.ok(
+        verifierUiProof.attributionCard.text.includes("Citation Recording") &&
+          verifierUiProof.attributionCard.text.includes("Parent Resolution") &&
+          verifierUiProof.attributionCard.text.includes("Replay & Focus") &&
+          verifierUiProof.attributionCard.text.includes("Award Semantics")
+      );
+      assert.equal(verifierUiProof.tracesCard.visible, true);
+
+      await cleanPage.screenshot({
+        path: path.join(screenshotsDir, "10-echo-cross-worldline-verifier-p01-p02.png"),
+        fullPage: false,
+      });
 
       assert.equal(wasmVerdicts.hasChatDebug, false);
       fs.writeFileSync(agyControlFile, Buffer.from(wasmVerdicts.strippedAgyBytes));
@@ -2610,7 +2851,21 @@ async function main() {
 
       const liveLieBeforeDue = await vidPage.evaluate(() => {
         const box = document.querySelector('[data-testid="lying-bridge-inspector-box"]');
+        const st = box ? getComputedStyle(box) : null;
+        const rect = box ? box.getBoundingClientRect() : null;
+        const boxVisible = Boolean(
+          box &&
+            st.display !== "none" &&
+            st.visibility === "visible" &&
+            Number(st.opacity) > 0.9 &&
+            rect.width > 180 &&
+            rect.height > 60
+        );
         const badge = document.querySelector('[data-testid="lying-bridge-withheld-badge"]')?.textContent || "";
+        const disclosureTxt =
+          document.querySelector('[data-testid="lying-bridge-fixture-disclosure"]')?.textContent || "";
+        const citationTxt =
+          document.querySelector('[data-testid="lying-bridge-citation-recorded"]')?.textContent || "";
         const parentTxt = document.querySelector('[data-testid="lying-bridge-parent-green"]')?.textContent || "";
         const awardTxt = document.querySelector('[data-testid="lying-bridge-award-red"]')?.textContent || "";
         const guardTxt = document.querySelector('[data-testid="lying-bridge-guard-detail"]')?.textContent || "";
@@ -2623,7 +2878,10 @@ async function main() {
           ?.getAttribute("data-stage-hidden");
         return {
           hasBox: Boolean(box),
+          boxVisible,
           badge,
+          disclosureTxt,
+          citationTxt,
           parentTxt,
           awardTxt,
           guardTxt,
@@ -2632,7 +2890,10 @@ async function main() {
         };
       });
       assert.equal(liveLieBeforeDue.hasBox, true);
+      assert.equal(liveLieBeforeDue.boxVisible, true);
       assert.equal(liveLieBeforeDue.badge, "FOCUS WITHHELD");
+      assert.ok(liveLieBeforeDue.disclosureTxt.includes("[SYNTHETIC LYING COURIER INJECTION]"));
+      assert.ok(liveLieBeforeDue.citationTxt.includes("TrustedRuntimeHost"));
       assert.ok(
         liveLieBeforeDue.parentTxt.includes("GREEN · VALID") &&
           liveLieBeforeDue.parentTxt.includes("tick 16")
@@ -2645,6 +2906,10 @@ async function main() {
       assert.ok(liveLieBeforeDue.guardTxt.includes("FocusLease == None"));
       assert.equal(liveLieBeforeDue.hasFocus, false);
       assert.equal(liveLieBeforeDue.leaseHidden, "true");
+      await vidPage.screenshot({
+        path: path.join(screenshotsDir, "11-live-consumer-guard-refusal.png"),
+        fullPage: false,
+      });
 
       // Hold briefly for human readability in the recording, then deliver honest Codex evidence + advance to 23,600 ms!
       await vidPage.waitForTimeout(800);
@@ -2913,9 +3178,12 @@ async function main() {
               wal_valid:
                 report.a1_6_portable_bundle.four_property_report_without_bridge_diagnostics
                   .wal_structural_validity.valid,
-              all_commits_acknowledged:
+              producer_handles_cover_submissions_and_receipts:
                 report.a1_6_portable_bundle.four_property_report_without_bridge_diagnostics
-                  .acknowledgment_coverage.all_commits_acknowledged,
+                  .acknowledgment_coverage.producer_handles_cover_submissions_and_receipts,
+              independent_commit_ack_status:
+                report.a1_6_portable_bundle.four_property_report_without_bridge_diagnostics
+                  .acknowledgment_coverage.independent_commit_ack_status,
               recovered_from_original_wal:
                 report.a1_6_portable_bundle.four_property_report_without_bridge_diagnostics
                   .semantic_evidence_recovery.recovered_from_original_wal,
@@ -2976,6 +3244,47 @@ async function main() {
       fs.writeFileSync(
         path.join(__dirname, "traces", "gate-a1-ledger.json"),
         `${JSON.stringify(gateA1Ledger, null, 2)}\n`,
+        "utf8"
+      );
+
+      // 6. Write build & run-nonce freshness manifest (`traces/verify-run-manifest.json`, `INV-32`)!
+      const verifyRunManifest = {
+        schema: "desk.exp.group_chat.verify_run_manifest/v1",
+        run_nonce: process.env.VERIFY_RUN_NONCE || `manual-${crypto.randomUUID()}`,
+        generated_at: new Date().toISOString(),
+        wasm_blake3: {
+          pkg: cliHonestA ? (() => {
+            // Read BLAKE3 digests from compiled WASM binaries via echo-presentation-verify report / node
+            return null;
+          })() : null,
+        },
+        frozen_lying_bundle_blake3: cliLyingPerm.bundle_digest_hex,
+        frozen_lying_bundle_sha256: frozenLyingSha256,
+        frozen_lying_bundle_bytes: frozenLyingDiskBuf.length,
+        screenshots: {
+          cross_worldline_verifier: "screenshots/10-echo-cross-worldline-verifier-p01-p02.png",
+          live_consumer_guard: "screenshots/11-live-consumer-guard-refusal.png",
+        },
+      };
+      // Compute BLAKE3 of the 3 `.wasm` binaries using `b3sum` or `echo-presentation-verify`!
+      // Notice `echo-presentation-verify verify --policy <pol> --bundle <file>` computes `bundle_digest_hex = blake3(bundle_bytes)` BEFORE decoding!
+      for (const [key, relWasm] of [
+        ["pkg", "pkg/group_chat_kernel_bg.wasm"],
+        ["pkg_verifier", "pkg-verifier/group_chat_kernel_bg.wasm"],
+        ["pkg_test_harness", "pkg-test-harness/group_chat_kernel_bg.wasm"],
+      ]) {
+        const wasmFile = path.join(__dirname, relWasm);
+        const digestProbe = spawnSync(
+          verifyBin,
+          ["verify", "--policy", runPolicyPath, "--bundle", wasmFile, "--json"],
+          { encoding: "utf8" }
+        );
+        const parsedProbe = JSON.parse(digestProbe.stdout.trim());
+        verifyRunManifest.wasm_blake3[key] = parsedProbe.report.bundle_digest_hex;
+      }
+      fs.writeFileSync(
+        path.join(__dirname, "traces", "verify-run-manifest.json"),
+        `${JSON.stringify(verifyRunManifest, null, 2)}\n`,
         "utf8"
       );
     }

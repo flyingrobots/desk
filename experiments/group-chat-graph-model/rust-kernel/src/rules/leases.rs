@@ -27,6 +27,7 @@ use crate::schema::{
 /// Matcher for `cmd/chat/begin_generation`.
 #[must_use]
 pub fn matches_begin_generation(view: GraphView<'_>, scope: &NodeId) -> bool {
+    super::record_rule_matcher_invocation();
     matches_eint_op(view, scope, OP_BEGIN_GENERATION)
 }
 
@@ -77,6 +78,7 @@ pub fn execute_begin_generation(
     scope: &NodeId,
     delta: &mut TickDelta,
 ) {
+    super::record_rule_executor_invocation();
     let _ = view.node(scope);
     let Some(vars_bytes) = observed_eint_vars_for_op(view, scope, OP_BEGIN_GENERATION) else {
         return;
@@ -189,6 +191,7 @@ pub fn execute_begin_generation(
 /// Matcher for `cmd/chat/expire_lease`.
 #[must_use]
 pub fn matches_expire_lease(view: GraphView<'_>, scope: &NodeId) -> bool {
+    super::record_rule_matcher_invocation();
     matches_eint_op(view, scope, OP_EXPIRE_LEASE)
 }
 
@@ -239,6 +242,7 @@ pub fn execute_expire_lease(
     scope: &NodeId,
     delta: &mut TickDelta,
 ) {
+    super::record_rule_executor_invocation();
     let _ = view.node(scope);
     let Some(vars_bytes) = observed_eint_vars_for_op(view, scope, OP_EXPIRE_LEASE) else {
         return;

@@ -4,7 +4,8 @@
 
 use warp_core::{
     CAUSAL_TICK_RECEIPT_REF_LEN, CausalReceiptHistoryEntry, CausalTickReceiptRef, IngressPayload,
-    ProvenanceStore, TickCommitStatus, TrustedRuntimeHost, WarpTickPatchV1, WorldlineTick,
+    ProvenanceStore, TickCommitStatus, TickReceiptDisposition, TrustedRuntimeHost, WarpTickPatchV1,
+    WorldlineTick,
 };
 
 use crate::award_law::{AppliedAwardTransition, derive_floor_award};
@@ -12,7 +13,9 @@ use crate::cbor_atoms::BidSlotState;
 use crate::director::{DirectorSnapshotV1, OP_DIRECTOR_OBSERVE_AWARD};
 use crate::ids::{U64Str, hex32};
 use crate::room_view::RoomSnapshot;
+use crate::rules::rule_id_for_name;
 use crate::trusted_causal::RoundBidScoreSummaryV1;
+use crate::trusted_host::CONTRACT_CMD_DIRECTOR_OBSERVE_AWARD;
 
 use super::bundle_manifest::PresentationEvidenceBundleV1;
 use super::export::{
@@ -64,23 +67,53 @@ pub(super) fn assemble_four_property_report(
     let rec_chat_commit = tip_commit_hash_for(&restored_host, chat_wl, rec_chat_tick)?;
     let rec_dir_commit = tip_commit_hash_for(&restored_host, dir_wl, rec_dir_tick)?;
 
-    if rec_chat_tick.as_u64() != bundle.chat_worldline.tip_frontier_tick
-        || rec_chat_root != bundle.chat_worldline.tip_state_root
-        || rec_chat_commit != bundle.chat_worldline.tip_commit_hash
-    {
-        return Err(PortableBundleError::SemanticRecoveryFailed(
-            "recovered W_chat tip tick/state_root/commit_hash disagreed with bundle manifest"
-                .to_owned(),
-        ));
+    if rec_chat_tick.as_u64() != bundle.chat_worldline.tip_frontier_tick {
+        return Err(PortableBundleError::ManifestTipMismatch {
+            worldline: "chat_worldline",
+            field: "tip_frontier_tick",
+            manifest_value: bundle.chat_worldline.tip_frontier_tick.to_string(),
+            recovered_value: rec_chat_tick.as_u64().to_string(),
+        });
     }
-    if rec_dir_tick.as_u64() != bundle.director_worldline.tip_frontier_tick
-        || rec_dir_root != bundle.director_worldline.tip_state_root
-        || rec_dir_commit != bundle.director_worldline.tip_commit_hash
-    {
-        return Err(PortableBundleError::SemanticRecoveryFailed(
-            "recovered W_director tip tick/state_root/commit_hash disagreed with bundle manifest"
-                .to_owned(),
-        ));
+    if rec_chat_root != bundle.chat_worldline.tip_state_root {
+        return Err(PortableBundleError::ManifestTipMismatch {
+            worldline: "chat_worldline",
+            field: "tip_state_root",
+            manifest_value: hex32(&bundle.chat_worldline.tip_state_root),
+            recovered_value: hex32(&rec_chat_root),
+        });
+    }
+    if rec_chat_commit != bundle.chat_worldline.tip_commit_hash {
+        return Err(PortableBundleError::ManifestTipMismatch {
+            worldline: "chat_worldline",
+            field: "tip_commit_hash",
+            manifest_value: hex32(&bundle.chat_worldline.tip_commit_hash),
+            recovered_value: hex32(&rec_chat_commit),
+        });
+    }
+    if rec_dir_tick.as_u64() != bundle.director_worldline.tip_frontier_tick {
+        return Err(PortableBundleError::ManifestTipMismatch {
+            worldline: "director_worldline",
+            field: "tip_frontier_tick",
+            manifest_value: bundle.director_worldline.tip_frontier_tick.to_string(),
+            recovered_value: rec_dir_tick.as_u64().to_string(),
+        });
+    }
+    if rec_dir_root != bundle.director_worldline.tip_state_root {
+        return Err(PortableBundleError::ManifestTipMismatch {
+            worldline: "director_worldline",
+            field: "tip_state_root",
+            manifest_value: hex32(&bundle.director_worldline.tip_state_root),
+            recovered_value: hex32(&rec_dir_root),
+        });
+    }
+    if rec_dir_commit != bundle.director_worldline.tip_commit_hash {
+        return Err(PortableBundleError::ManifestTipMismatch {
+            worldline: "director_worldline",
+            field: "tip_commit_hash",
+            manifest_value: hex32(&bundle.director_worldline.tip_commit_hash),
+            recovered_value: hex32(&rec_dir_commit),
+        });
     }
 
     // Read recovered `W_director` snapshot & query paginated `causal_receipt_history` across both worlds (`R-7`)!
@@ -117,7 +150,9 @@ pub(super) fn assemble_four_property_report(
     )
     .map_err(PortableBundleError::SemanticRecoveryFailed)?;
 
-    let mut observe_entries: Vec<&CausalReceiptHistoryEntry> = Vec::new();
+    let obs_rule_a = rule_id_for_name("cmd/director/observe_award");
+    let obs_rule_b = rule_id_for_name(CONTRACT_CMD_DIRECTOR_OBSERVE_AWARD);
+    let mut applied_observe_entries: Vec<&CausalReceiptHistoryEntry> = Vec::new();
     for entry in &dir_entries {
         if let Some(env) = restored_host
             .runtime()
@@ -126,17 +161,44 @@ pub(super) fn assemble_four_property_report(
             let IngressPayload::LocalIntent { intent_bytes, .. } = env.payload();
             if let Ok((op_id, _)) = echo_wasm_abi::unpack_intent_v1(intent_bytes)
                 && op_id == OP_DIRECTOR_OBSERVE_AWARD
+                && let Some(prov_t) = entry.receipt_ref.worldline_tick_after.checked_sub(1)
+                && restored_host
+                    .provenance()
+                    .entry(dir_wl, prov_t)
+                    .ok()
+                    .is_some_and(|pe| {
+                        let rule_applied = pe.tick_receipt.as_ref().is_some_and(|tr| {
+                            tr.entries().iter().any(|re| {
+                                re.disposition == TickReceiptDisposition::Applied
+                                    && (re.rule_id == obs_rule_a || re.rule_id == obs_rule_b)
+                            })
+                        });
+                        let mutated = pe.patch.as_ref().is_some_and(|p| {
+                            let obs_n = crate::director::director_obs_node_id(
+                                &bundle.director_config.cue_id,
+                            );
+                            p.ops.iter().any(|op| {
+                                matches!(
+                                    op,
+                                    warp_core::WarpOp::SetAttachment { key, value: Some(_) }
+                                        if matches!(key.owner, warp_core::AttachmentOwner::Node(nk) if nk.local_id == obs_n)
+                                )
+                            })
+                        });
+                        rule_applied && mutated
+                    })
             {
-                observe_entries.push(entry);
+                applied_observe_entries.push(entry);
             }
         }
     }
-    let consumer_opt =
-        if observe_entries.len() == 1 && observe_entries[0].causal_parent_receipts.len() == 1 {
-            Some(observe_entries[0])
-        } else {
-            None
-        };
+    let consumer_opt = if applied_observe_entries.len() == 1
+        && applied_observe_entries[0].causal_parent_receipts.len() == 1
+    {
+        Some(applied_observe_entries[0])
+    } else {
+        None
+    };
 
     let (proj_consumer, cited_hex, proj_producer, rederived_award, ord_opt, consec_opt, bid_scores) =
         if let Some(ce) = consumer_opt {
@@ -285,7 +347,7 @@ pub(super) fn assemble_four_property_report(
         };
 
     let semantic_matches = match (&dir_snap.observed, &dir_snap.focus, &rederived_award) {
-        (None, None, None) => observe_entries.is_empty(),
+        (None, None, None) => applied_observe_entries.is_empty(),
         (Some(obs), focus_opt, Some(award)) => {
             let obs_ok = obs.source_posture == "ticketed_receipt"
                 && obs.winner_agent_id == award.winner_agent_id
@@ -299,7 +361,7 @@ pub(super) fn assemble_four_property_report(
                     && f.consumed_observation_id == obs.observation_id
                     && f.award_observation_digest_hex == obs.bound_envelope_digest_hex
             });
-            obs_ok && foc_ok && observe_entries.len() == 1
+            obs_ok && foc_ok && applied_observe_entries.len() == 1
         }
         _ => false,
     };

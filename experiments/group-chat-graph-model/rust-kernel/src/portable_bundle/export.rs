@@ -179,7 +179,10 @@ impl PresentationEvidenceBundleV1 {
             ack_subs.push(sub_hash);
             ack_refs.push(ref_bytes);
         }
-        let ack_commits: Vec<Hash> = commits.iter().map(|c| c.commit_digest).collect();
+        // P08: Do NOT self-copy `wal.commits()` into `acknowledged_commit_digests`!
+        // `TrustedRuntimeWal::last_synced_commit_digest` is private in `warp-core` 845b531, and
+        // `InMemoryWalStore` has no independent storage ACK watermark beyond producer handles/outcomes.
+        let ack_commits: Vec<Hash> = Vec::new();
 
         Ok(Self {
             schema_version: PRESENTATION_BUNDLE_SCHEMA_V1.to_owned(),

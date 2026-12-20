@@ -25,8 +25,8 @@ use crate::trusted_host::{
     CONTRACT_CMD_DIRECTOR_ADVANCE_TIME, TrustedGateA1Host, TrustedHostError,
 };
 use crate::verifier::{
-    PrerequisiteOrder, TrustedVerificationPolicyV1, VerificationReportV1, VerificationVerdict,
-    build_honest_bundle_with_arrival_order, verify_bundle_against_policy,
+    AnchorPolicy, PrerequisiteOrder, TrustedVerificationPolicyV1, VerificationReportV1,
+    VerificationVerdict, build_honest_bundle_with_arrival_order, verify_bundle_against_policy,
 };
 
 use super::LyingBridgeInterventionOutcomeV1;
@@ -61,8 +61,13 @@ pub(super) fn run_rows_1_to_4(
     // =========================================================================
     let honest_a = build_honest_bundle_with_arrival_order(sid, PrerequisiteOrder::EvidenceFirst)?;
     let honest_b = build_honest_bundle_with_arrival_order(sid, PrerequisiteOrder::DueTimeFirst)?;
+    let time_first_policy_bytes = TrustedVerificationPolicyV1::mint_scene_04_out_of_band(
+        sid,
+        AnchorPolicy::AnchoredWithOrder(PrerequisiteOrder::DueTimeFirst),
+    )?
+    .to_canonical_cbor()?;
     let rep_a = verify_bundle_against_policy(wallet_policy_bytes, &honest_a);
-    let rep_b = verify_bundle_against_policy(wallet_policy_bytes, &honest_b);
+    let rep_b = verify_bundle_against_policy(&time_first_policy_bytes, &honest_b);
     let row1_ok = rep_a.verdict == VerificationVerdict::Verified
         && rep_b.verdict == VerificationVerdict::Verified
         && rep_a.focused_lease_id.as_deref() == Some("w0-lease-3")
@@ -241,7 +246,7 @@ pub(super) fn run_rows_1_to_4(
         live_guard_outcome: "rejected_selector_and_binding".to_owned(),
         offline_verifier_verdict: Some("REJECTED".to_owned()),
         offline_first_failure: Some(
-            "cross_worldline_parent_and_award_law:award.resolved_bid_round_ordinal".to_owned(),
+            "award_semantics:award.resolved_bid_round_ordinal".to_owned(),
         ),
         evidence: serde_json::json!({
             "earlier_round_rejected": earlier_recv_rejected,
@@ -570,11 +575,39 @@ pub(super) fn run_rows_5_to_8(
         }],
     );
     let duplicate_deduped = matches!(dup_res, Err(TrustedHostError::DuplicateSubmission { .. }));
+    let mut late_ref_host =
+        TrustedGateA1Host::boot_default_two_worlds(sid).map_err(|e| e.to_string())?;
+    let (_, late_ref_award) = late_ref_host
+        .step_scene_04_chat_award_ticketed()
+        .map_err(|e| e.to_string())?;
+    late_ref_host
+        .advance_director_time_ticketed(23_600, 1)
+        .map_err(|e| e.to_string())?;
+    late_ref_host
+        .advance_director_time_ticketed(24_400, 2)
+        .map_err(|e| e.to_string())?;
+    let (_, late_ref_cbor) = late_ref_host
+        .export_ticketed_bound_award(0, "req-late-dup", late_ref_award)
+        .map_err(|e| e.to_string())?;
+    late_ref_host
+        .observe_director_award_with_verified_parent(
+            &late_ref_cbor,
+            vec![IngressCausalParent::TickReceipt {
+                receipt_ref: late_ref_award,
+            }],
+        )
+        .map_err(|e| e.to_string())?;
+    let late_policy_bytes = TrustedVerificationPolicyV1::mint_from_independent_reference_host(
+        sid,
+        &late_ref_host,
+        "independent_delayed_3tick_director_reference",
+    )?
+    .to_canonical_cbor()?;
     let late_bundle = PresentationEvidenceBundleV1::export_from_trusted_host(&dup_delay_host, None)
         .map_err(|e| e.to_string())?
         .to_canonical_cbor()
         .map_err(|e| e.to_string())?;
-    let late_rep = verify_bundle_against_policy(wallet_policy_bytes, &late_bundle);
+    let late_rep = verify_bundle_against_policy(&late_policy_bytes, &late_bundle);
     let row7_ok = duplicate_deduped && late_rep.verdict == VerificationVerdict::Verified;
     rows.push(LyingBridgeInterventionOutcomeV1 {
         row_number: 7,
@@ -599,7 +632,7 @@ pub(super) fn run_rows_5_to_8(
         && trunc_rep
             .first_failure
             .as_ref()
-            .is_some_and(|f| f.check_id == "original_wal_recovery_and_ack_coverage");
+            .is_some_and(|f| f.check_id == "wal_structural_recovery");
     rows.push(LyingBridgeInterventionOutcomeV1 {
         row_number: 8,
         intervention_id: "remove_retained_parent_evidence_incomplete".to_owned(),
@@ -735,8 +768,7 @@ pub(super) fn run_rows_9_to_13(
             .to_owned(),
         offline_verifier_verdict: Some("REJECTED".to_owned()),
         offline_first_failure: Some(
-            "independent_director_reexecution_and_dependency:director_execution_dependency"
-                .to_owned(),
+            "focus_dependency:director_execution_dependency".to_owned(),
         ),
         evidence: serde_json::json!({
             "decorative_timer_mutant_caught": mutant_caught,
@@ -758,7 +790,7 @@ pub(super) fn run_rows_9_to_13(
         && agy_vs_wallet_rep
             .first_failure
             .as_ref()
-            .is_some_and(|f| f.check_id == "historical_anchor_authenticity");
+            .is_some_and(|f| f.check_id == "historical_anchors");
     rows.push(LyingBridgeInterventionOutcomeV1 {
         row_number: 10,
         intervention_id: "change_bids_so_agy_legally_wins".to_owned(),

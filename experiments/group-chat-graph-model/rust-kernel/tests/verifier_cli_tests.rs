@@ -111,6 +111,13 @@ fn verifies_both_prerequisite_arrival_orders_and_actual_execution_dependencies_w
     assert!(dep_a.counterfactual_omission_kept_focus_none);
 
     // 2. Order B: advanceTime(23_600) -> observeAward
+    let policy_b_bytes = TrustedVerificationPolicyV1::mint_scene_04_out_of_band(
+        "a1-7-dual-order",
+        AnchorPolicy::AnchoredWithOrder(PrerequisiteOrder::DueTimeFirst),
+    )
+    .unwrap()
+    .to_canonical_cbor()
+    .unwrap();
     let raw_order_b =
         build_honest_bundle_with_arrival_order("a1-7-dual-order", PrerequisiteOrder::DueTimeFirst)
             .unwrap();
@@ -119,7 +126,7 @@ fn verifies_both_prerequisite_arrival_orders_and_actual_execution_dependencies_w
         .without_bridge_diagnostics()
         .to_canonical_cbor()
         .unwrap();
-    let rep_b = verify_bundle_against_policy(&policy_bytes, &stripped_b);
+    let rep_b = verify_bundle_against_policy(&policy_b_bytes, &stripped_b);
     assert_eq!(rep_b.verdict, VerificationVerdict::Verified, "{rep_b:?}");
     let dep_b = rep_b.director_dependency_proof.as_ref().unwrap();
     assert_eq!(dep_b.prerequisite_arrival_order, "due_time_before_evidence");
@@ -154,7 +161,7 @@ fn policy_without_historical_anchors_returns_incomplete_while_altered_second_run
     assert!(!rep_inc.historical_anchor_verified);
     assert_eq!(
         rep_inc.first_failure.as_ref().unwrap().check_id,
-        "historical_anchor_authenticity"
+        "historical_anchors"
     );
 
     // 2. Altered second internally consistent run (steps an extra 17th chat batch `w0-b17` after the Round 3 award!)
@@ -203,7 +210,7 @@ fn policy_without_historical_anchors_returns_incomplete_while_altered_second_run
     assert!(!rep_rej.historical_anchor_verified);
     assert_eq!(
         rep_rej.first_failure.as_ref().unwrap().check_id,
-        "historical_anchor_authenticity"
+        "historical_anchors"
     );
 }
 
@@ -520,30 +527,40 @@ fn p2_rejects_spoofed_tip_commit_hash_and_manifest_lies_even_on_state_root_colli
 #[test]
 fn p3_verifies_honest_multi_page_director_history_past_32_ticks() {
     let sid = "p3-paginated-34-ticks";
-    let policy_bytes =
-        TrustedVerificationPolicyV1::mint_scene_04_out_of_band(sid, AnchorPolicy::Anchored)
-            .unwrap()
-            .to_canonical_cbor()
+
+    let run_34_ticks = || {
+        let mut h = TrustedGateA1Host::boot_default_two_worlds(sid).unwrap();
+        let (_, codex_award_ref) = h.step_scene_04_chat_award_ticketed().unwrap();
+        let (_, award_bytes) = h
+            .export_ticketed_bound_award(0, "req-34-ticks-honest", codex_award_ref)
             .unwrap();
 
-    let mut host = TrustedGateA1Host::boot_default_two_worlds(sid).unwrap();
-    let (_, codex_award_ref) = host.step_scene_04_chat_award_ticketed().unwrap();
-    let (_, award_bytes) = host
-        .export_ticketed_bound_award(0, "req-34-ticks-honest", codex_award_ref)
+        for step in 1..=32u64 {
+            h.advance_director_time_ticketed(step * 500, step).unwrap();
+        }
+        h.observe_director_award_with_verified_parent(
+            &award_bytes,
+            vec![IngressCausalParent::TickReceipt {
+                receipt_ref: codex_award_ref,
+            }],
+        )
         .unwrap();
+        h.advance_director_time_ticketed(23_600, 34).unwrap();
+        h
+    };
 
-    for step in 1..=32u64 {
-        host.advance_director_time_ticketed(step * 500, step)
-            .unwrap();
-    }
-    host.observe_director_award_with_verified_parent(
-        &award_bytes,
-        vec![IngressCausalParent::TickReceipt {
-            receipt_ref: codex_award_ref,
-        }],
+    let ref_host = run_34_ticks();
+    let policy_bytes = TrustedVerificationPolicyV1::mint_from_independent_reference_host(
+        sid,
+        &ref_host,
+        "independent_34tick_reference",
     )
+    .unwrap()
+    .to_canonical_cbor()
     .unwrap();
-    host.advance_director_time_ticketed(23_600, 34).unwrap();
+    drop(ref_host);
+
+    let host = run_34_ticks();
 
     let bundle_bytes = PresentationEvidenceBundleV1::export_from_trusted_host(&host, None)
         .unwrap()

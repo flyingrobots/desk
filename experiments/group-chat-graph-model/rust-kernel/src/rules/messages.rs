@@ -26,6 +26,7 @@ use crate::schema::{
 /// Matcher for `cmd/chat/post_human_message`.
 #[must_use]
 pub fn matches_post_human(view: GraphView<'_>, scope: &NodeId) -> bool {
+    super::record_rule_matcher_invocation();
     matches_eint_op(view, scope, OP_POST_HUMAN_MESSAGE)
 }
 
@@ -184,6 +185,7 @@ pub fn execute_post_human(
     scope: &NodeId,
     delta: &mut TickDelta,
 ) {
+    super::record_rule_executor_invocation();
     let _ = view.node(scope);
     let Some(vars_bytes) = observed_eint_vars_for_op(view, scope, OP_POST_HUMAN_MESSAGE) else {
         return;
@@ -442,6 +444,7 @@ pub fn execute_post_human(
 /// Matcher for `cmd/chat/post_bot_reply`.
 #[must_use]
 pub fn matches_post_bot_reply(view: GraphView<'_>, scope: &NodeId) -> bool {
+    super::record_rule_matcher_invocation();
     matches_eint_op(view, scope, OP_POST_BOT_REPLY)
 }
 
@@ -550,6 +553,7 @@ pub fn execute_post_bot_reply(
     scope: &NodeId,
     delta: &mut TickDelta,
 ) {
+    super::record_rule_executor_invocation();
     let _ = view.node(scope);
     let Some(vars_bytes) = observed_eint_vars_for_op(view, scope, OP_POST_BOT_REPLY) else {
         return;

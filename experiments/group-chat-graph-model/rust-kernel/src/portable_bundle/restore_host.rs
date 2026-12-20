@@ -72,10 +72,10 @@ pub(super) fn restore_fresh_host_from_wal(
     let mut witnessed_records = Vec::with_capacity(submissions_idx.len());
     for (sub_id, sub_entry) in submissions_idx.entries() {
         let mat = env_by_sub.remove(sub_id).ok_or_else(|| {
-            PortableBundleError::SemanticRecoveryFailed(format!(
-                "missing SubmissionEnvelopeRetained for {}",
-                hex32(sub_id)
-            ))
+            PortableBundleError::MissingRetainedMaterial {
+                coordinate: format!("submission:{}", hex32(sub_id)),
+                detail: format!("missing SubmissionEnvelopeRetained for {}", hex32(sub_id)),
+            }
         })?;
         if mat.canonical_envelope_digest != sub_entry.acceptance.canonical_envelope_digest
             || mat.submission_generation == 0
@@ -126,20 +126,29 @@ pub(super) fn restore_fresh_host_from_wal(
             .frames
             .iter()
             .position(|f| f.header.record_kind == WalRecordKind::RuntimeStateDeltaRecorded)
-            .ok_or_else(|| {
-                PortableBundleError::SemanticRecoveryFailed(
-                    "SchedulerTick missing RuntimeStateDeltaRecorded frame".to_owned(),
-                )
+            .ok_or_else(|| PortableBundleError::MissingRetainedMaterial {
+                coordinate: format!("tx:{}", hex32(&tx.commit.transaction_id.as_hash())),
+                detail: "SchedulerTick missing RuntimeStateDeltaRecorded frame".to_owned(),
             })?;
         let state_delta_frame = &tx.frames[state_delta_idx];
-        let state_delta = WalRuntimeStateDeltaRecord::from_payload_bytes(
-            &state_delta_frame.payload.canonical_bytes,
-        )
-        .map_err(|e| {
-            PortableBundleError::SemanticRecoveryFailed(format!(
-                "missing or corrupt replayable WalRuntimeStateDeltaRecord: {e}"
-            ))
-        })?;
+        let raw_delta_bytes = &state_delta_frame.payload.canonical_bytes;
+        if raw_delta_bytes.len() == 32 && !raw_delta_bytes.starts_with(b"EPRV") {
+            return Err(PortableBundleError::MissingRetainedMaterial {
+                coordinate: format!(
+                    "tx:{}/lsn:{}",
+                    hex32(&tx.commit.transaction_id.as_hash()),
+                    state_delta_frame.header.lsn.as_u64()
+                ),
+                detail: "RuntimeStateDeltaRecorded retained 32-byte digest only without replayable ProvenanceEntry bytes".to_owned(),
+            });
+        }
+        let state_delta = WalRuntimeStateDeltaRecord::from_payload_bytes(raw_delta_bytes).map_err(
+            |e| {
+                PortableBundleError::WalStructuralInvalid(format!(
+                    "corrupt WalRuntimeStateDeltaRecord payload: {e}"
+                ))
+            },
+        )?;
         let entry = state_delta.provenance_entry().clone();
         let head_key = entry.head_key.ok_or_else(|| {
             PortableBundleError::SemanticRecoveryFailed(

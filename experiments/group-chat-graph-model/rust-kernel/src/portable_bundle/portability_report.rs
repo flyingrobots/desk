@@ -23,21 +23,36 @@ pub struct WalStructuralValidityReportV1 {
     pub tail_posture: String,
 }
 
-/// Property 2 report: Acknowledgment coverage (kept explicitly separate from `RecoveryTailPosture::Clean`!).
+/// Property 2 report: Acknowledgment evidence separated into submission coverage, receipt coverage,
+/// producer testimony, independent storage ACK, and durable storage posture (`P08`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcknowledgmentCoverageReportV1 {
-    /// True iff every `WalTransactionCommit`, accepted submission, and decided receipt is covered by host WAL ACKs.
-    pub all_commits_acknowledged: bool,
+    /// False under `warp-core` `845b531` public API: a clean scan and producer-supplied commit list cannot independently establish commit sync ACK (`P08`).
+    pub independent_commit_ack_established: bool,
+    /// True iff producer-recorded handles and outcomes cover every WAL-recovered accepted submission and decided receipt.
+    pub producer_handles_cover_submissions_and_receipts: bool,
+    /// Submission coverage classification (`"all_wal_submissions_covered_by_producer_handles"`, `"absent_producer_testimony"`, `"unacknowledged_wal_submissions_present"`, `"contradictory_extra_or_duplicate"`).
+    pub submission_coverage: String,
+    /// Receipt coverage classification (`"all_wal_receipts_covered_by_producer_outcomes"`, `"absent_producer_testimony"`, `"unacknowledged_wal_receipts_present"`, `"contradictory_extra_or_duplicate"`).
+    pub receipt_coverage: String,
+    /// Producer testimony status (`"consistent"`, `"absent"`, `"unacknowledged_gap"`, `"contradictory"`).
+    pub producer_testimony_status: String,
+    /// Independent storage commit acknowledgment status (`"unknown_in_public_api"` or `"producer_self_reported_only_not_independent"`).
+    pub independent_commit_ack_status: String,
+    /// Durable storage posture (`"in_memory_only_no_filesystem_durability"`).
+    pub durable_storage_posture: String,
     /// Always `true`: documents that `RecoveryTailPosture::Clean` only proves absence of uncommitted tail frames.
     pub tail_posture_alone_insufficient: bool,
     /// Backing WAL store kind (`"in_memory"`).
     pub wal_store_kind: String,
     /// Observed `WalDurabilityMode`s on commits (`["Buffered"]` for `InMemoryWalStore`).
     pub observed_durability_modes: Vec<String>,
-    /// False for `InMemoryWalStore` (proves ACK ordering, not OS `fsync` disk persistence).
+    /// False for `InMemoryWalStore` (proves in-memory ordering, never OS `fsync` disk persistence).
     pub strict_filesystem_sync_claimed: bool,
-    /// Count of acknowledged commits verified against `wal_commits`.
-    pub acknowledged_commit_count: usize,
+    /// Count of WAL-committed transactions scanned.
+    pub committed_transaction_count: usize,
+    /// Count of producer-reported commit digests in `acknowledgment_boundary.acknowledged_commit_digests` (`0` in honest exports).
+    pub producer_reported_commit_digest_count: usize,
     /// Count of acknowledged submissions verified against `RecoveredSubmissionIndex`.
     pub acknowledged_submission_count: usize,
     /// Count of acknowledged receipts verified against `RecoveredReceiptIndex`.

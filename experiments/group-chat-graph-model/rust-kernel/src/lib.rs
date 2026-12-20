@@ -181,7 +181,7 @@ pub fn export_honest_bundle_with_arrival_order_cbor(
     Ok(to_uint8array(&bytes))
 }
 
-/// Runs all 6 ordered Gate A.1 §6 verification checks inside a clean isolated WASM instance
+/// Runs all 9 non-suppressing Gate A.1 verification checks inside a clean isolated WASM instance
 /// (**without** `init_chat()`, zero bridge, zero UI!) and returns the canonical `VerificationReportV1` JSON string.
 ///
 /// # Errors
@@ -194,6 +194,16 @@ pub fn verify_presentation_bundle_cbor(
 ) -> Result<String, JsValue> {
     let report = verifier::verify_bundle_against_policy(policy_bytes, bundle_bytes);
     serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Independent rule-execution counter (`INV-27`) exposed to clean browser WASM verification so
+/// `verify-browser.mjs` can assert zero rewrite-rule matcher or executor calls during
+/// `recover_presentation_bundle_cbor` without trusting self-reported booleans.
+#[wasm_bindgen]
+#[must_use]
+pub fn observed_rule_invocation_total_wasm() -> u32 {
+    let (m, e) = rules::current_thread_rule_invocation_counts();
+    u32::try_from(m.saturating_add(e)).unwrap_or(u32::MAX)
 }
 
 /// Executes all 13 Gate A.1 §7 lying-bridge interventions inside the isolated non-demo fault-harness WASM (`pkg-test-harness/`).

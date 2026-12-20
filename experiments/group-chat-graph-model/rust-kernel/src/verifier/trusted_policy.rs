@@ -9,19 +9,36 @@ use crate::award_law::RoundSelectorV1;
 use crate::policy::FloorPolicy;
 use crate::portable_bundle::BundleContractIdentityV1;
 
-/// Independently captured historical tip commitment for `W_chat`, minted out of band from a
-/// chat-only reference run (never from a bundle manifest or presentation courier!).
+/// Epistemological origin of a worldline tip anchor (`INV-25`, §5).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnchorOriginKind {
+    /// Minted by deterministically regenerating the reference fixture (`mint-policy` default; establishes fixture conformance).
+    #[default]
+    RegeneratedReferenceFixture,
+    /// Supplied from an independently recorded out-of-band historical commitment (establishes authenticated historical performance).
+    ExternalHistoricalCommitment,
+}
+
+/// Independently captured historical tip commitment for a worldline (`W_chat` or `W_director`),
+/// minted out of band from a clean reference run or supplied from an external historical commitment (never from a bundle manifest or courier!).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubjectHistoricalAnchorV1 {
     /// Provenance label explaining how this anchor was obtained out of band.
     pub anchor_provenance: String,
-    /// Expected `W_chat` frontier tick (`16` at Scene 04 Round 3 resolution).
+    /// Epistemological origin (`regenerated_reference_fixture` vs `external_historical_commitment`).
+    #[serde(default)]
+    pub anchor_origin: AnchorOriginKind,
+    /// Expected worldline frontier tick (`16` on `W_chat`, `2` on canonical Scene 04 `W_director`).
     pub expected_frontier_tick: u64,
-    /// Expected `W_chat` tip `state_root` (`[u8; 32]`).
+    /// Expected worldline tip `state_root` (`[u8; 32]`).
     pub expected_tip_state_root: Hash,
-    /// Expected `W_chat` tip `commit_hash` (`[u8; 32]`).
+    /// Expected worldline tip `commit_hash` (`[u8; 32]`).
     pub expected_tip_commit_hash: Hash,
 }
+
+/// Alias used when referencing either `W_chat` or `W_director` tip anchors (`P07`).
+pub type WorldlineHistoricalAnchorV1 = SubjectHistoricalAnchorV1;
 
 /// Externally supplied verification policy (`trusted/run-policy.cbor`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,21 +71,14 @@ pub struct TrustedVerificationPolicyV1 {
     pub expected_floor_policy: FloorPolicy,
     /// Role-based round selector (`ordinal = 3, expected_consecutive_bots_before = 1`).
     pub selector: RoundSelectorV1,
-    /// Optional out-of-band historical tip anchor for `W_chat` (`None` -> `INCOMPLETE` at Check 6).
+    /// Optional out-of-band historical tip anchor for `W_chat` (`None` -> `INCOMPLETE` for authenticated historical performance).
     pub expected_subject_tip_anchor: Option<SubjectHistoricalAnchorV1>,
+    /// Optional out-of-band historical tip anchor for `W_director` (`P07`: both chat and director anchors required to claim authenticated historical performance!).
+    #[serde(default)]
+    pub expected_director_tip_anchor: Option<WorldlineHistoricalAnchorV1>,
 }
 
-/// Policy anchor mode when minting an out-of-band [`TrustedVerificationPolicyV1`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AnchorPolicy {
-    /// Include an independent chat-only reference historical tip anchor (`Check 6` -> `VERIFIED`).
-    Anchored,
-    /// Omit the historical tip anchor (`Check 6` -> `INCOMPLETE` control).
-    Unanchored,
-}
-
-/// Prerequisite arrival order on `W_director` when building an honest Scene 04 bundle.
+/// Prerequisite arrival order on `W_director` when building an honest Scene 04 bundle or minting its reference policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PrerequisiteOrder {
@@ -76,4 +86,18 @@ pub enum PrerequisiteOrder {
     EvidenceFirst,
     /// `cmd/director/advance_time(23_600)` arrives before `cmd/director/observe_award`.
     DueTimeFirst,
+}
+
+/// Policy anchor mode when minting an out-of-band [`TrustedVerificationPolicyV1`] (`P07`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnchorPolicy {
+    /// Independent out-of-band tip anchors covering BOTH `W_chat` and `W_director` (`EvidenceFirst` canonical performance).
+    Anchored,
+    /// Independent out-of-band tip anchors covering BOTH `W_chat` and `W_director` for the specified [`PrerequisiteOrder`].
+    AnchoredWithOrder(PrerequisiteOrder),
+    /// Independent out-of-band tip anchor for `W_chat` only (`expected_director_tip_anchor = None` -> `INCOMPLETE` for full historical performance, preserving `"subject_anchored_causal_focus"`).
+    SubjectOnly,
+    /// Omit both historical tip anchors (`INCOMPLETE` for historical performance, preserving `"unanchored_causal_protocol"`).
+    Unanchored,
 }

@@ -8,6 +8,7 @@
 //! - Fail-closed rejection of oversized, malformed, corrupted checksum, LSN-gapped, uncommitted-tail,
 //!   unacknowledged-commit, duplicated-frame, reordered-frame, tampered-parent, and wrong-schema inputs.
 
+#![cfg(feature = "demo-kernel")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -62,7 +63,28 @@ fn export_and_recover_honest_scene_04_bundle_reports_all_four_properties_distinc
     assert!(report_a.wal_structural_validity.frame_count > 30);
     assert!(report_a.wal_structural_validity.committed_transaction_count >= 18);
 
-    assert!(report_a.acknowledgment_coverage.all_commits_acknowledged);
+    assert!(
+        report_a
+            .acknowledgment_coverage
+            .producer_handles_cover_submissions_and_receipts
+    );
+    assert!(
+        !report_a
+            .acknowledgment_coverage
+            .independent_commit_ack_established
+    );
+    assert_eq!(
+        report_a
+            .acknowledgment_coverage
+            .independent_commit_ack_status,
+        "unknown_in_public_api"
+    );
+    assert_eq!(
+        report_a
+            .acknowledgment_coverage
+            .producer_reported_commit_digest_count,
+        0
+    );
     assert!(
         report_a
             .acknowledgment_coverage
@@ -74,7 +96,7 @@ fn export_and_recover_honest_scene_04_bundle_reports_all_four_properties_distinc
             .strict_filesystem_sync_claimed
     );
     assert_eq!(
-        report_a.acknowledgment_coverage.acknowledged_commit_count,
+        report_a.acknowledgment_coverage.committed_transaction_count,
         report_a.wal_structural_validity.committed_transaction_count
     );
 
@@ -162,7 +184,12 @@ fn clean_tail_posture_with_unacknowledged_commit_marker_fails_ack_coverage_disti
     let mut bundle = PresentationEvidenceBundleV1::from_canonical_cbor(&honest_bytes).unwrap();
 
     // Keep all frames and all commit markers intact (so `RecoveryTailPosture::Clean` holds 100%!),
-    // but truncate `acknowledged_commit_digests` by 1 to simulate a deferred/failed sync on the final commit.
+    // populate producer-reported commit digests with all but the final commit marker to simulate a deferred/failed sync.
+    bundle.acknowledgment_boundary.acknowledged_commit_digests = bundle
+        .wal_commits
+        .iter()
+        .map(|c| c.commit_digest)
+        .collect();
     let unacked_digest = bundle
         .acknowledgment_boundary
         .acknowledged_commit_digests
@@ -340,25 +367,34 @@ fn fails_closed_on_oversized_checksum_lsn_gap_tail_reordered_duplicated_truncate
 #[test]
 fn recovers_browser_exported_honest_bundle_file_in_native_rust_when_present() {
     let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let bundle_path = manifest_dir
-        .parent()
-        .unwrap()
+    let exp_root = manifest_dir.parent().unwrap();
+    let run_manifest_path = exp_root.join("traces").join("verify-run-manifest.json");
+    let bundle_path = exp_root
         .join("traces")
         .join("bundles")
         .join("honest.bundle.cbor");
-    if bundle_path.exists() {
-        let browser_bytes = std::fs::read(&bundle_path).unwrap();
-        let native_bytes = build_honest_scene_04_bundle_bytes().unwrap();
-        assert_eq!(
-            browser_bytes, native_bytes,
-            "Browser-WASM exported canonical CBOR bundle must be byte-for-byte identical to native Rust"
-        );
-        let (_, rep) =
-            PresentationEvidenceBundleV1::decode_and_recover_read_only(&browser_bytes).unwrap();
-        assert!(rep.wal_structural_validity.valid);
-        assert!(rep.acknowledgment_coverage.all_commits_acknowledged);
-        assert!(rep.semantic_evidence_recovery.recovered_from_original_wal);
+    let require_fixtures = std::env::var("REQUIRE_BROWSER_FIXTURES").as_deref() == Ok("1");
+    if !require_fixtures && !run_manifest_path.exists() {
+        return;
     }
+    assert!(
+        bundle_path.is_file() && run_manifest_path.is_file(),
+        "REQUIRE_BROWSER_FIXTURES=1 requires fresh traces/bundles/honest.bundle.cbor and traces/verify-run-manifest.json"
+    );
+    let browser_bytes = std::fs::read(&bundle_path).unwrap();
+    let native_bytes = build_honest_scene_04_bundle_bytes().unwrap();
+    assert_eq!(
+        browser_bytes, native_bytes,
+        "Browser-WASM exported canonical CBOR bundle must be byte-for-byte identical to native Rust"
+    );
+    let (_, rep) =
+        PresentationEvidenceBundleV1::decode_and_recover_read_only(&browser_bytes).unwrap();
+    assert!(rep.wal_structural_validity.valid);
+    assert!(
+        rep.acknowledgment_coverage
+            .producer_handles_cover_submissions_and_receipts
+    );
+    assert!(rep.semantic_evidence_recovery.recovered_from_original_wal);
 }
 
 #[test]
@@ -381,6 +417,13 @@ fn p5_rejects_fake_strict_fsync_superset_ack_digests_and_lying_focus_in_public_r
     // 2. Proper superset phantom ACK commit digest -> fail closed!
     let mut superset_ack =
         PresentationEvidenceBundleV1::from_canonical_cbor(&honest_bytes).unwrap();
+    superset_ack
+        .acknowledgment_boundary
+        .acknowledged_commit_digests = superset_ack
+        .wal_commits
+        .iter()
+        .map(|c| c.commit_digest)
+        .collect();
     superset_ack
         .acknowledgment_boundary
         .acknowledged_commit_digests

@@ -26,6 +26,7 @@ use crate::schema::{
 /// Matcher for `cmd/chat/activate_branch`.
 #[must_use]
 pub fn matches_activate_branch(view: GraphView<'_>, scope: &NodeId) -> bool {
+    super::record_rule_matcher_invocation();
     matches_eint_op(view, scope, OP_ACTIVATE_BRANCH)
 }
 
@@ -138,6 +139,7 @@ pub fn execute_activate_branch(
     scope: &NodeId,
     delta: &mut TickDelta,
 ) {
+    super::record_rule_executor_invocation();
     let _ = view.node(scope);
     let Some(vars_bytes) = observed_eint_vars_for_op(view, scope, OP_ACTIVATE_BRANCH) else {
         return;
