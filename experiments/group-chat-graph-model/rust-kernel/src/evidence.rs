@@ -1,7 +1,7 @@
 //! External host input batches, immutable provenance records, and step decision receipts.
 
-use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use crate::ids::U64Str;
 

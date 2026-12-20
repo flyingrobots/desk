@@ -5,9 +5,7 @@ use warp_core::{
     observed_eint_vars_for_op, runtime_ingress_eint_read_footprint,
 };
 
-use crate::cbor_atoms::{
-    BidSlotState, FloorPhase, LeaseGrantBasis, RequestNodeState, RoomAtom,
-};
+use crate::cbor_atoms::{BidSlotState, FloorPhase, LeaseGrantBasis, RequestNodeState, RoomAtom};
 use crate::evidence::SubmittedBidValue;
 use crate::protocol::{
     EvaluateDebounceVars, ExpireBidsVars, OP_EVALUATE_DEBOUNCE, OP_EXPIRE_BIDS, OP_RECORD_BID,

@@ -1,7 +1,9 @@
 //! Deterministic WARP node, edge, and type identifiers plus `@mention` extraction.
 
 use std::collections::BTreeSet;
-use warp_core::{EdgeId, NodeId, TypeId, WarpId, make_edge_id, make_node_id, make_type_id, make_warp_id};
+use warp_core::{
+    EdgeId, NodeId, TypeId, WarpId, make_edge_id, make_node_id, make_type_id, make_warp_id,
+};
 
 /// Node type tag for the room root (`Chat`).
 pub const TY_CHAT_ROOT: &str = "chat/root";

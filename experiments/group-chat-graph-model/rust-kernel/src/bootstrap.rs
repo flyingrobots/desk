@@ -298,11 +298,12 @@ pub fn bootstrap_room_engine(
         .build();
     register_chat_rules(&mut engine)?;
 
-    let worldline_state =
-        WorldlineState::try_from(engine.state().clone()).map_err(|err| KernelError::EngineFailure {
+    let worldline_state = WorldlineState::try_from(engine.state().clone()).map_err(|err| {
+        KernelError::EngineFailure {
             stage: "WorldlineState::try_from",
             detail: err.to_string(),
-        })?;
+        }
+    })?;
     let root_warp_id = worldline_state.root().warp_id;
 
     let mut ledger = EvidenceLedger::default();

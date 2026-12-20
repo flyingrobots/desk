@@ -29,8 +29,7 @@ const RAW_SCHEMA_MINTED: &str =
     include_str!("../../../schemas/presentation-verify-policy-minted.schema.json");
 const RAW_SCHEMA_ERROR: &str =
     include_str!("../../../schemas/presentation-verify-error.schema.json");
-const RAW_SCHEMA_HELP: &str =
-    include_str!("../../../schemas/presentation-verify-help.schema.json");
+const RAW_SCHEMA_HELP: &str = include_str!("../../../schemas/presentation-verify-help.schema.json");
 
 fn resolve_human_flag(args: &[String]) -> bool {
     let mut human = false;
@@ -102,7 +101,11 @@ fn run_mint_policy(args: &[String], human: bool) -> ExitCode {
             }
             "--session-id" => {
                 let Some(val) = args.get(i + 1) else {
-                    emit_error(human, "usage.missing_arg", "missing value after --session-id");
+                    emit_error(
+                        human,
+                        "usage.missing_arg",
+                        "missing value after --session-id",
+                    );
                     return ExitCode::from(2);
                 };
                 session_id.clone_from(val);
@@ -127,7 +130,11 @@ fn run_mint_policy(args: &[String], human: bool) -> ExitCode {
     }
 
     let Some(dest) = out_path else {
-        emit_error(human, "usage.missing_out", "mint-policy requires --out <path>");
+        emit_error(
+            human,
+            "usage.missing_out",
+            "mint-policy requires --out <path>",
+        );
         return ExitCode::from(2);
     };
 
@@ -136,16 +143,14 @@ fn run_mint_policy(args: &[String], human: bool) -> ExitCode {
     } else {
         AnchorPolicy::Unanchored
     };
-    let policy = match TrustedVerificationPolicyV1::mint_scene_04_out_of_band(
-        &session_id,
-        anchor_mode,
-    ) {
-        Ok(p) => p,
-        Err(msg) => {
-            emit_error(human, "policy.mint_failed", &msg);
-            return ExitCode::from(1);
-        }
-    };
+    let policy =
+        match TrustedVerificationPolicyV1::mint_scene_04_out_of_band(&session_id, anchor_mode) {
+            Ok(p) => p,
+            Err(msg) => {
+                emit_error(human, "policy.mint_failed", &msg);
+                return ExitCode::from(1);
+            }
+        };
     let bytes = match policy.to_canonical_cbor() {
         Ok(b) => b,
         Err(msg) => {
@@ -253,11 +258,19 @@ fn run_verify(args: &[String], human: bool) -> ExitCode {
     }
 
     let Some(pol_p) = policy_path else {
-        emit_error(human, "usage.missing_policy", "verify requires --policy <path>");
+        emit_error(
+            human,
+            "usage.missing_policy",
+            "verify requires --policy <path>",
+        );
         return ExitCode::from(2);
     };
     let Some(bun_arg) = bundle_path else {
-        emit_error(human, "usage.missing_bundle", "verify requires --bundle <path>");
+        emit_error(
+            human,
+            "usage.missing_bundle",
+            "verify requires --bundle <path>",
+        );
         return ExitCode::from(2);
     };
 
@@ -285,7 +298,10 @@ fn run_verify(args: &[String], human: bool) -> ExitCode {
             emit_error(
                 human,
                 "io.read_bundle_failed",
-                &format!("failed to read bundle '{}': {err}", resolved_bundle.display()),
+                &format!(
+                    "failed to read bundle '{}': {err}",
+                    resolved_bundle.display()
+                ),
             );
             return ExitCode::from(1);
         }
@@ -303,7 +319,11 @@ fn run_verify(args: &[String], human: bool) -> ExitCode {
             report.historical_anchor_verified
         );
         for c in &report.checks {
-            let _ = writeln!(out, "  [{}] {} :: {} — {}", c.ordinal, c.check_id, c.status, c.summary);
+            let _ = writeln!(
+                out,
+                "  [{}] {} :: {} — {}",
+                c.ordinal, c.check_id, c.status, c.summary
+            );
         }
         if let Some(fail) = &report.first_failure {
             let _ = writeln!(

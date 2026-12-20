@@ -8,9 +8,7 @@ use warp_core::{Engine, WarpId, WarpState, WorldlineState};
 use crate::admission::{run_branch_activation_step, step_worldline_batch};
 use crate::bootstrap::{IdAllocator, ParticipantSeed, bootstrap_room_engine};
 use crate::error::KernelError;
-use crate::evidence::{
-    CandidateDisposition, EvidenceLedger, InputBatch, StepDecisionRecord,
-};
+use crate::evidence::{CandidateDisposition, EvidenceLedger, InputBatch, StepDecisionRecord};
 use crate::ids::{U64Str, format_cut_id, hex32};
 use crate::policy::FloorPolicy;
 
@@ -236,7 +234,10 @@ impl ChatUniverse {
             post_root_hex: genesis_root_hex,
             room_mutated: false,
             milestone_tag: "genesis".to_owned(),
-            summary: format!("genesis room '{title}' ({} participants)", participant_ids.len()),
+            summary: format!(
+                "genesis room '{title}' ({} participants)",
+                participant_ids.len()
+            ),
             candidate_outcomes: Vec::new(),
             observed_accesses: Vec::new(),
             pairwise_independence: Vec::new(),
@@ -340,18 +341,20 @@ impl ChatUniverse {
                 &batch.worldline_id,
                 self.cursor.1,
                 None,
-                Some(format!("Fork from {}@c{}", batch.worldline_id, self.cursor.1)),
+                Some(format!(
+                    "Fork from {}@c{}",
+                    batch.worldline_id, self.cursor.1
+                )),
             )?;
             // Rewrite human submission worldlines or target worldline to the newly forked branch.
             batch.worldline_id.clone_from(&child_wl);
         }
 
-        let branch = self
-            .branches
-            .get_mut(&batch.worldline_id)
-            .ok_or_else(|| KernelError::UnknownWorldline {
+        let branch = self.branches.get_mut(&batch.worldline_id).ok_or_else(|| {
+            KernelError::UnknownWorldline {
                 worldline_id: batch.worldline_id.clone(),
-            })?;
+            }
+        })?;
 
         let prev_cut = branch
             .cuts
@@ -402,12 +405,12 @@ impl ChatUniverse {
         worldline_id: &str,
         cut_index: usize,
     ) -> Result<(WarpState, CutCheckpoint), KernelError> {
-        let branch = self
-            .branches
-            .get(worldline_id)
-            .ok_or_else(|| KernelError::UnknownWorldline {
-                worldline_id: worldline_id.to_owned(),
-            })?;
+        let branch =
+            self.branches
+                .get(worldline_id)
+                .ok_or_else(|| KernelError::UnknownWorldline {
+                    worldline_id: worldline_id.to_owned(),
+                })?;
         let checkpoint = branch
             .cuts
             .get(cut_index)
@@ -427,13 +430,15 @@ impl ChatUniverse {
         let mut restored = branch.frontier_state.initial_state().clone();
         let history = branch.frontier_state.tick_history();
         let target_ticks = checkpoint.echo_tick_count;
-        let slice = history.get(..target_ticks).ok_or_else(|| KernelError::EngineFailure {
-            stage: "restore_warp_state_at_cut",
-            detail: format!(
-                "requested {target_ticks} echo ticks, history has {}",
-                history.len()
-            ),
-        })?;
+        let slice = history
+            .get(..target_ticks)
+            .ok_or_else(|| KernelError::EngineFailure {
+                stage: "restore_warp_state_at_cut",
+                detail: format!(
+                    "requested {target_ticks} echo ticks, history has {}",
+                    history.len()
+                ),
+            })?;
         for (_, _, patch) in slice {
             patch
                 .validate_digest()
@@ -449,11 +454,12 @@ impl ChatUniverse {
                 })?;
         }
 
-        let verify_wl =
-            WorldlineState::try_from(restored.clone()).map_err(|err| KernelError::EngineFailure {
+        let verify_wl = WorldlineState::try_from(restored.clone()).map_err(|err| {
+            KernelError::EngineFailure {
                 stage: "verify_restored_state_root",
                 detail: err.to_string(),
-            })?;
+            }
+        })?;
         let actual_root = hex32(&verify_wl.state_root());
         if actual_root != checkpoint.decision.post_root_hex {
             return Err(KernelError::EngineFailure {
@@ -526,15 +532,13 @@ impl ChatUniverse {
 
         let child_id = match requested_child_id {
             Some(custom) if !self.branches.contains_key(&custom) => custom,
-            _ => {
-                loop {
-                    self.next_fork_number = self.next_fork_number.saturating_add(1);
-                    let candidate = format!("w{}", self.next_fork_number);
-                    if !self.branches.contains_key(&candidate) {
-                        break candidate;
-                    }
+            _ => loop {
+                self.next_fork_number = self.next_fork_number.saturating_add(1);
+                let candidate = format!("w{}", self.next_fork_number);
+                if !self.branches.contains_key(&candidate) {
+                    break candidate;
                 }
-            }
+            },
         };
         let branch_label = label.unwrap_or_else(|| {
             format!("Fork {child_id} (from {parent_worldline_id}@c{parent_cut_index})")
@@ -606,7 +610,10 @@ impl ChatUniverse {
     /// # Errors
     ///
     /// Returns [`KernelError`] if `worldline_id` is unknown or cold execution encounters an engine error.
-    pub fn cold_replay_worldline(&self, worldline_id: &str) -> Result<ColdReplayReport, KernelError> {
+    pub fn cold_replay_worldline(
+        &self,
+        worldline_id: &str,
+    ) -> Result<ColdReplayReport, KernelError> {
         if !self.branches.contains_key(worldline_id) {
             return Err(KernelError::UnknownWorldline {
                 worldline_id: worldline_id.to_owned(),
@@ -634,12 +641,12 @@ impl ChatUniverse {
         )?;
 
         for wl_id in &lineage {
-            let orig_branch = self
-                .branches
-                .get(wl_id)
-                .ok_or_else(|| KernelError::UnknownWorldline {
-                    worldline_id: wl_id.clone(),
-                })?;
+            let orig_branch =
+                self.branches
+                    .get(wl_id)
+                    .ok_or_else(|| KernelError::UnknownWorldline {
+                        worldline_id: wl_id.clone(),
+                    })?;
             if let Some(fork) = &orig_branch.fork_origin {
                 fresh.fork_from_cut(
                     &fork.parent_worldline_id,
@@ -861,8 +868,10 @@ impl ChatUniverse {
                 let l_sig = l_step.map(normalized_input_signature);
                 let r_sig = r_step.map(normalized_input_signature);
                 if l_sig != r_sig {
-                    let l_desc = l_step.map_or_else(|| "<no further input>".to_owned(), describe_step_input);
-                    let r_desc = r_step.map_or_else(|| "<no further input>".to_owned(), describe_step_input);
+                    let l_desc =
+                        l_step.map_or_else(|| "<no further input>".to_owned(), describe_step_input);
+                    let r_desc =
+                        r_step.map_or_else(|| "<no further input>".to_owned(), describe_step_input);
                     let anchor_idx = l_step
                         .map(|s| s.cut_index)
                         .or_else(|| r_step.map(|s| s.cut_index))
@@ -932,11 +941,13 @@ impl ChatUniverse {
                     left_cut_id: l_step.map(|s| s.cut_id.clone()),
                     left_cut_index: l_step.map(|s| s.cut_index),
                     left_time_ms: l_step.map(|s| s.logical_time_ms),
-                    left_detail: l_step.map_or_else(|| "<none>".to_owned(), |s| s.post_root_hex.clone()),
+                    left_detail: l_step
+                        .map_or_else(|| "<none>".to_owned(), |s| s.post_root_hex.clone()),
                     right_cut_id: r_step.map(|s| s.cut_id.clone()),
                     right_cut_index: r_step.map(|s| s.cut_index),
                     right_time_ms: r_step.map(|s| s.logical_time_ms),
-                    right_detail: r_step.map_or_else(|| "<none>".to_owned(), |s| s.post_root_hex.clone()),
+                    right_detail: r_step
+                        .map_or_else(|| "<none>".to_owned(), |s| s.post_root_hex.clone()),
                 });
             }
 
@@ -1024,7 +1035,12 @@ fn normalized_decision_signature(step: &StepDecisionRecord) -> String {
                 CandidateDisposition::RefusedPreTick { code, .. } => format!("refused:{code:?}"),
                 CandidateDisposition::DisplacedByConflict { .. } => "displaced".to_owned(),
             };
-            format!("{}:{}:{}", c.kind, c.actor_id.as_deref().unwrap_or(""), disp)
+            format!(
+                "{}:{}:{}",
+                c.kind,
+                c.actor_id.as_deref().unwrap_or(""),
+                disp
+            )
         })
         .collect();
     format!("{}:{}", step.milestone_tag, outcomes.join("|"))

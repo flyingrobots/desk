@@ -69,8 +69,10 @@ impl FloorPolicy {
     /// Computes the active bid threshold in integer tenths (`70 + 15 * consecutive_bots`).
     #[must_use]
     pub fn threshold_tenths(&self, consecutive_bots: u32) -> u32 {
-        self.base_threshold_tenths
-            .saturating_add(self.escalation_per_bot_tenths.saturating_mul(consecutive_bots))
+        self.base_threshold_tenths.saturating_add(
+            self.escalation_per_bot_tenths
+                .saturating_mul(consecutive_bots),
+        )
     }
 
     /// Validates a lease-award jitter value in milliseconds (`800..=2500` ms).

@@ -661,7 +661,10 @@ impl RoomSnapshot {
             pinned_origin_message_id = Some(origin_msg.message_id.clone());
             pinned_origin_line = format!(
                 "[Pinned Direct-Mention Origin {} @ {}ms] {}: {}\n",
-                origin_msg.message_id, origin_msg.posted_at_ms, origin_msg.author_id, origin_msg.text
+                origin_msg.message_id,
+                origin_msg.posted_at_ms,
+                origin_msg.author_id,
+                origin_msg.text
             );
         }
 
@@ -671,10 +674,8 @@ impl RoomSnapshot {
             .map(|m| m.message_id.clone())
             .collect();
 
-        let selected_message_ids: Vec<String> = window_slice
-            .iter()
-            .map(|m| m.message_id.clone())
-            .collect();
+        let selected_message_ids: Vec<String> =
+            window_slice.iter().map(|m| m.message_id.clone()).collect();
 
         let purpose_label = match purpose {
             ObservationPurpose::Bid => "bid",
@@ -746,7 +747,11 @@ impl RoomSnapshot {
     }
 }
 
-fn read_atom(store: &GraphStore, id: &NodeId, label: &'static str) -> Result<RoomAtom, KernelError> {
+fn read_atom(
+    store: &GraphStore,
+    id: &NodeId,
+    label: &'static str,
+) -> Result<RoomAtom, KernelError> {
     let att = store
         .node_attachment(id)
         .ok_or_else(|| KernelError::CanonicalAtom {

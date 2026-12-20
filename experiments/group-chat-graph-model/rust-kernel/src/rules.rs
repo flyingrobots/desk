@@ -504,6 +504,8 @@ pub fn label_node(id: &NodeId, node_labels: &BTreeMap<String, String>) -> String
 fn label_attachment(key: &AttachmentKey, node_labels: &BTreeMap<String, String>) -> String {
     match key.owner {
         AttachmentOwner::Node(n) => label_node(&n.local_id, node_labels),
-        AttachmentOwner::Edge(EdgeKey { local_id, .. }) => format!("edge:{}", &hex32(&local_id.0)[..10]),
+        AttachmentOwner::Edge(EdgeKey { local_id, .. }) => {
+            format!("edge:{}", &hex32(&local_id.0)[..10])
+        }
     }
 }

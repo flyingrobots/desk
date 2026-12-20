@@ -331,10 +331,11 @@ impl RoomAtom {
     /// Returns [`KernelError::CanonicalAtom`] if canonical CBOR encoding fails.
     pub fn to_attachment(&self) -> Result<AttachmentValue, KernelError> {
         let canonical = self.to_canonical_value();
-        let bytes = encode_canonical_cbor_v1(&canonical).map_err(|err| KernelError::CanonicalAtom {
-            context: "encode_canonical_cbor_v1",
-            detail: err.to_string(),
-        })?;
+        let bytes =
+            encode_canonical_cbor_v1(&canonical).map_err(|err| KernelError::CanonicalAtom {
+                context: "encode_canonical_cbor_v1",
+                detail: err.to_string(),
+            })?;
         Ok(AttachmentValue::Atom(AtomPayload::new(
             ty_id(TY_ATOM_CBOR),
             bytes.into(),
@@ -353,11 +354,12 @@ impl RoomAtom {
                 detail: "expected AttachmentValue::Atom".to_owned(),
             });
         };
-        let canonical =
-            decode_canonical_cbor_v1(payload.bytes.as_ref()).map_err(|err| KernelError::CanonicalAtom {
+        let canonical = decode_canonical_cbor_v1(payload.bytes.as_ref()).map_err(|err| {
+            KernelError::CanonicalAtom {
                 context: "decode_canonical_cbor_v1",
                 detail: err.to_string(),
-            })?;
+            }
+        })?;
         Self::from_canonical_value(&canonical)
     }
 
@@ -440,7 +442,10 @@ impl RoomAtom {
                     } => cmap(vec![
                         ("award_decision_id", ctext(award_decision_id)),
                         ("fixture_label", ctext(fixture_label)),
-                        ("generation_observation_id", ctext(generation_observation_id)),
+                        (
+                            "generation_observation_id",
+                            ctext(generation_observation_id),
+                        ),
                         ("invocation_id", ctext(invocation_id)),
                         ("kind", ctext("agent")),
                         ("lease_id", ctext(lease_id)),
@@ -452,7 +457,9 @@ impl RoomAtom {
                     ("k", ctext("message")),
                     (
                         "mentioned_agents",
-                        CanonicalValueV1::Array(mentioned_agents.iter().map(|s| ctext(s)).collect()),
+                        CanonicalValueV1::Array(
+                            mentioned_agents.iter().map(|s| ctext(s)).collect(),
+                        ),
                     ),
                     ("message_id", ctext(message_id)),
                     ("origin", origin_val),
@@ -498,7 +505,10 @@ impl RoomAtom {
                 state,
             } => cmap(vec![
                 ("k", ctext("mention_request")),
-                ("order_key", CanonicalValueV1::Integer(i128::from(*order_key))),
+                (
+                    "order_key",
+                    CanonicalValueV1::Integer(i128::from(*order_key)),
+                ),
                 ("origin_message_id", ctext(origin_message_id)),
                 ("origin_submission_id", ctext(origin_submission_id)),
                 ("request_id", ctext(request_id)),
@@ -640,7 +650,10 @@ impl RoomAtom {
             } => cmap(vec![
                 ("epoch", cu64(*epoch)),
                 ("generation_deadline_ms", cu64(*generation_deadline_ms)),
-                ("generation_observation_id", ctext(generation_observation_id)),
+                (
+                    "generation_observation_id",
+                    ctext(generation_observation_id),
+                ),
                 ("holder_agent_id", ctext(holder_agent_id)),
                 ("invocation_id", ctext(invocation_id)),
                 ("issued_at_ms", cu64(*issued_at_ms)),
@@ -871,7 +884,11 @@ fn cu32(n: u32) -> CanonicalValueV1 {
 }
 
 fn cmap(mut pairs: Vec<(&str, CanonicalValueV1)>) -> CanonicalValueV1 {
-    pairs.sort_by(|(ka, _), (kb, _)| ka.len().cmp(&kb.len()).then_with(|| ka.as_bytes().cmp(kb.as_bytes())));
+    pairs.sort_by(|(ka, _), (kb, _)| {
+        ka.len()
+            .cmp(&kb.len())
+            .then_with(|| ka.as_bytes().cmp(kb.as_bytes()))
+    });
     CanonicalValueV1::Map(
         pairs
             .into_iter()

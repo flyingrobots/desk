@@ -200,11 +200,8 @@ pub fn prepare_worldline_batch(
 
         match top_rank {
             1 => {
-                let mut winners: Vec<PreValidCandidate> = pre_valid
-                    .iter()
-                    .filter(|c| c.rank == 1)
-                    .cloned()
-                    .collect();
+                let mut winners: Vec<PreValidCandidate> =
+                    pre_valid.iter().filter(|c| c.rank == 1).cloned().collect();
                 winners.sort_by(|a, b| {
                     a.ingress_ordinal
                         .cmp(&b.ingress_ordinal)
@@ -249,11 +246,8 @@ pub fn prepare_worldline_batch(
                 }
             }
             2 => {
-                let mut r2: Vec<PreValidCandidate> = pre_valid
-                    .iter()
-                    .filter(|c| c.rank == 2)
-                    .cloned()
-                    .collect();
+                let mut r2: Vec<PreValidCandidate> =
+                    pre_valid.iter().filter(|c| c.rank == 2).cloned().collect();
                 r2.sort_by(|a, b| {
                     a.subrank
                         .cmp(&b.subrank)
@@ -289,11 +283,8 @@ pub fn prepare_worldline_batch(
                 }
             }
             3 => {
-                let mut r3: Vec<PreValidCandidate> = pre_valid
-                    .iter()
-                    .filter(|c| c.rank == 3)
-                    .cloned()
-                    .collect();
+                let mut r3: Vec<PreValidCandidate> =
+                    pre_valid.iter().filter(|c| c.rank == 3).cloned().collect();
                 r3.sort_by(|a, b| {
                     a.ingress_ordinal
                         .cmp(&b.ingress_ordinal)
@@ -328,11 +319,8 @@ pub fn prepare_worldline_batch(
                 }
             }
             4 => {
-                let mut r4: Vec<PreValidCandidate> = pre_valid
-                    .iter()
-                    .filter(|c| c.rank == 4)
-                    .cloned()
-                    .collect();
+                let mut r4: Vec<PreValidCandidate> =
+                    pre_valid.iter().filter(|c| c.rank == 4).cloned().collect();
                 r4.sort_by_key(|a| a.subrank);
                 let winner = r4[0].clone();
                 let (rule_name, env, work, ms_tag, sum) = prepare_rank4_envelope(
@@ -366,11 +354,8 @@ pub fn prepare_worldline_batch(
                 }
             }
             _ => {
-                let mut r5: Vec<PreValidCandidate> = pre_valid
-                    .iter()
-                    .filter(|c| c.rank == 5)
-                    .cloned()
-                    .collect();
+                let mut r5: Vec<PreValidCandidate> =
+                    pre_valid.iter().filter(|c| c.rank == 5).cloned().collect();
                 r5.sort_by(|a, b| {
                     a.ingress_ordinal
                         .cmp(&b.ingress_ordinal)
@@ -528,12 +513,7 @@ pub fn step_worldline_batch(
     // 5. Execute through `Engine::commit_with_state` ONLY when admitted envelopes exist (§6).
     let (post_root_hex, echo_tick_after, observed_accesses, native_echo) =
         if admitted_envelopes.is_empty() {
-            (
-                pre_root_hex.clone(),
-                echo_tick_before,
-                Vec::new(),
-                None,
-            )
+            (pre_root_hex.clone(), echo_tick_before, Vec::new(), None)
         } else {
             commit_admitted_envelopes(warp_id, engine, state, &admitted_envelopes, ledger)?
         };
@@ -542,11 +522,17 @@ pub fn step_worldline_batch(
         if cell.classification != "unavailable_evidence" {
             let a_displaced = outcomes.iter().any(|o| {
                 o.candidate_id == cell.candidate_a
-                    && matches!(o.disposition, CandidateDisposition::DisplacedByConflict { .. })
+                    && matches!(
+                        o.disposition,
+                        CandidateDisposition::DisplacedByConflict { .. }
+                    )
             });
             let b_displaced = outcomes.iter().any(|o| {
                 o.candidate_id == cell.candidate_b
-                    && matches!(o.disposition, CandidateDisposition::DisplacedByConflict { .. })
+                    && matches!(
+                        o.disposition,
+                        CandidateDisposition::DisplacedByConflict { .. }
+                    )
             });
             let a_obs = observed_accesses
                 .iter()
@@ -946,13 +932,14 @@ fn commit_admitted_envelopes(
     let mut pre_declared_by_scope: BTreeMap<NodeId, (String, &'static str, Footprint)> =
         BTreeMap::new();
     {
-        let mut preview_store = state
-            .store(&warp_id)
-            .cloned()
-            .ok_or_else(|| KernelError::EngineFailure {
-                stage: "preview_store",
-                detail: "missing root GraphStore".to_owned(),
-            })?;
+        let mut preview_store =
+            state
+                .store(&warp_id)
+                .cloned()
+                .ok_or_else(|| KernelError::EngineFailure {
+                    stage: "preview_store",
+                    detail: "missing root GraphStore".to_owned(),
+                })?;
         for (cid, rule_name, env) in admitted {
             let ev_node = NodeId(env.ingress_id());
             preview_store.insert_node(
@@ -1773,10 +1760,9 @@ fn prepare_human_envelope(
                 first_msg_id.clone_from(&msg_id);
                 first_sub_id.clone_from(&sub_id);
             }
-            ledger.node_labels.insert(
-                hex32(&message_node_id(&msg_id).0),
-                format!("msg:{msg_id}"),
-            );
+            ledger
+                .node_labels
+                .insert(hex32(&message_node_id(&msg_id).0), format!("msg:{msg_id}"));
 
             let mentions = extract_agent_mentions(text, &known_agents);
             let mut new_requests = Vec::with_capacity(mentions.len());
@@ -1925,13 +1911,14 @@ fn prepare_rank2_envelope(
 > {
     match &winner.action {
         ValidAction::ExpireBids => {
-            let round = pre_room
-                .active_round
-                .as_ref()
-                .ok_or_else(|| KernelError::EngineFailure {
-                    stage: "prepare_expire_bids",
-                    detail: "missing active round".to_owned(),
-                })?;
+            let round =
+                pre_room
+                    .active_round
+                    .as_ref()
+                    .ok_or_else(|| KernelError::EngineFailure {
+                        stage: "prepare_expire_bids",
+                        detail: "missing active round".to_owned(),
+                    })?;
             let mut timed_out_slot_ids = Vec::new();
             let mut timed_out_agents = Vec::new();
             for sid in &round.slot_ids {
@@ -1967,19 +1954,17 @@ fn prepare_rank2_envelope(
                 summary,
             ))
         }
-        ValidAction::ExpireGeneration => {
-            prepare_retire_work_envelope(
-                worldline_id,
-                cut_id,
-                batch_time_ms,
-                pre_room,
-                "expired",
-                true,
-                None,
-                policy,
-                ledger,
-            )
-        }
+        ValidAction::ExpireGeneration => prepare_retire_work_envelope(
+            worldline_id,
+            cut_id,
+            batch_time_ms,
+            pre_room,
+            "expired",
+            true,
+            None,
+            policy,
+            ledger,
+        ),
         ValidAction::ExplicitCancel { target, reason } => match target {
             CancelTarget::ActiveWork => {
                 let (rule, env, work, tag, base_summary) = prepare_retire_work_envelope(
@@ -2112,11 +2097,11 @@ fn prepare_retire_work_envelope(
         });
 
     let (next_phase, next_deadline_ms, work) = if another_eligible {
-        let wake = batch_time_ms
-            .checked_add(policy.bot_debounce_ms.0)
-            .ok_or(KernelError::ArithmeticOverflow {
+        let wake = batch_time_ms.checked_add(policy.bot_debounce_ms.0).ok_or(
+            KernelError::ArithmeticOverflow {
                 field: "retire_bot_debounce",
-            })?;
+            },
+        )?;
         (
             FloorPhase::Debouncing,
             Some(wake),
@@ -2194,18 +2179,18 @@ fn prepare_rank3_envelope(
         .ok_or(KernelError::ArithmeticOverflow {
             field: "transcript_count",
         })?;
-    let next_epoch = pre_room
-        .floor
-        .epoch
-        .checked_add(1)
-        .ok_or(KernelError::ArithmeticOverflow {
-            field: "floor.epoch",
-        })?;
+    let next_epoch =
+        pre_room
+            .floor
+            .epoch
+            .checked_add(1)
+            .ok_or(KernelError::ArithmeticOverflow {
+                field: "floor.epoch",
+            })?;
     let msg_id = format!("m{seq}");
-    ledger.node_labels.insert(
-        hex32(&message_node_id(&msg_id).0),
-        format!("msg:{msg_id}"),
-    );
+    ledger
+        .node_labels
+        .insert(hex32(&message_node_id(&msg_id).0), format!("msg:{msg_id}"));
 
     let known_agents: Vec<String> = pre_room
         .agents()
@@ -2253,11 +2238,11 @@ fn prepare_rank3_envelope(
     let (next_phase, next_deadline_ms, work) = if hit_cap {
         (FloorPhase::Idle, None, Vec::new())
     } else {
-        let wake = batch_time_ms
-            .checked_add(policy.bot_debounce_ms.0)
-            .ok_or(KernelError::ArithmeticOverflow {
+        let wake = batch_time_ms.checked_add(policy.bot_debounce_ms.0).ok_or(
+            KernelError::ArithmeticOverflow {
                 field: "bot_debounce_deadline",
-            })?;
+            },
+        )?;
         (
             FloorPhase::Debouncing,
             Some(wake),
@@ -2434,11 +2419,11 @@ fn prepare_rank4_envelope(
                     hex32(&round_node_id(&round_id).0),
                     format!("round:{round_id}"),
                 );
-                let bid_deadline_ms = batch_time_ms
-                    .checked_add(policy.bid_timeout_ms.0)
-                    .ok_or(KernelError::ArithmeticOverflow {
+                let bid_deadline_ms = batch_time_ms.checked_add(policy.bid_timeout_ms.0).ok_or(
+                    KernelError::ArithmeticOverflow {
                         field: "bid_deadline_ms",
-                    })?;
+                    },
+                )?;
                 let threshold_tenths = policy.threshold_tenths(pre_room.floor.consecutive_bots);
 
                 let agents = pre_room.agents();
@@ -2494,9 +2479,8 @@ fn prepare_rank4_envelope(
                         slots,
                     },
                 )?;
-                let summary = format!(
-                    "opened {round_id} (threshold={threshold_tenths}, slots={slot_count})"
-                );
+                let summary =
+                    format!("opened {round_id} (threshold={threshold_tenths}, slots={slot_count})");
                 Ok((
                     CMD_EVALUATE_DEBOUNCE,
                     env,
@@ -2507,13 +2491,14 @@ fn prepare_rank4_envelope(
             }
         }
         ValidAction::CompleteRound => {
-            let round = pre_room
-                .active_round
-                .as_ref()
-                .ok_or_else(|| KernelError::EngineFailure {
-                    stage: "prepare_complete_round",
-                    detail: "missing active round".to_owned(),
-                })?;
+            let round =
+                pre_room
+                    .active_round
+                    .as_ref()
+                    .ok_or_else(|| KernelError::EngineFailure {
+                        stage: "prepare_complete_round",
+                        detail: "missing active round".to_owned(),
+                    })?;
             let start_rec = pre_room
                 .messages
                 .len()
@@ -2731,13 +2716,14 @@ fn prepare_rank4_envelope(
             }
         }
         ValidAction::TypingDue => {
-            let lease = pre_room
-                .active_lease
-                .as_ref()
-                .ok_or_else(|| KernelError::EngineFailure {
-                    stage: "prepare_typing_due",
-                    detail: "missing active lease".to_owned(),
-                })?;
+            let lease =
+                pre_room
+                    .active_lease
+                    .as_ref()
+                    .ok_or_else(|| KernelError::EngineFailure {
+                        stage: "prepare_typing_due",
+                        detail: "missing active lease".to_owned(),
+                    })?;
             let holder = pre_room
                 .participant(&lease.holder_agent_id)
                 .ok_or_else(|| KernelError::EngineFailure {
@@ -2956,8 +2942,11 @@ fn to_displaced_outcome(
 ) -> CandidateOutcomeRecord {
     let (dec_r, dec_w) =
         crate::rules::resource_sets_for_footprint(&cand.approx_footprint, node_labels);
-    let mut intersecting =
-        conflicting_resources(&winner.approx_footprint, &cand.approx_footprint, node_labels);
+    let mut intersecting = conflicting_resources(
+        &winner.approx_footprint,
+        &cand.approx_footprint,
+        node_labels,
+    );
     if intersecting.is_empty() {
         intersecting.push("W/W atom:floor:controller".to_owned());
     }

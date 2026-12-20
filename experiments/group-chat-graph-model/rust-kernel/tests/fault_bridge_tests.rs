@@ -30,9 +30,23 @@ use group_chat_kernel::verifier::{
 
 #[test]
 fn p4a_shipping_demo_and_verifier_exclude_fault_bridge_permissive_bypass_and_host_test() {
-    let kernel_src = include_str!("../src/kernel.rs");
-    let lib_src = include_str!("../src/lib.rs");
-    let host_src = include_str!("../src/trusted_host.rs");
+    let kernel_src = concat!(
+        include_str!("../src/kernel.rs"),
+        include_str!("../src/kernel/dispatch.rs"),
+        include_str!("../src/kernel/observe.rs"),
+        include_str!("../src/kernel/rehearsal.rs"),
+    );
+    let lib_src = concat!(
+        include_str!("../src/lib.rs"),
+        include_str!("../src/wasm_abi_codec.rs"),
+    );
+    let host_src = concat!(
+        include_str!("../src/trusted_host.rs"),
+        include_str!("../src/trusted_host/boot.rs"),
+        include_str!("../src/trusted_host/contracts.rs"),
+        include_str!("../src/trusted_host/self_check.rs"),
+        include_str!("../src/trusted_host/stepping.rs"),
+    );
     let cargo_toml = include_str!("../Cargo.toml");
 
     assert!(
@@ -57,8 +71,7 @@ fn p4a_shipping_demo_and_verifier_exclude_fault_bridge_permissive_bypass_and_hos
         "trusted_host.rs must gate observe_director_award_ticketed behind test-fault-harness!"
     );
     assert!(
-        cargo_toml.contains("default = [\"demo-kernel\"]")
-            && !cargo_toml.contains("host_test"),
+        cargo_toml.contains("default = [\"demo-kernel\"]") && !cargo_toml.contains("host_test"),
         "Cargo.toml default features must be demo-kernel only with zero warp-core/host_test!"
     );
 }
@@ -124,9 +137,9 @@ fn standalone_offline_bundles_for_permissive_lie_truncated_retention_and_agy_con
     let sid = "a1-8-standalone";
     let wallet_pol =
         TrustedVerificationPolicyV1::mint_scene_04_out_of_band(sid, AnchorPolicy::Anchored)
-        .unwrap()
-        .to_canonical_cbor()
-        .unwrap();
+            .unwrap()
+            .to_canonical_cbor()
+            .unwrap();
 
     let perm_bytes = build_permissive_lying_bundle_for_verifier_test(sid).unwrap();
     let perm_rep = verify_bundle_against_policy(&wallet_pol, &perm_bytes);
@@ -142,6 +155,10 @@ fn standalone_offline_bundles_for_permissive_lie_truncated_retention_and_agy_con
 
     let (agy_pol, agy_bytes) = build_agy_legally_wins_control_policy_and_bundle(sid).unwrap();
     let agy_rep = verify_bundle_against_policy(&agy_pol.to_canonical_cbor().unwrap(), &agy_bytes);
-    assert_eq!(agy_rep.verdict, VerificationVerdict::Verified, "{agy_rep:?}");
+    assert_eq!(
+        agy_rep.verdict,
+        VerificationVerdict::Verified,
+        "{agy_rep:?}"
+    );
     assert_eq!(agy_rep.derived_winner_agent_id.as_deref(), Some("agy"));
 }

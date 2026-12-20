@@ -295,9 +295,9 @@ impl GateABridge {
                 .restore_warp_state_at_cut(&director_cfg.subject_branch, cut_idx)
                 .map_err(|e| BridgeError::DerivationFailed(e.to_string()))?;
 
-            let before_store = before_state.store(&chat.warp_id).ok_or_else(|| {
-                BridgeError::DerivationFailed("missing before store".to_owned())
-            })?;
+            let before_store = before_state
+                .store(&chat.warp_id)
+                .ok_or_else(|| BridgeError::DerivationFailed("missing before store".to_owned()))?;
             let pre_room = RoomSnapshot::read_from_store(before_store, &chat.participant_ids)
                 .map_err(|e| BridgeError::DerivationFailed(e.to_string()))?;
             if pre_room.floor.phase != FloorPhase::Bidding || pre_room.active_round.is_none() {
@@ -462,7 +462,8 @@ impl GateABridge {
             != director.config.expected_subject_genesis_root
             || decoded.binding.selector != director.config.selector
         {
-            let detail = "subject genesis basis or round selector disagreed with director cue".to_owned();
+            let detail =
+                "subject genesis basis or round selector disagreed with director cue".to_owned();
             let entry = BridgeJournalEntryV1 {
                 action_id,
                 attempt: prev_attempt.saturating_add(1),
@@ -596,10 +597,9 @@ impl GateABridge {
         let matches_committed = tip_obs.is_some_and(|obs| {
             obs.bound_envelope_digest_hex == existing.response_digest_hex
                 && obs.request_id == existing.request_id
-        }) && director
-            .cuts
-            .iter()
-            .any(|c| &c.cut_id == applied_director_cut_id && &c.post_root_hex == applied_director_root_hex);
+        }) && director.cuts.iter().any(|c| {
+            &c.cut_id == applied_director_cut_id && &c.post_root_hex == applied_director_root_hex
+        });
 
         if matches_committed {
             let reconciled = BridgeJournalEntryV1 {
@@ -611,7 +611,8 @@ impl GateABridge {
                 ..existing
             };
             self.journal.push(reconciled.clone());
-            self.actions.insert(action_id.to_owned(), reconciled.clone());
+            self.actions
+                .insert(action_id.to_owned(), reconciled.clone());
             Ok(reconciled)
         } else {
             let detail = format!(

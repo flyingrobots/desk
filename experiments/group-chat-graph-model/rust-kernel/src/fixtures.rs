@@ -211,51 +211,52 @@ pub fn run_minimal_race_suite() -> Result<MinimalRaceSuiteReport, KernelError> {
     };
 
     // 3a & 3b. Same batch in both array orders
-    let run_same_batch = |human_first_in_array: bool| -> Result<Vec<StepDecisionRecord>, KernelError> {
-        let (mut u, inv_id, lease_id, obs_id, epoch) = build_minimal_generating_setup()?;
-        let human_env = SubmissionEnvelope {
-            submission_id: "sub-james-race".to_owned(),
-            ingress_ordinal: U64Str(20),
-            payload: SubmissionPayload::HumanPost {
-                author_id: "james".to_owned(),
-                text: "Hold on, checking the hallway first.".to_owned(),
-            },
+    let run_same_batch =
+        |human_first_in_array: bool| -> Result<Vec<StepDecisionRecord>, KernelError> {
+            let (mut u, inv_id, lease_id, obs_id, epoch) = build_minimal_generating_setup()?;
+            let human_env = SubmissionEnvelope {
+                submission_id: "sub-james-race".to_owned(),
+                ingress_ordinal: U64Str(20),
+                payload: SubmissionPayload::HumanPost {
+                    author_id: "james".to_owned(),
+                    text: "Hold on, checking the hallway first.".to_owned(),
+                },
+            };
+            let bot_env = SubmissionEnvelope {
+                submission_id: "sub-codex-race".to_owned(),
+                ingress_ordinal: U64Str(10),
+                payload: SubmissionPayload::GenerationCompletion {
+                    worldline_id: "w0".to_owned(),
+                    invocation_id: inv_id,
+                    lease_id,
+                    expected_epoch: U64Str(epoch),
+                    generation_observation_id: obs_id,
+                    actor_id: "codex".to_owned(),
+                    text: "[Fixture] Check near the modular synth bench.".to_owned(),
+                    fixture_label: "fixture:minimal-race:codex-v1".to_owned(),
+                },
+            };
+            let submissions = if human_first_in_array {
+                vec![human_env, bot_env]
+            } else {
+                vec![bot_env, human_env]
+            };
+            u.step_batch(
+                InputBatch {
+                    batch_id: "min-same-batch".to_owned(),
+                    worldline_id: "w0".to_owned(),
+                    logical_time_ms: U64Str(2_000),
+                    lease_jitter_ms: None,
+                    submissions,
+                },
+                false,
+            )?;
+            Ok(u.branches["w0"]
+                .cuts
+                .iter()
+                .map(|c| c.decision.clone())
+                .collect())
         };
-        let bot_env = SubmissionEnvelope {
-            submission_id: "sub-codex-race".to_owned(),
-            ingress_ordinal: U64Str(10),
-            payload: SubmissionPayload::GenerationCompletion {
-                worldline_id: "w0".to_owned(),
-                invocation_id: inv_id,
-                lease_id,
-                expected_epoch: U64Str(epoch),
-                generation_observation_id: obs_id,
-                actor_id: "codex".to_owned(),
-                text: "[Fixture] Check near the modular synth bench.".to_owned(),
-                fixture_label: "fixture:minimal-race:codex-v1".to_owned(),
-            },
-        };
-        let submissions = if human_first_in_array {
-            vec![human_env, bot_env]
-        } else {
-            vec![bot_env, human_env]
-        };
-        u.step_batch(
-            InputBatch {
-                batch_id: "min-same-batch".to_owned(),
-                worldline_id: "w0".to_owned(),
-                logical_time_ms: U64Str(2_000),
-                lease_jitter_ms: None,
-                submissions,
-            },
-            false,
-        )?;
-        Ok(u.branches["w0"]
-            .cuts
-            .iter()
-            .map(|c| c.decision.clone())
-            .collect())
-    };
 
     Ok(MinimalRaceSuiteReport {
         completion_first,
@@ -1009,18 +1010,21 @@ pub fn build_duplicate_bid_control_universe() -> Result<ChatUniverse, KernelErro
             }
         }
     }
-    let (r_id, agy_slot, ep, agy_obs) = agy_slot_meta.ok_or_else(|| KernelError::EngineFailure {
-        stage: "build_duplicate_bid_control_universe",
-        detail: "missing agy slot".to_owned(),
-    })?;
-    let (_, codex_slot, _, codex_obs) = codex_slot_meta.ok_or_else(|| KernelError::EngineFailure {
-        stage: "build_duplicate_bid_control_universe",
-        detail: "missing codex slot".to_owned(),
-    })?;
-    let (_, local_slot, _, local_obs) = local_slot_meta.ok_or_else(|| KernelError::EngineFailure {
-        stage: "build_duplicate_bid_control_universe",
-        detail: "missing local slot".to_owned(),
-    })?;
+    let (r_id, agy_slot, ep, agy_obs) =
+        agy_slot_meta.ok_or_else(|| KernelError::EngineFailure {
+            stage: "build_duplicate_bid_control_universe",
+            detail: "missing agy slot".to_owned(),
+        })?;
+    let (_, codex_slot, _, codex_obs) =
+        codex_slot_meta.ok_or_else(|| KernelError::EngineFailure {
+            stage: "build_duplicate_bid_control_universe",
+            detail: "missing codex slot".to_owned(),
+        })?;
+    let (_, local_slot, _, local_obs) =
+        local_slot_meta.ok_or_else(|| KernelError::EngineFailure {
+            stage: "build_duplicate_bid_control_universe",
+            detail: "missing local slot".to_owned(),
+        })?;
 
     // Cut 3 (CENTERPIECE NEGATIVE CONTROL):
     // Agy submits 84 on `agy_slot`, while Codex submits TWO competing bids on `codex_slot`

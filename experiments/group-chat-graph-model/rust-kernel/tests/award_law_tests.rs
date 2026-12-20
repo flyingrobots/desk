@@ -158,7 +158,10 @@ fn derives_scene_04_codex_award_and_preceding_agy_award_deterministically() {
     let bound = BoundFloorAwardEnvelopeV1::new(binding, award_scene_04.clone());
     let cbor_a = bound.to_canonical_cbor().unwrap();
     let cbor_b = bound.to_canonical_cbor().unwrap();
-    assert_eq!(cbor_a, cbor_b, "canonical CBOR encoding must be deterministic");
+    assert_eq!(
+        cbor_a, cbor_b,
+        "canonical CBOR encoding must be deterministic"
+    );
 
     let decoded = BoundFloorAwardEnvelopeV1::from_canonical_cbor(&cbor_a).unwrap();
     assert_eq!(decoded, bound);
@@ -414,7 +417,10 @@ fn fails_closed_on_wrong_rule_preexisting_lease_idle_round_and_identity_mismatch
         &a_idle,
     )
     .unwrap_err();
-    assert!(matches!(err_idle, AwardDerivationError::NoLeaseAwarded { .. }));
+    assert!(matches!(
+        err_idle,
+        AwardDerivationError::NoLeaseAwarded { .. }
+    ));
 }
 
 #[test]

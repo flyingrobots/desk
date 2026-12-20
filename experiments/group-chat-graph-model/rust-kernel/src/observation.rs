@@ -106,9 +106,7 @@ pub fn evaluate_query_bytes(
             let (wl, cut_idx) = resolve_cursor(universe, &vars);
             to_json_bytes(&build_raw_ledger_ground_truth(universe, &wl, cut_idx)?)
         }
-        QUERY_CHAT_ENGINE_CONFLICT_CONTROL => {
-            to_json_bytes(&build_engine_conflict_control_view()?)
-        }
+        QUERY_CHAT_ENGINE_CONFLICT_CONTROL => to_json_bytes(&build_engine_conflict_control_view()?),
         other => Err(KernelError::WireDecode {
             boundary: "query_id",
             detail: format!("unsupported application query id 0x{other:08x}"),
@@ -696,7 +694,11 @@ fn build_step_choreography(
             .collect();
         let post_by_id: BTreeMap<String, &serde_json::Value> = post_nodes
             .iter()
-            .filter_map(|n| n.get("id").and_then(|v| v.as_str()).map(|s| (s.to_owned(), n)))
+            .filter_map(|n| {
+                n.get("id")
+                    .and_then(|v| v.as_str())
+                    .map(|s| (s.to_owned(), n))
+            })
             .collect();
 
         for (id, post_n) in &post_by_id {
@@ -819,12 +821,12 @@ fn build_step_choreography(
         .branches
         .get(worldline_id)
         .and_then(|b| b.fork_origin.as_ref());
-    let is_first_diverged_child_step = branch_origin
-        .is_some_and(|fo| cut_index == fo.parent_cut_index.saturating_add(2));
+    let is_first_diverged_child_step =
+        branch_origin.is_some_and(|fo| cut_index == fo.parent_cut_index.saturating_add(2));
 
     let tag = decision.milestone_tag.as_str();
-    let had_pre_work = pre_room_opt
-        .is_some_and(|pr| pr.active_lease.is_some() || pr.active_round.is_some());
+    let had_pre_work =
+        pre_room_opt.is_some_and(|pr| pr.active_lease.is_some() || pr.active_round.is_some());
 
     let (event_class, suggested_duration_ms): (&str, u64) = if cut_index == 0 {
         ("genesis", 400)
@@ -1046,8 +1048,8 @@ fn build_step_choreography(
             })
         }
         "worldline_divergence" => {
-            let left = branch_origin
-                .map_or_else(|| "w0".to_owned(), |fo| fo.parent_worldline_id.clone());
+            let left =
+                branch_origin.map_or_else(|| "w0".to_owned(), |fo| fo.parent_worldline_id.clone());
             serde_json::json!({
                 "tab": "compare",
                 "focus_id": serde_json::Value::Null,
@@ -1226,10 +1228,7 @@ fn build_deterministic_explanation(
                                 .get("adjusted_score_tenths")
                                 .and_then(serde_json::Value::as_u64)
                                 .unwrap_or(0);
-                            let res = r
-                                .get("result_label")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
+                            let res = r.get("result_label").and_then(|v| v.as_str()).unwrap_or("");
                             if pen > 0 {
                                 format!("{ag}: raw {raw} − {pen} recency = {adj} ({res})")
                             } else {
@@ -1241,7 +1240,9 @@ fn build_deterministic_explanation(
                     })
                     .collect();
                 let headline = match winner {
-                    Some(w) => format!("{w} won the floor lease (threshold {thr}, bot chain {bots}/3)"),
+                    Some(w) => {
+                        format!("{w} won the floor lease (threshold {thr}, bot chain {bots}/3)")
+                    }
                     None => format!("No bidder cleared threshold {thr}; room returned to Idle"),
                 };
                 serde_json::json!({
@@ -1377,14 +1378,14 @@ fn build_causal_evidence_dag(
             }),
         );
         for sm in &obs.selected_message_ids {
-            edge_set.insert((onode.clone(), format!("msg:{sm}"), "selected_msg".to_owned()));
+            edge_set.insert((
+                onode.clone(),
+                format!("msg:{sm}"),
+                "selected_msg".to_owned(),
+            ));
         }
         if let Some(pinned) = &obs.pinned_origin_message_id {
-            edge_set.insert((
-                onode,
-                format!("msg:{pinned}"),
-                "pinned_origin".to_owned(),
-            ));
+            edge_set.insert((onode, format!("msg:{pinned}"), "pinned_origin".to_owned()));
         }
     }
 
@@ -1800,7 +1801,10 @@ fn build_history_dag(universe: &ChatUniverse) -> serde_json::Value {
 
     for (wl_id, branch) in &universe.branches {
         if let Some(fo) = &branch.fork_origin {
-            fork_point_cut_ids.insert(format!("{}@c{}", fo.parent_worldline_id, fo.parent_cut_index));
+            fork_point_cut_ids.insert(format!(
+                "{}@c{}",
+                fo.parent_worldline_id, fo.parent_cut_index
+            ));
             children_by_parent
                 .entry(fo.parent_worldline_id.clone())
                 .or_default()
@@ -2063,7 +2067,8 @@ fn build_provenance_view(
         }));
     }
     if let Some(lease) = ledger.leases.get(&focus) {
-        let chain = hydrate_lease_and_award(&lease.lease_id, &lease.award_decision_id, &room, ledger);
+        let chain =
+            hydrate_lease_and_award(&lease.lease_id, &lease.award_decision_id, &room, ledger);
         return Ok(serde_json::json!({
             "focus_kind": "floor_lease",
             "focus_id": focus,
@@ -2180,7 +2185,11 @@ fn hydrate_lease_and_award<'a>(
                 ..
             } => {
                 request = ledger.requests.get(request_id);
-                if let Some(m) = room.messages.iter().find(|m| &m.message_id == origin_message_id) {
+                if let Some(m) = room
+                    .messages
+                    .iter()
+                    .find(|m| &m.message_id == origin_message_id)
+                {
                     origin_msg = Some(serde_json::json!({
                         "message_id": m.message_id,
                         "author_id": m.author_id,
@@ -2238,11 +2247,13 @@ fn build_raw_ledger_ground_truth(
             detail: "missing root GraphStore".to_owned(),
         })?;
     let room = RoomSnapshot::read_from_store(store, &universe.participant_ids)?;
-    let branch = universe.branches.get(worldline_id).ok_or_else(|| {
-        KernelError::UnknownWorldline {
-            worldline_id: worldline_id.to_owned(),
-        }
-    })?;
+    let branch =
+        universe
+            .branches
+            .get(worldline_id)
+            .ok_or_else(|| KernelError::UnknownWorldline {
+                worldline_id: worldline_id.to_owned(),
+            })?;
 
     let mut non_accepted_candidates = Vec::new();
     for cp in branch.cuts.get(..=cut_index).unwrap_or(&[]) {
@@ -2269,9 +2280,7 @@ fn build_raw_ledger_ground_truth(
 
 fn build_engine_conflict_control_view() -> Result<serde_json::Value, KernelError> {
     use crate::admission::run_engine_level_duplicate_bid_control;
-    use crate::evidence::{
-        InputBatch, IssuedWorkRequest, SubmissionEnvelope, SubmissionPayload,
-    };
+    use crate::evidence::{InputBatch, IssuedWorkRequest, SubmissionEnvelope, SubmissionPayload};
     use crate::fixtures::build_empty_universe;
     use warp_core::{TickReceiptDisposition, TickReceiptRejection};
 
@@ -2321,11 +2330,12 @@ fn build_engine_conflict_control_view() -> Result<serde_json::Value, KernelError
             detail: "missing codex slot".to_owned(),
         })?;
 
-    let branch = scratch.branches.get_mut("w0").ok_or_else(|| {
-        KernelError::UnknownWorldline {
+    let branch = scratch
+        .branches
+        .get_mut("w0")
+        .ok_or_else(|| KernelError::UnknownWorldline {
             worldline_id: "w0".to_owned(),
-        }
-    })?;
+        })?;
     let outcome = run_engine_level_duplicate_bid_control(
         &mut scratch.engine,
         &mut branch.frontier_state,

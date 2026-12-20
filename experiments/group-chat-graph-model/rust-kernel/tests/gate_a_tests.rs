@@ -29,8 +29,7 @@ use group_chat_kernel::fixtures::build_scene_04_rehearsal_chat_universe;
 #[test]
 fn gate_a_both_arrival_orders_omission_freeze_resume_and_disconnected_cold_replay() {
     let chat = build_scene_04_rehearsal_chat_universe().unwrap();
-    let genesis_root =
-        warp_state_root(chat.branches["w0"].frontier_state.initial_state()).unwrap();
+    let genesis_root = warp_state_root(chat.branches["w0"].frontier_state.initial_state()).unwrap();
 
     // Confirm distinct `WarpId`s for `W_chat` vs `W_director`!
     let cfg_a = DirectorConfigV1::scene_04_default("sess-order-a", genesis_root);
@@ -44,7 +43,10 @@ fn gate_a_both_arrival_orders_omission_freeze_resume_and_disconnected_cold_repla
     let (resolved_cut, _env_a, bytes_a) = bridge_a
         .export_award_from_subject(&chat, &cfg_a, 0, "req-scene-04", None)
         .unwrap();
-    assert_eq!(resolved_cut, 16, "round selector must discover Round 3 at cut 16");
+    assert_eq!(
+        resolved_cut, 16,
+        "round selector must discover Round 3 at cut 16"
+    );
 
     bridge_a
         .deliver_bound_award_to_director(&mut dir_a, Some(resolved_cut), &bytes_a, false)
@@ -160,11 +162,19 @@ fn gate_a_both_arrival_orders_omission_freeze_resume_and_disconnected_cold_repla
 
     // Disconnected cold replay of BOTH runs with `W_chat` completely absent (`subject_access_disabled = true`)!
     let rep_a = dir_a.cold_replay_disconnected().unwrap();
-    assert!(rep_a.passed, "Order A cold replay failed: {:?}", rep_a.mismatches);
+    assert!(
+        rep_a.passed,
+        "Order A cold replay failed: {:?}",
+        rep_a.mismatches
+    );
     assert!(rep_a.subject_access_disabled);
 
     let rep_b = dir_b.cold_replay_disconnected().unwrap();
-    assert!(rep_b.passed, "Order B cold replay failed: {:?}", rep_b.mismatches);
+    assert!(
+        rep_b.passed,
+        "Order B cold replay failed: {:?}",
+        rep_b.mismatches
+    );
     assert!(rep_b.subject_access_disabled);
 }
 
@@ -192,7 +202,10 @@ fn gate_a_duplicate_idempotence_wrong_basis_interrupted_ack_reconcile_and_chat_i
     let pending = bridge
         .deliver_bound_award_to_director(&mut dir, Some(cut_idx), &bytes, true)
         .unwrap();
-    assert!(matches!(pending.status, BridgeActionStatus::PendingAck { .. }));
+    assert!(matches!(
+        pending.status,
+        BridgeActionStatus::PendingAck { .. }
+    ));
     let cuts_after_first = dir.cuts.len();
 
     // Blind retry before reconciliation is blocked fail-closed!

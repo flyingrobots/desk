@@ -34,7 +34,9 @@ use group_chat_kernel::verifier::{
     AnchorPolicy, PrerequisiteOrder, TrustedVerificationPolicyV1, VerificationVerdict,
     build_honest_bundle_with_arrival_order, verify_bundle_against_policy,
 };
-use warp_core::{IngressCausalParent, IngressEnvelope, IngressTarget, WorldlineId, make_intent_kind};
+use warp_core::{
+    IngressCausalParent, IngressEnvelope, IngressTarget, WorldlineId, make_intent_kind,
+};
 
 static CLI_SCRATCH_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -52,7 +54,18 @@ fn unique_cli_scratch_dir(tag: &str) -> std::path::PathBuf {
 
 #[test]
 fn verifier_source_has_zero_bridge_or_ui_imports() {
-    let verifier_src = include_str!("../src/verifier.rs");
+    let verifier_src = concat!(
+        include_str!("../src/verifier.rs"),
+        include_str!("../src/verifier/check_anchor.rs"),
+        include_str!("../src/verifier/check_award_law.rs"),
+        include_str!("../src/verifier/check_chat_reexec.rs"),
+        include_str!("../src/verifier/check_compatibility.rs"),
+        include_str!("../src/verifier/check_director_reexec.rs"),
+        include_str!("../src/verifier/check_parent_entry.rs"),
+        include_str!("../src/verifier/policy.rs"),
+        include_str!("../src/verifier/trusted_policy.rs"),
+        include_str!("../src/verifier/verification_report.rs"),
+    );
     assert!(
         !verifier_src.contains("crate::bridge") && !verifier_src.contains("GateABridge"),
         "verifier.rs must never depend on bridge.rs!"
@@ -70,11 +83,9 @@ fn verifies_both_prerequisite_arrival_orders_and_actual_execution_dependencies_w
     let policy_bytes = policy.to_canonical_cbor().unwrap();
 
     // 1. Order A: observeAward -> advanceTime(23_600)
-    let raw_order_a = build_honest_bundle_with_arrival_order(
-        "a1-7-dual-order",
-        PrerequisiteOrder::EvidenceFirst,
-    )
-    .unwrap();
+    let raw_order_a =
+        build_honest_bundle_with_arrival_order("a1-7-dual-order", PrerequisiteOrder::EvidenceFirst)
+            .unwrap();
     let stripped_a = PresentationEvidenceBundleV1::from_canonical_cbor(&raw_order_a)
         .unwrap()
         .without_bridge_diagnostics()
@@ -100,11 +111,9 @@ fn verifies_both_prerequisite_arrival_orders_and_actual_execution_dependencies_w
     assert!(dep_a.counterfactual_omission_kept_focus_none);
 
     // 2. Order B: advanceTime(23_600) -> observeAward
-    let raw_order_b = build_honest_bundle_with_arrival_order(
-        "a1-7-dual-order",
-        PrerequisiteOrder::DueTimeFirst,
-    )
-    .unwrap();
+    let raw_order_b =
+        build_honest_bundle_with_arrival_order("a1-7-dual-order", PrerequisiteOrder::DueTimeFirst)
+            .unwrap();
     let stripped_b = PresentationEvidenceBundleV1::from_canonical_cbor(&raw_order_b)
         .unwrap()
         .without_bridge_diagnostics()
@@ -124,11 +133,9 @@ fn verifies_both_prerequisite_arrival_orders_and_actual_execution_dependencies_w
 #[test]
 fn policy_without_historical_anchors_returns_incomplete_while_altered_second_run_returns_rejected()
 {
-    let honest_bytes = build_honest_bundle_with_arrival_order(
-        "a1-7-anchors",
-        PrerequisiteOrder::EvidenceFirst,
-    )
-    .unwrap();
+    let honest_bytes =
+        build_honest_bundle_with_arrival_order("a1-7-anchors", PrerequisiteOrder::EvidenceFirst)
+            .unwrap();
 
     // 1. Policy WITHOUT out-of-band historical anchors -> INCOMPLETE at Check 6, while replay_self_consistent == true!
     let unanchored_policy = TrustedVerificationPolicyV1::mint_scene_04_out_of_band(
@@ -170,7 +177,9 @@ fn policy_without_historical_anchors_returns_incomplete_while_altered_second_run
             }],
         )
         .unwrap();
-    second_host.advance_director_time_ticketed(23_600, 2).unwrap();
+    second_host
+        .advance_director_time_ticketed(23_600, 2)
+        .unwrap();
 
     // Advance W_chat by one more real ticketed step (`w0-b17`) so the bundle is 100% internally valid & honest,
     // yet its tip frontier/root differs from the out-of-band historical anchor!
@@ -205,11 +214,9 @@ fn policy_perturbation_suite_pins_exact_first_failing_check_and_unsupported_vers
         AnchorPolicy::Anchored,
     )
     .unwrap();
-    let honest_bytes = build_honest_bundle_with_arrival_order(
-        "a1-7-perturb",
-        PrerequisiteOrder::EvidenceFirst,
-    )
-    .unwrap();
+    let honest_bytes =
+        build_honest_bundle_with_arrival_order("a1-7-perturb", PrerequisiteOrder::EvidenceFirst)
+            .unwrap();
 
     // 1. Unknown policy schema -> UNSUPPORTED
     let mut bad_ver = base_policy.clone();
@@ -298,11 +305,9 @@ fn cli_binary_mint_policy_and_verify_exit_codes_and_jsonl_schema_contract() {
     assert_eq!(mint_json["kind"], "policy_minted");
 
     // Write stripped honest bundle into `honest-dir/bundle.cbor`
-    let raw_bundle = build_honest_bundle_with_arrival_order(
-        "cli-session-1",
-        PrerequisiteOrder::EvidenceFirst,
-    )
-    .unwrap();
+    let raw_bundle =
+        build_honest_bundle_with_arrival_order("cli-session-1", PrerequisiteOrder::EvidenceFirst)
+            .unwrap();
     let stripped = PresentationEvidenceBundleV1::from_canonical_cbor(&raw_bundle)
         .unwrap()
         .without_bridge_diagnostics()
@@ -364,9 +369,9 @@ fn p1_rejects_decoy_noop_observe_award_followed_by_unparented_application_witnes
     let sid = "p1-decoy-forgery";
     let policy_bytes =
         TrustedVerificationPolicyV1::mint_scene_04_out_of_band(sid, AnchorPolicy::Anchored)
-        .unwrap()
-        .to_canonical_cbor()
-        .unwrap();
+            .unwrap()
+            .to_canonical_cbor()
+            .unwrap();
 
     let mut host = TrustedGateA1Host::boot_default_two_worlds(sid).unwrap();
     let (_, codex_award_ref) = host.step_scene_04_chat_award_ticketed().unwrap();
@@ -414,11 +419,10 @@ fn p1_rejects_decoy_noop_observe_award_followed_by_unparented_application_witnes
         .unwrap();
     host.advance_director_time_ticketed(23_600, 3).unwrap();
 
-    let forged_bundle_bytes =
-        PresentationEvidenceBundleV1::export_from_trusted_host(&host, None)
-            .unwrap()
-            .to_canonical_cbor()
-            .unwrap();
+    let forged_bundle_bytes = PresentationEvidenceBundleV1::export_from_trusted_host(&host, None)
+        .unwrap()
+        .to_canonical_cbor()
+        .unwrap();
     let rep = verify_bundle_against_policy(&policy_bytes, &forged_bundle_bytes);
     assert_eq!(rep.verdict, VerificationVerdict::Rejected, "{rep:?}");
 }
@@ -518,9 +522,9 @@ fn p3_verifies_honest_multi_page_director_history_past_32_ticks() {
     let sid = "p3-paginated-34-ticks";
     let policy_bytes =
         TrustedVerificationPolicyV1::mint_scene_04_out_of_band(sid, AnchorPolicy::Anchored)
-        .unwrap()
-        .to_canonical_cbor()
-        .unwrap();
+            .unwrap()
+            .to_canonical_cbor()
+            .unwrap();
 
     let mut host = TrustedGateA1Host::boot_default_two_worlds(sid).unwrap();
     let (_, codex_award_ref) = host.step_scene_04_chat_award_ticketed().unwrap();
@@ -555,9 +559,9 @@ fn r6_rejects_forged_resolve_bids_envelope_awarding_below_threshold_bidder_even_
     let sid = "r6-forged-resolve-bids";
     let unanchored_policy =
         TrustedVerificationPolicyV1::mint_scene_04_out_of_band(sid, AnchorPolicy::Unanchored)
-        .unwrap()
-        .to_canonical_cbor()
-        .unwrap();
+            .unwrap()
+            .to_canonical_cbor()
+            .unwrap();
 
     let ref_u = build_wallet_walkthrough_universe().unwrap();
     let mut host = TrustedGateA1Host::boot_default_two_worlds(sid).unwrap();
@@ -616,7 +620,8 @@ fn p10_default_session_id_matches_honest_bundle_schema_has_properties_and_flag_o
         .output()
         .unwrap();
     assert!(mint.status.success());
-    let default_bundle = group_chat_kernel::portable_bundle::build_honest_scene_04_bundle_bytes().unwrap();
+    let default_bundle =
+        group_chat_kernel::portable_bundle::build_honest_scene_04_bundle_bytes().unwrap();
     std::fs::write(&bun_path, &default_bundle).unwrap();
 
     let ver = Command::new(bin)
@@ -664,8 +669,11 @@ fn p10_default_session_id_matches_honest_bundle_schema_has_properties_and_flag_o
     assert!(lines.len() >= 4);
     for line in &lines {
         assert!(
-            line.get("properties").is_some_and(serde_json::Value::is_object)
-                && line.get("required").is_some_and(serde_json::Value::is_array),
+            line.get("properties")
+                .is_some_and(serde_json::Value::is_object)
+                && line
+                    .get("required")
+                    .is_some_and(serde_json::Value::is_array),
             "CLI --schema line must carry Draft 2020-12 properties & required arrays, got: {line}"
         );
     }
