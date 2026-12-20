@@ -99,11 +99,11 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   const ctx = initDefaultContext();
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     ...loaded,
-    start(profile, prompt, emit) {
+    start(profile, prompt, emit, priorTurn, required) {
       return loaded.start(profile, prompt, (event) => {
         emit(event);
         if (event.type === 'agent.ended') ended(event);
-      });
+      }, priorTurn, required);
     },
   }, undefined, speech), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
@@ -1044,4 +1044,122 @@ test('openAgents does not hijack standalone start() turns after unanswered recor
   assert.ok(promptBUser !== undefined, 'standalone prompt B must be recorded as a user message in chat.jsonl');
   assert.equal(promptBUser.turn, standaloneTurnId);
   assert.equal(promptBReply?.turn, standaloneTurnId);
+
+  // P-9r2 (a): unanswered floor recordUserTurn('same prompt') followed by standalone start(..., 'same prompt', ..., undefined, true)
+  const samePromptFloorTurn = await agents.recordUserTurn('same prompt check');
+  let samePromptStandaloneTurn;
+  await new Promise((resolve) => {
+    const handle = agents.start(agents.profiles[0], 'same prompt check', (event) => {
+      if (event.type === 'agent.ended') resolve(event);
+    }, undefined, true);
+    samePromptStandaloneTurn = handle.turnId;
+  });
+  assert.notEqual(samePromptStandaloneTurn, samePromptFloorTurn, 'standalone start() with matching text must not hijack unanswered floor turnId');
+
+  // P-9r2 (b): answered floor turn followed by standalone start(..., 'ping', ..., undefined, true)
+  const answeredFloorTurn = await agents.recordUserTurn('ping');
+  await new Promise((resolve) => {
+    agents.start(agents.profiles[0], 'ping', (event) => {
+      if (event.type === 'agent.ended') resolve(event);
+    }, answeredFloorTurn, false);
+  });
+  let postAnsweredStandaloneTurn;
+  await new Promise((resolve) => {
+    const handle = agents.start(agents.profiles[0], 'ping', (event) => {
+      if (event.type === 'agent.ended') resolve(event);
+    }, undefined, true);
+    postAnsweredStandaloneTurn = handle.turnId;
+  });
+  assert.notEqual(postAnsweredStandaloneTurn, answeredFloorTurn, 'standalone start() after answered floor turn must not hijack completed floor turnId');
+
+  const allEntries = (await readFile(log, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+  const samePromptUsers = allEntries.filter((e) => e.role === 'user' && e.text === 'same prompt check');
+  const pingUsers = allEntries.filter((e) => e.role === 'user' && e.text === 'ping');
+  assert.equal(samePromptUsers.length, 2, 'both floor and standalone same-prompt user turns must be recorded');
+  assert.equal(pingUsers.length, 2, 'both floor and standalone ping user turns must be recorded');
+});
+
+test('bidChatAgent preserves chronological interleaving without duplicating unanswered session turns and capture attributes exact recent sources (BP-F-2c, BP-F-3)', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-bid-chronology-'));
+  const config = join(root, 'agents.json');
+  const log = join(root, 'chat.jsonl');
+  const bidEchoScript = join(root, 'bid-echo.mjs');
+  const previousConfig = process.env.DESK_AGENTS_CONFIG;
+  const previousLog = process.env.DESK_CHAT_LOG;
+  const previousState = process.env.XDG_STATE_HOME;
+  process.env.DESK_AGENTS_CONFIG = config;
+  process.env.DESK_CHAT_LOG = log;
+  process.env.XDG_STATE_HOME = root;
+  t.after(() => {
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previousState;
+    if (previousConfig === undefined) delete process.env.DESK_AGENTS_CONFIG;
+    else process.env.DESK_AGENTS_CONFIG = previousConfig;
+    if (previousLog === undefined) delete process.env.DESK_CHAT_LOG;
+    else process.env.DESK_CHAT_LOG = previousLog;
+  });
+
+  const capturedStdinFile = join(root, 'last-stdin.txt');
+  await writeFile(
+    bidEchoScript,
+    `import { writeFileSync } from 'node:fs';
+let buf = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (c) => { buf += c; });
+process.stdin.on('end', () => {
+  writeFileSync(${JSON.stringify(capturedStdinFile)}, buf);
+  process.stdout.write('{"pass":false,"score":8,"reason":"ok"}\\n');
+});\n`,
+  );
+  await writeFile(config, JSON.stringify({
+    agents: [{ id: 'codex', command: process.execPath, args: [bidEchoScript], input: 'stdin' }],
+  }));
+
+  await writeFile(
+    log,
+    [
+      { turn: 'pre-0', role: 'assistant', agent: 'agy', text: 'Pre-session context' },
+      { turn: 'turn-1', role: 'user', agent: 'floor', text: 'unanswered remark alpha' },
+      { turn: 'turn-2', role: 'user', agent: 'codex', text: '/tool use check-utf8' },
+      { turn: 'turn-2', role: 'assistant', agent: 'codex', text: 'Tool output 2' },
+      { turn: 'turn-3', role: 'user', agent: 'floor', text: 'second question beta' },
+    ].map((e) => JSON.stringify(e)).join('\n') + '\n',
+  );
+
+  const capturedAttempts = [];
+  const agents = await openAgents((attempt) => {
+    capturedAttempts.push(attempt);
+    return { ended() {} };
+  });
+
+  await agents.bid(agents.profiles[0], [
+    { sender: { id: 'earthling', isHuman: true }, text: 'unanswered remark alpha', turnId: 'turn-1' },
+    { sender: { id: 'earthling', isHuman: true }, text: 'second question beta', turnId: 'turn-3' },
+  ]);
+  const bidStdin = await readFile(capturedStdinFile, 'utf8');
+  const bidPayload = JSON.parse(bidStdin.split('\n\n').at(-1));
+  assert.deepEqual(
+    bidPayload.window.map((m) => m.text),
+    [
+      'Pre-session context',
+      'unanswered remark alpha',
+      '/tool use check-utf8',
+      'Tool output 2',
+      'second question beta',
+    ],
+  );
+
+  await new Promise((resolve) => {
+    agents.start(agents.profiles[0], 'standalone check', (event) => {
+      if (event.type === 'agent.ended') resolve(event);
+    }, undefined, true);
+  });
+  assert.equal(capturedAttempts.length, 1);
+  const startStdin = await readFile(capturedStdinFile, 'utf8');
+  const startPayload = JSON.parse(startStdin.split('\n\n').at(-1));
+  assert.equal(capturedAttempts[0].context.recent.length, startPayload.history.length);
+  assert.equal(
+    capturedAttempts[0].context.recent.every((entry) => entry.turn !== 'standalone check'),
+    true,
+  );
 });

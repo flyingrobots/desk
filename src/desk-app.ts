@@ -179,12 +179,24 @@ export function createDeskApp(
     modelChoices: new Map(agents?.profiles.flatMap((p) => (p.model ? [[p.id, p.model]] : []))),
     agentModels: new Map(agents?.profiles.flatMap(({ id, models }) => (models === undefined ? [] : [[id, models]]))),
   };
+  let burstGeneration = 0;
   let currentBurstTurnId: string | undefined;
   let pendingTurnChain: Promise<string | undefined> = Promise.resolve(undefined);
   let burstMessages = new Set<RoomMessage>();
   let activeBurstMessages: RoomMessage[] = [];
   let burstWindowOpen = false;
+  const recordedMessageTurnIds = new WeakMap<RoomMessage, string>();
   const presentedReplies = new Set<string>();
+
+  function resetBurstState(): void {
+    burstGeneration += 1;
+    agents?.abandonRecordedTurn?.(currentBurstTurnId);
+    burstWindowOpen = false;
+    activeBurstMessages = [];
+    burstMessages = new Set<RoomMessage>();
+    currentBurstTurnId = undefined;
+    pendingTurnChain = Promise.resolve(undefined);
+  }
 
   function configuredAgent(profile: AgentProfile, settings: SettingsPanel): AgentProfile {
     const selected = settings.modelChoices?.get(profile.id) ?? profile.model ?? profile.models?.[0];
@@ -198,9 +210,11 @@ export function createDeskApp(
   }
 
   function annotateWindow(window: readonly RoomMessage[]): readonly RoomMessage[] {
-    const turnId = currentBurstTurnId;
-    if (turnId === undefined) return window;
-    return window.map((entry) => (burstMessages.has(entry) && entry.turnId === undefined ? { ...entry, turnId } : entry));
+    return window.map((entry) => {
+      if (entry.turnId !== undefined) return entry;
+      const recorded = recordedMessageTurnIds.get(entry) ?? (burstMessages.has(entry) ? currentBurstTurnId : undefined);
+      return recorded !== undefined ? { ...entry, turnId: recorded } : entry;
+    });
   }
 
   const roomAgents: readonly RoomAgentPort[] = (agents?.profiles ?? []).map((profile): RoomAgentPort => ({
@@ -217,6 +231,7 @@ export function createDeskApp(
     async generate(history, signal, options) {
       await pendingTurnChain;
       if (signal.aborted || agents === undefined) return null;
+      burstWindowOpen = false;
       const expectedEpoch = room.epoch;
       const burst = activeBurstMessages.length > 0 ? activeBurstMessages : latestHumanBurst(history);
       const prompt = burst.map((entry) => entry.text).join('\n');
@@ -341,11 +356,10 @@ export function createDeskApp(
     random: roomRandom,
     callbacks: {
       onEvaluationStarted() {
-        burstWindowOpen = false;
+        // Keep burstWindowOpen open through bidding and typing jitter so rapid human follow-ups bundle cleanly.
       },
       onRoundSettled() {
-        burstWindowOpen = false;
-        agents?.abandonRecordedTurn?.(currentBurstTurnId);
+        resetBurstState();
       },
       onTypingIndicator(agentId, typing) {
         emitFromRoom({ type: 'floor.typing', epoch: room.epoch, id: agentId, typing });
@@ -362,6 +376,7 @@ export function createDeskApp(
         });
       },
       onPostMessage(agentId, replyText) {
+        burstWindowOpen = false;
         const epoch = room.epoch;
         const key = `${epoch}:${agentId}`;
         if (presentedReplies.delete(key)) return;
@@ -392,12 +407,7 @@ export function createDeskApp(
     activeToolAgent?.dispose();
     activeToolAgent = undefined;
     room.stop();
-    agents?.abandonRecordedTurn?.(currentBurstTurnId);
-    burstWindowOpen = false;
-    activeBurstMessages = [];
-    burstMessages = new Set<RoomMessage>();
-    currentBurstTurnId = undefined;
-    pendingTurnChain = Promise.resolve(undefined);
+    resetBurstState();
     presentedReplies.clear();
     speechLifetime.abort();
     speechLifetime = new AbortController();
@@ -548,7 +558,7 @@ export function createDeskApp(
   }, { name: 'workspace' });
 
   function openTools(model: Model, clearDraft = false): [Model, Cmd<Message>[]] {
-    if (model.agentRun?.running && model.agentRun.tool !== undefined) return [model, []];
+    if (model.agentRun?.running || room.isBusy) return [model, []];
     if (clearDraft && model.editorLayer !== undefined) input.remove(model.editorLayer);
     const commands: Cmd<Message>[] = [(emit) => {
       if (clearDraft) engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
@@ -583,6 +593,7 @@ export function createDeskApp(
         return [{ ...model, view: 'agent-output', agentNotice: `Unknown agent: @${id}` }, []];
       }
       room.stop();
+      resetBurstState();
       presentedReplies.clear();
       if (model.flash?.speechId !== undefined) {
         speechLifetime.abort();
@@ -626,6 +637,7 @@ export function createDeskApp(
 
     if (agents === undefined || profileIds.length === 0) {
       room.stop();
+      resetBurstState();
       presentedReplies.clear();
       if (clearDraft && model.editorLayer !== undefined) input.remove(model.editorLayer);
       return [{
@@ -658,23 +670,14 @@ export function createDeskApp(
 
       const continuesBurst = burstWindowOpen;
       if (!continuesBurst) {
+        burstGeneration += 1;
         currentBurstTurnId = undefined;
         pendingTurnChain = Promise.resolve(undefined);
         burstMessages = new Set<RoomMessage>();
         activeBurstMessages = [];
         burstWindowOpen = true;
       }
-      if (agents.recordUserTurn !== undefined) {
-        const record = agents.recordUserTurn;
-        pendingTurnChain = pendingTurnChain.then(
-          async (priorId) => {
-            const id = await record(submitted.text, 'floor', priorId);
-            currentBurstTurnId = id;
-            return id;
-          },
-          () => undefined,
-        );
-      }
+      const myBurstGeneration = burstGeneration;
       const message: RoomMessage = {
         sender: { id: 'earthling', isHuman: true },
         text: submitted.text,
@@ -682,6 +685,28 @@ export function createDeskApp(
         mentions: normalized.mentions,
         ...(currentBurstTurnId !== undefined ? { turnId: currentBurstTurnId } : {}),
       };
+      if (currentBurstTurnId !== undefined) {
+        recordedMessageTurnIds.set(message, currentBurstTurnId);
+      }
+      if (agents.recordUserTurn !== undefined) {
+        const record = agents.recordUserTurn;
+        pendingTurnChain = pendingTurnChain.then(
+          async (priorId) => {
+            try {
+              const id = await record(submitted.text, 'floor', priorId);
+              recordedMessageTurnIds.set(message, id);
+              if (burstGeneration === myBurstGeneration) {
+                currentBurstTurnId = id;
+                return id;
+              }
+              return undefined;
+            } catch {
+              return priorId;
+            }
+          },
+          () => undefined,
+        );
+      }
       burstMessages.add(message);
       activeBurstMessages.push(message);
       room.onMessage(message);

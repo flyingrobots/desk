@@ -131,6 +131,11 @@ test('normalizeHumanInput extracts leading, multi-agent, @both, and inline menti
     mentions: [],
     unknownPrefix: 'unknown',
   });
+  assert.deepEqual(normalizeHumanInput('@typo @codex explain this', agents), {
+    prompt: '@codex explain this',
+    mentions: [],
+    unknownPrefix: 'typo',
+  });
 });
 
 test('rapid-fire human messages bundle within the 1500ms debounce window before evaluating the floor', async () => {
@@ -747,4 +752,99 @@ test('GroupChatRoom enforces 1499/1500ms debounce boundary, invalidates held bot
   await scheduler.advance(1500 + 800);
   assert.equal(room.history.length, historyLenBefore);
   assert.equal(room.isBusy, false);
+});
+
+test('GroupChatRoom falls back to parallel bidding after partial multi-@mention decline, fires onRoundSettled at 3-bot ceiling, honors initialHistory bot streak, and matches mixed-case agent IDs (P-7r2, BP-F-6)', async () => {
+  const scheduler = new VirtualScheduler();
+  let settledCount = 0;
+  let localBidCalls = 0;
+  const spoken = [];
+
+  const room = new GroupChatRoom({
+    scheduler,
+    random: fixedRandom(800),
+    callbacks: {
+      onRoundSettled() {
+        settledCount += 1;
+      },
+    },
+    agents: () => [
+      {
+        id: 'Codex',
+        async bid() {
+          return { pass: true, score: 0 };
+        },
+        async generate() {
+          return { text: '', declined: true };
+        },
+      },
+      {
+        id: 'agy',
+        async bid() {
+          return { pass: false, score: 10 };
+        },
+        async generate() {
+          spoken.push('agy');
+          return { text: 'agy reply' };
+        },
+      },
+      {
+        id: 'local',
+        async bid() {
+          localBidCalls += 1;
+          return { pass: false, score: 10 };
+        },
+        async generate() {
+          spoken.push('local');
+          return { text: 'local follow-up' };
+        },
+      },
+      {
+        id: 'helper',
+        async bid() {
+          return { pass: false, score: room.consecutiveBotTurns >= 2 ? 10 : 9 };
+        },
+        async generate() {
+          spoken.push('helper');
+          return { text: 'helper third bot turn' };
+        },
+      },
+    ],
+  });
+
+  // @codex @agy where Codex declines, agy replies (bot 1), then parallel bidding lets local (bot 2) and helper (bot 3, score 10 >= threshold 10) speak, hitting MAX_CONSECUTIVE_BOTS=3 and firing onRoundSettled!
+  room.onMessage({ sender: { id: 'james', isHuman: true }, text: '@codex @agy thoughts?' });
+  await scheduler.advance(300 + 800); // Codex declines
+  await scheduler.advance(400 + 800); // agy speaks (bot 1)
+  await scheduler.advance(400 + 800); // parallel bidding runs -> local speaks (bot 2)
+  assert.ok(localBidCalls >= 1, 'follow-up turn after partial @mention decline must run parallel bidding');
+  await scheduler.advance(400 + 800); // parallel bidding runs -> helper speaks (bot 3) -> hits MAX_CONSECUTIVE_BOTS = 3!
+  assert.deepEqual(spoken, ['agy', 'local', 'helper']);
+  assert.equal(room.consecutiveBotTurns, 3);
+  assert.equal(settledCount, 1, 'hitting MAX_CONSECUTIVE_BOTS = 3 must invoke onRoundSettled');
+
+  // initialHistory ending in 2 bot messages initializes consecutiveBotTurns = 2, and mixed-case 'Codex' agent ID matches '@Codex'.
+  const seededRoom = new GroupChatRoom({
+    scheduler,
+    random: fixedRandom(800),
+    initialHistory: [
+      { sender: { id: 'james', isHuman: true }, text: 'hi' },
+      { sender: { id: 'agy', isHuman: false }, text: 'one' },
+      { sender: { id: 'local', isHuman: false }, text: 'two' },
+    ],
+    agents: () => [
+      {
+        id: 'Codex',
+        async bid() { return { pass: true, score: 0 }; },
+        async generate() {
+          spoken.push('Codex-mixed');
+          return { text: 'mixed case matched' };
+        },
+      },
+    ],
+  });
+  assert.equal(seededRoom.consecutiveBotTurns, 2);
+  seededRoom.onMessage({ sender: { id: 'james', isHuman: true }, text: '@Codex ping' });
+  await scheduler.advance(300 + 800);
+  assert.equal(spoken.at(-1), 'Codex-mixed');
 });

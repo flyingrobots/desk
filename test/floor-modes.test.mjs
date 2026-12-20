@@ -983,3 +983,145 @@ test('Ctrl+X cancellation and all-[PASS] rounds do not bleed text or turnIds int
     ],
   );
 });
+
+test('mid-debounce /tool resets burst, slow recordUserTurn after Ctrl+X cannot overwrite turnId, typing-jitter follow-up bundles lines, recordUserTurn EACCES never crashes, and F6 does not clobber active floor stream (P-9r2, P-19, P-20, BP-F-1, BP-F-4)', async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  const starts = [];
+  const bidWindows = [];
+  let failRecord = false;
+  let holdNextRecord = false;
+  let releaseHeldRecord;
+  let holdNextAgentStart = false;
+  let activeFloorEmit;
+  let recordCounter = 0;
+
+  const unhandled = [];
+  const onUnhandled = (err) => { unhandled.push(err); };
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    async toolShelf() {
+      return 'shelf listing';
+    },
+    async recordUserTurn(prompt, _agent, priorTurnId) {
+      if (failRecord) {
+        throw Object.assign(new Error('EACCES: chat.jsonl read-only'), { code: 'EACCES' });
+      }
+      if (holdNextRecord) {
+        holdNextRecord = false;
+        await new Promise((resolve) => { releaseHeldRecord = resolve; });
+        return 'STALE-CANCELLED-TURN';
+      }
+      recordCounter += 1;
+      return priorTurnId ?? `turn-${recordCounter}`;
+    },
+    async bid(profile, window) {
+      if (profile.id === 'codex') bidWindows.push(window.map((w) => ({ text: w.text, turnId: w.turnId })));
+      return profile.id === 'codex' ? { pass: false, score: 9 } : { pass: true, score: 0 };
+    },
+    start(profile, prompt, emit, priorTurn, required) {
+      const turnId = priorTurn ?? `start-${starts.length + 1}`;
+      starts.push({ id: profile.id, prompt, priorTurn, required, turnId });
+      if (prompt.startsWith('/tool')) {
+        emit({ type: 'agent.output', text: 'tool result', replace: true });
+        emit({ type: 'agent.ended', response: 'tool done', result: true });
+        return { turnId, dispose() {} };
+      }
+      if (holdNextAgentStart) {
+        holdNextAgentStart = false;
+        activeFloorEmit = emit;
+        return { turnId, dispose() {} };
+      }
+      emit({ type: 'agent.ended', response: `Reply from ${profile.id}: ${prompt}` });
+      return { turnId, dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+
+  // 1. BP-F-1 / R-4r2: submit draft, then within 1.5s submit /tool -> cancelled pre-tool draft must NOT bleed into next chat turn!
+  for (const key of 'icancelled draft before tool\r') await runtime.press(key);
+  await runtime.pulse(0.4);
+  for (const key of 'i/tool use check-utf8\r') await runtime.press(key);
+  await runtime.settle();
+  await runtime.press('\x1b');
+  await runtime.pulse(6.0);
+
+  for (const key of 'iwhat is 2+2?\r') await runtime.press(key);
+  await runtime.pulse(4.5);
+  const chatStarts1 = starts.filter((s) => !s.prompt.startsWith('/tool'));
+  assert.equal(chatStarts1.length, 1);
+  assert.equal(chatStarts1[0].prompt, 'what is 2+2?');
+  assert.notEqual(chatStarts1[0].priorTurn, 'turn-1');
+  await runtime.pulse(6.0);
+
+  // 2. BP-F-4a: slow recordUserTurn completing AFTER Ctrl+X must not overwrite currentBurstTurnId on fresh prompt!
+  holdNextRecord = true;
+  for (const key of 'islow fsync draft\r') await runtime.press(key);
+  await runtime.pulse(0.2);
+  await runtime.press('\x18'); // Ctrl+X while recordUserTurn is still awaiting fsync
+  await runtime.settle();
+  for (const key of 'ifresh prompt after ctrl-x\r') await runtime.press(key);
+  releaseHeldRecord?.();
+  await runtime.pulse(4.5);
+  const freshStart = starts.at(-1);
+  assert.equal(freshStart.prompt, 'fresh prompt after ctrl-x');
+  assert.notEqual(freshStart.priorTurn, 'STALE-CANCELLED-TURN');
+  await runtime.pulse(6.0);
+
+  // 3. BP-F-4b: 2nd human line at 500ms during @codex @agy typing jitter bundles BOTH lines for both agents!
+  starts.length = 0;
+  for (const key of 'i@codex @agy compare Rust and Zig\r') await runtime.press(key);
+  await runtime.pulse(0.5); // past 300ms mention debounce, inside 800..2500ms typing jitter
+  for (const key of 'ifocus on memory safety\r') await runtime.press(key);
+  await runtime.pulse(4.5);
+  await runtime.settle();
+  await runtime.pulse(6.0);
+  await runtime.settle();
+  await runtime.pulse(4.5);
+  await runtime.settle();
+  assert.deepEqual(
+    starts.map((s) => [s.id, s.prompt, s.required]),
+    [
+      ['codex', 'compare Rust and Zig\nfocus on memory safety', true],
+      ['agy', 'compare Rust and Zig\nfocus on memory safety', true],
+    ],
+  );
+  await runtime.pulse(6.0);
+
+  // 4. P-19 / R-19: recordUserTurn throwing EACCES must NOT trigger unhandledRejection and room bidding still works!
+  starts.length = 0;
+  failRecord = true;
+  for (const key of 'idisk error turn\r') await runtime.press(key);
+  await runtime.pulse(0.5);
+  assert.equal(unhandled.length, 0, 'recordUserTurn failure during debounce must not cause unhandledRejection');
+  await runtime.pulse(4.0);
+  assert.equal(unhandled.length, 0);
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].prompt, 'disk error turn');
+  failRecord = false;
+  await runtime.pulse(6.0);
+
+  // 5. P-20 / R-20: pressing F6 while floor generation is active must not clobber the active floor stream!
+  starts.length = 0;
+  holdNextAgentStart = true;
+  for (const key of 'i@codex stream live chunks\r') await runtime.press(key);
+  await runtime.pulse(3.5);
+  assert.equal(runtime.model.agentRun?.id, 'codex');
+  assert.equal(runtime.model.agentRun?.running, true);
+  activeFloorEmit({ type: 'agent.output', text: 'chunk-one ' });
+  await runtime.settle();
+  await runtime.press('\x1b[17~'); // F6 while floor generation is active
+  await runtime.settle();
+  activeFloorEmit({ type: 'agent.output', text: 'chunk-two' });
+  await runtime.settle();
+  assert.equal(runtime.model.agentRun?.id, 'codex');
+  assert.equal(runtime.model.agentRun?.output, 'chunk-one chunk-two');
+  activeFloorEmit({ type: 'agent.ended', response: 'stream finished' });
+  await runtime.settle();
+  assert.equal(runtime.model.view, 'workspace');
+});

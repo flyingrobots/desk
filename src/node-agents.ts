@@ -324,12 +324,10 @@ function startChatAgent(
   tools: PureTools,
   capture?: CaptureInvocation,
   sessionNonce?: string,
-  consumeRecordedTurn?: (prompt: string) => string | undefined,
 ): Agents['start'] {
   return (profile, prompt, emit, priorTurn, required = false) => {
-    const preRecordedTurn = priorTurn === undefined ? consumeRecordedTurn?.(prompt) : undefined;
-    const turn = priorTurn ?? preRecordedTurn ?? randomUUID();
-    const userAlreadyRecorded = priorTurn !== undefined || preRecordedTurn !== undefined;
+    const turn = priorTurn ?? randomUUID();
+    const userAlreadyRecorded = priorTurn !== undefined;
     const agent = profile.id;
     let child: ReturnType<typeof startAgent> | undefined;
     let cancelled = false;
@@ -393,7 +391,7 @@ function startChatAgent(
         maxPromptBytes === undefined ? undefined : Math.max(0, maxPromptBytes - reservedBytes),
       );
       const initial = buildPrompt();
-      const filteredSources = context?.recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn);
+      const filteredSources = context?.recent.filter((entry) => entry.role !== 'user' || entry.turn !== turn);
       const createObserver = (id: string, promptText: string, includedCount: number): InvocationObserver | undefined =>
         capture === undefined || context === undefined || filteredSources === undefined ? undefined : capture({
           id, turn, profile, prompt: Buffer.from(promptText),
@@ -584,21 +582,68 @@ function bidChatAgent(path: string): NonNullable<Agents['bid']> {
       const recent = await readChatContext(path);
       if (signal?.aborted) return { pass: true, score: 0 };
       const windowTurns = new Set(window.flatMap((entry) => (entry.turnId !== undefined ? [entry.turnId] : [])));
-      const prior = recent
-        .filter((entry) => entry.disposition !== 'declined' && !windowTurns.has(entry.turn))
-        .map((entry) => ({ role: entry.role, agent: entry.agent, text: entry.text }));
       const live = window.map((entry) => ({
         role: entry.sender.isHuman ? ('user' as const) : ('assistant' as const),
         agent: entry.sender.id,
         text: entry.text,
+        turnId: entry.turnId,
       }));
-      const dedupedPrior = windowTurns.size === 0 && live.length > 0 && prior.at(-1)?.text === live[0]?.text && prior.at(-1)?.role === live[0]?.role
-        ? prior.slice(0, -1)
-        : prior;
-      const combined = (live.length >= RECENT_WINDOW_SIZE
-        ? live
-        : [...dedupedPrior.slice(-(RECENT_WINDOW_SIZE - live.length)), ...live]
-      ).slice(-RECENT_WINDOW_SIZE);
+      let merged: { readonly role: 'user' | 'assistant'; readonly agent: string; readonly text: string }[];
+      if (windowTurns.size === 0) {
+        const prior = recent
+          .filter((entry) => entry.disposition !== 'declined')
+          .map((entry) => ({ role: entry.role, agent: entry.agent, text: entry.text }));
+        const dedupedPrior = live.length > 0 && prior.at(-1)?.text === live[0]?.text && prior.at(-1)?.role === live[0]?.role
+          ? prior.slice(0, -1)
+          : prior;
+        merged = [
+          ...dedupedPrior,
+          ...live.map(({ role, agent, text }) => ({ role, agent, text })),
+        ];
+      } else {
+        const firstIndexByTurn = new Map<string, number>();
+        const lastIndexByTurn = new Map<string, number>();
+        for (let idx = 0; idx < recent.length; idx += 1) {
+          const entry = recent[idx];
+          if (entry === undefined) continue;
+          if (!firstIndexByTurn.has(entry.turn)) firstIndexByTurn.set(entry.turn, idx);
+          lastIndexByTurn.set(entry.turn, idx);
+        }
+        merged = [];
+        let cursor = 0;
+        const flushNonWindowBefore = (limitExclusive: number): void => {
+          while (cursor < limitExclusive && cursor < recent.length) {
+            const rec = recent[cursor];
+            if (rec !== undefined && rec.disposition !== 'declined' && !windowTurns.has(rec.turn)) {
+              merged.push({ role: rec.role, agent: rec.agent, text: rec.text });
+            }
+            cursor += 1;
+          }
+        };
+        const firstWindowIdx = recent.findIndex((entry) => windowTurns.has(entry.turn));
+        if (firstWindowIdx > 0) {
+          flushNonWindowBefore(firstWindowIdx);
+        }
+        for (const item of live) {
+          if (item.turnId !== undefined) {
+            const firstIdx = firstIndexByTurn.get(item.turnId);
+            if (firstIdx !== undefined) {
+              flushNonWindowBefore(firstIdx);
+            }
+          } else if (cursor > 0) {
+            flushNonWindowBefore(recent.length);
+          }
+          merged.push({ role: item.role, agent: item.agent, text: item.text });
+          if (item.turnId !== undefined) {
+            const lastIdx = lastIndexByTurn.get(item.turnId);
+            if (lastIdx !== undefined && cursor <= lastIdx) {
+              cursor = lastIdx + 1;
+            }
+          }
+        }
+        flushNonWindowBefore(recent.length);
+      }
+      const combined = merged.slice(-RECENT_WINDOW_SIZE);
       const maxPromptBytes = profile.transport !== 'openai' && profile.input === 'argument'
         ? MAX_ARGUMENT_PROMPT_BYTES
         : undefined;
@@ -648,29 +693,14 @@ export async function openAgents(
 ): Promise<Agents> {
   const tools = openPureTools(emitTick);
   const logPath = chatLogPath();
-  let pendingRecorded: { readonly turn: string; readonly prompt: string } | undefined;
-  const start = startChatAgent(logPath, tools, capture, options?.sessionNonce, (prompt) => {
-    const current = pendingRecorded;
-    pendingRecorded = undefined;
-    return current !== undefined && current.prompt === prompt ? current.turn : undefined;
-  });
+  const start = startChatAgent(logPath, tools, capture, options?.sessionNonce);
   const bid = bidChatAgent(logPath);
   const recordUserTurn: NonNullable<Agents['recordUserTurn']> = async (prompt, agent = 'floor', turnId) => {
     const turn = turnId ?? randomUUID();
-    pendingRecorded = {
-      turn,
-      prompt: pendingRecorded !== undefined && pendingRecorded.turn === turn
-        ? `${pendingRecorded.prompt}\n${prompt}`
-        : prompt,
-    };
     await appendChatMessage(logPath, { turn, role: 'user', agent, text: prompt });
     return turn;
   };
-  const abandonRecordedTurn: NonNullable<Agents['abandonRecordedTurn']> = (turnId) => {
-    if (turnId === undefined || pendingRecorded?.turn === turnId) {
-      pendingRecorded = undefined;
-    }
-  };
+  const abandonRecordedTurn: NonNullable<Agents['abandonRecordedTurn']> = () => {};
   const toolShelf = () => tools.shelf();
   const xdg = process.env['XDG_CONFIG_HOME'];
   const root = xdg && isAbsolute(xdg) ? xdg : join(homedir(), '.config');
