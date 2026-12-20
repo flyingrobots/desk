@@ -8,9 +8,9 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
-import { mousePress, testRuntime } from '@flyingrobots/bijou-tui';
+import { testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from '../dist/desk-app.js';
-import { parseHandBid } from '../dist/agents.js';
+import { parseFloorBid } from '../dist/agents.js';
 import { openAgents } from '../dist/node-agents.js';
 import {
   appendChatMessage,
@@ -20,7 +20,6 @@ import {
   readChatContext,
   searchChatHistory,
 } from '../dist/node-chat.js';
-import { stageSlots } from '../dist/ui/torus-knot.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -42,146 +41,225 @@ function screenText(runtime, rows = 24) {
   return Array.from({ length: rows }, (_, row) => runtime.frame.getRow(row).map(({ char }) => char).join('')).join('\n');
 }
 
-test('parseHandBid distinguishes [HAND] with optional reason from [PASS]', () => {
-  assert.deepEqual(parseHandBid('[PASS]'), { hand: false });
-  assert.deepEqual(parseHandBid('  [pass] nothing to add '), { hand: false });
-  assert.deepEqual(parseHandBid('[HAND] I can check the parser'), { hand: true, reason: 'I can check the parser' });
-  assert.deepEqual(parseHandBid('[HAND]'), { hand: true });
+test('parseFloorBid distinguishes numeric [BID] scores with optional reason from [PASS]', () => {
+  assert.deepEqual(parseFloorBid('[PASS]'), { pass: true, score: 0 });
+  assert.deepEqual(parseFloorBid('  [pass] nothing to add '), { pass: true, score: 0 });
+  assert.deepEqual(parseFloorBid('[BID 8] I can check the parser'), {
+    pass: false,
+    score: 8,
+    reason: 'I can check the parser',
+  });
+  assert.deepEqual(parseFloorBid('[BID 7]'), { pass: false, score: 7 });
 });
 
-test('F4 cycles floor modes, shows a Bijou notification, and updates the bottom HUD', async (t) => {
+test('F4 is retired and the bottom HUD shows active typing without F4 or raised-hand badges', async (t) => {
   const ctx = initDefaultContext();
-  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine()), { ctx, pulseFps: false });
+  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    async bid(profile) {
+      return profile.id === 'codex' ? { pass: false, score: 9 } : { pass: true, score: 0 };
+    },
+    start() {
+      return { turnId: 'hud-1', dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(120, 24);
   const bottom = () => runtime.frame.getRow(23).map(({ char }) => char).join('');
-  assert.equal(runtime.model.floorMode, 'bid');
-  assert.match(bottom(), /F4 Bid/u);
+  assert.doesNotMatch(bottom(), /F4 /u);
+  assert.doesNotMatch(bottom(), /✋/u);
 
-  const expected = [
-    ['parallel', /F4 Parallel/u, /Floor: Parallel queue/u],
-    ['call', /F4 Call/u, /Floor: Call on hand/u],
-    ['rotation', /F4 Rotate/u, /Floor: Turn-taking/u],
-    ['bid', /F4 Bid/u, /Floor: Bid & call/u],
-  ];
-  for (const [mode, hudPattern, toastPattern] of expected) {
-    await runtime.press('\x1b[14~');
-    await runtime.pulse(0.25);
-    assert.equal(runtime.model.floorMode, mode);
-    assert.match(bottom(), hudPattern);
-    assert.match(screenText(runtime), toastPattern);
-  }
+  // Pressing F4 triggers no mode toast and leaves the unified floor intact.
+  await runtime.press('\x1b[14~');
+  await runtime.pulse(0.25);
+  assert.doesNotMatch(screenText(runtime), /Floor:/u);
+
+  for (const key of 'ihello\r') await runtime.press(key);
+  await runtime.pulse(1.6);
+  assert.match(bottom(), /codex typing…/u);
+  assert.match(bottom(), /Ctrl\+X Stop/u);
 });
 
-test('Bid & call mode lets agents raise hands, speak sequentially, chime in, and stop at the safety cap', async (t) => {
+test('Desk TUI bundles rapid-fire human prompts within 1500ms before bidding and generating once', async (t) => {
   const ctx = initDefaultContext();
   const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
-  const spoken = [];
-  const bidRounds = [];
-  let roundCount = 0;
+  const bidSnapshots = [];
+  const starts = [];
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles,
     defaultAgent: 'codex',
-    bid(profile) {
-      const round = ++roundCount;
-      bidRounds.push({ id: profile.id, round });
-      return {
-        promise: Promise.resolve({ hand: true, reason: 'Chime in' }),
-        dispose() {},
-      };
+    async bid(profile, window) {
+      bidSnapshots.push({ id: profile.id, texts: window.map((m) => m.text) });
+      return profile.id === 'agy' ? { pass: false, score: 8.5 } : { pass: false, score: 7.5 };
     },
-    start(profile, _prompt, emit, priorTurn) {
-      const turnId = priorTurn ?? 'turn-1';
-      spoken.push({ id: profile.id, priorTurn });
-      emit({ type: 'agent.ended', response: `Reply from ${profile.id}` });
-      return { turnId, dispose() {} };
+    start(profile, prompt, emit, priorTurn) {
+      starts.push({ id: profile.id, prompt });
+      emit({ type: 'agent.ended', response: `Bundled answer from ${profile.id}` });
+      return { turnId: priorTurn ?? 'bundle-1', dispose() {} };
     },
   }), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
+
+  for (const key of 'ipart one\r') await runtime.press(key);
+  await runtime.pulse(0.8);
+  assert.equal(bidSnapshots.length, 0);
+
+  for (const key of 'ipart two\r') await runtime.press(key);
+  await runtime.pulse(1.0);
+  // 1.0s since second prompt (< 1.5s): still debouncing.
+  assert.equal(bidSnapshots.length, 0);
+
+  await runtime.pulse(0.6);
+  // 1.6s since second prompt: parallel bidding ran once across both agents with both messages in window.
+  assert.equal(bidSnapshots.length, 2);
+  assert.deepEqual(bidSnapshots[0]?.texts, ['part one', 'part two']);
+  assert.equal(runtime.model.typingAgent, 'agy');
+
+  await runtime.pulse(2.5);
+  assert.deepEqual(starts, [{ id: 'agy', prompt: 'part one\npart two' }]);
+});
+
+test('Desk TUI parallel bidding escalates threshold, applies recency penalty, and stops at MAX_CONSECUTIVE_BOTS = 3', async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'agy', 'local', 'claude'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  const spoken = [];
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    async bid() {
+      return { pass: false, score: 10 };
+    },
+    start(profile, _prompt, emit, priorTurn) {
+      spoken.push({ id: profile.id, priorTurn });
+      emit({ type: 'agent.ended', response: `Reply from ${profile.id}` });
+      return { turnId: priorTurn ?? 'turn-1', dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+
   for (const key of 'ihello\r') await runtime.press(key);
-  await runtime.settle();
-  for (let i = 0; i < 10; i += 1) {
+  for (let i = 0; i < 12; i += 1) {
     await runtime.pulse(4);
     await runtime.settle();
   }
-  // Open-floor safety cap bounds agent-to-agent follow-ups to 6 replies per user prompt.
-  assert.equal(spoken.length, 6);
-  assert.ok(bidRounds.length >= 2);
+  // Hard ceiling caps bot-to-bot chains at 3 consecutive replies without human input; recency penalty prevents repeats.
+  assert.deepEqual(spoken.map((entry) => entry.id), ['codex', 'agy', 'local']);
+  assert.equal(spoken[1]?.priorTurn, 'turn-1');
+  assert.equal(spoken[2]?.priorTurn, 'turn-1');
 });
 
-test('Parallel queue mode drafts all agents at once and skips [PASS] replies', async (t) => {
-  const ctx = initDefaultContext();
-  const profiles = ['codex', 'agy', 'local'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
-  const started = [];
-  const pending = new Map();
-  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
-    profiles,
-    defaultAgent: 'codex',
-    start(profile, _prompt, emit) {
-      started.push(profile.id);
-      pending.set(profile.id, emit);
-      return { turnId: 'parallel-1', dispose() {} };
-    },
-  }), { ctx, pulseFps: false });
-  t.after(() => runtime.teardown());
-  await runtime.resize(100, 24);
-  await runtime.press('\x1b[14~');
-  assert.equal(runtime.model.floorMode, 'parallel');
-
-  for (const key of 'ihello\r') await runtime.press(key);
-  await runtime.settle();
-  assert.deepEqual(started, ['codex', 'agy', 'local']);
-
-  pending.get('agy')({ type: 'agent.ended', declined: true });
-  pending.get('codex')({ type: 'agent.ended', response: 'First ready.' });
-  pending.get('local')({ type: 'agent.ended', response: 'Second ready.' });
-  await runtime.settle();
-  assert.match(screenText(runtime), /\[AI\] codex/u);
-  assert.deepEqual(runtime.model.raisedHands, ['local']);
-
-  await runtime.pulse(6);
-  await runtime.settle();
-  assert.match(screenText(runtime), /\[AI\] local/u);
-  assert.deepEqual(runtime.model.raisedHands, []);
-});
-
-test('Call on hand mode shows raised hands on stage and lets the user click a slot to call on an agent', async (t) => {
+test('Desk TUI bot-to-bot 400ms debounce waits for the speaking bot reply flash and TTS to finish', async (t) => {
   const ctx = initDefaultContext();
   const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
-  const called = [];
+  let finishSpeech;
+  const speech = {
+    engines: ['test-voice'],
+    canInstallKokoro: false,
+    speak(_source, text, _engine, signal, level, caption) {
+      caption(text);
+      level(0.4);
+      return new Promise((resolve) => {
+        finishSpeech = resolve;
+        signal.addEventListener('abort', resolve, { once: true });
+      });
+    },
+  };
+  const spoken = [];
+  let bidCount = 0;
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles,
     defaultAgent: 'codex',
-    bid(profile) {
-      return {
-        promise: Promise.resolve({ hand: profile.id === 'agy' }),
-        dispose() {},
-      };
+    async bid(profile) {
+      bidCount += 1;
+      if (spoken.length === 0) {
+        return profile.id === 'codex' ? { pass: false, score: 8 } : { pass: false, score: 7 };
+      }
+      return profile.id === 'agy' ? { pass: false, score: 9 } : { pass: false, score: 10 };
     },
-    start(profile, _prompt, emit) {
-      called.push(profile.id);
-      emit({ type: 'agent.ended', response: 'Called on!' });
-      return { turnId: 'call-1', dispose() {} };
+    start(profile, _prompt, emit, priorTurn) {
+      spoken.push(profile.id);
+      emit({ type: 'agent.ended', response: `Turn from ${profile.id}` });
+      return { turnId: priorTurn ?? 'tts-chain', dispose() {} };
+    },
+  }, [], speech), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+
+  for (const key of 'iopen topic\r') await runtime.press(key);
+  await runtime.pulse(4.5);
+  assert.deepEqual(spoken, ['codex']);
+  assert.equal(bidCount, 2);
+
+  // Even after 10 seconds of wall time, bot-to-bot debounce does NOT fire while codex's TTS is still speaking.
+  await runtime.pulse(10);
+  assert.equal(bidCount, 2);
+  assert.deepEqual(spoken, ['codex']);
+
+  // Finish TTS -> tail flash (PROMPT_FLASH_SECONDS = 2.4s) completes -> 390ms (< 400ms) still waiting -> +20ms (>= 400ms) triggers round 2 bidding!
+  finishSpeech();
+  await runtime.settle();
+  await runtime.pulse(2.4);
+  await runtime.pulse(0.39);
+  assert.equal(bidCount, 2);
+  await runtime.pulse(0.02);
+  assert.equal(bidCount, 4);
+  assert.equal(runtime.model.typingAgent, 'agy');
+  await runtime.pulse(2.5);
+  assert.deepEqual(spoken, ['codex', 'agy']);
+});
+
+test('Desk TUI human message mid-generation aborts active work and drops stale bot reply', async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  let firstEmit;
+  let firstDisposed = false;
+  const starts = [];
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    async bid(profile) {
+      return profile.id === 'codex' ? { pass: false, score: 9 } : { pass: true, score: 0 };
+    },
+    start(profile, prompt, emit, priorTurn) {
+      starts.push({ id: profile.id, prompt });
+      if (starts.length === 1) {
+        firstEmit = emit;
+        return {
+          turnId: 'aborted-1',
+          dispose() {
+            firstDisposed = true;
+          },
+        };
+      }
+      emit({ type: 'agent.ended', response: `Fresh: ${prompt}` });
+      return { turnId: priorTurn ?? 'fresh-2', dispose() {} };
     },
   }), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
-  await runtime.press('\x1b[14~');
-  await runtime.press('\x1b[14~');
-  assert.equal(runtime.model.floorMode, 'call');
 
-  for (const key of 'ihello\r') await runtime.press(key);
-  await runtime.settle();
-  assert.deepEqual(runtime.model.raisedHands, ['agy']);
-  assert.deepEqual(called, []);
-  assert.match(screenText(runtime), /✋/u);
+  for (const key of 'ifirst attempt\r') await runtime.press(key);
+  await runtime.pulse(4.5);
+  assert.equal(starts.length, 1);
+  assert.equal(runtime.model.agentRun?.running, true);
 
-  const agySlot = stageSlots(100, 24, 2)[1];
-  await runtime.step(mousePress('left', agySlot.left + 2, agySlot.top + 1));
+  // Human interrupts mid-generation.
+  for (const key of 'iupdated direction\r') await runtime.press(key);
+  assert.equal(firstDisposed, true);
+  assert.equal(runtime.model.typingAgent, undefined);
+
+  // Stale completion from the first run is dropped and never flashes on screen.
+  firstEmit({ type: 'agent.ended', response: 'STALE OUTPUT' });
   await runtime.settle();
-  assert.deepEqual(called, ['agy']);
-  assert.match(screenText(runtime), /Called on!/u);
+  assert.doesNotMatch(runtime.model.flash?.text ?? '', /STALE OUTPUT/u);
+
+  await runtime.pulse(4.5);
+  assert.equal(starts.length, 2);
+  assert.match(runtime.model.flash?.text ?? '', /Fresh:/u);
 });
 
 test('Full chat history is preserved and DESK_CHAT_SEARCH returns matching entries to the agent', async (t) => {
@@ -245,115 +323,11 @@ test('Full chat history is preserved and DESK_CHAT_SEARCH returns matching entri
   assert.equal(ended.response, 'Found: Secret launch code: nebula-42');
 });
 
-test('Bid & call enforces MAX_OPEN_FLOOR_REPLIES even when three agents leave extra raised hands', async (t) => {
-  const ctx = initDefaultContext();
-  const profiles = ['codex', 'agy', 'local'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
-  const spoken = [];
-  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
-    profiles,
-    defaultAgent: 'codex',
-    bid() {
-      return { promise: Promise.resolve({ hand: true }), dispose() {} };
-    },
-    start(profile, _prompt, emit, priorTurn) {
-      spoken.push(profile.id);
-      emit({ type: 'agent.ended', response: `Reply ${spoken.length}` });
-      return { turnId: priorTurn ?? 'turn-3-agents', dispose() {} };
-    },
-  }), { ctx, pulseFps: false });
-  t.after(() => runtime.teardown());
-  await runtime.resize(100, 24);
-  for (const key of 'ihello\r') await runtime.press(key);
-  await runtime.settle();
-  for (let i = 0; i < 12; i += 1) {
-    await runtime.pulse(4);
-    await runtime.settle();
-  }
-  assert.equal(spoken.length, 6);
-  assert.deepEqual(runtime.model.raisedHands, []);
-});
-
-test('Switching away from Parallel via F4 clears pending parallelQueue so Turn-taking does not stall', async (t) => {
-  const ctx = initDefaultContext();
-  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
-  const pending = new Map();
-  const started = [];
-  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
-    profiles,
-    defaultAgent: 'codex',
-    start(profile, prompt, emit) {
-      started.push({ id: profile.id, prompt });
-      if (prompt === 'first') {
-        pending.set(profile.id, emit);
-      } else {
-        emit({ type: 'agent.ended', response: 'Second turn reply' });
-      }
-      return { turnId: `turn-${started.length}`, dispose() {} };
-    },
-  }), { ctx, pulseFps: false });
-  t.after(() => runtime.teardown());
-  await runtime.resize(100, 24);
-  await runtime.press('\x1b[14~');
-  assert.equal(runtime.model.floorMode, 'parallel');
-
-  for (const key of 'ifirst\r') await runtime.press(key);
-  await runtime.settle();
-  pending.get('codex')({ type: 'agent.ended', response: 'First ready' });
-  pending.get('agy')({ type: 'agent.ended', response: 'Queued second ready' });
-  await runtime.settle();
-  assert.deepEqual(runtime.model.raisedHands, ['agy']);
-
-  // Cycle F4 twice: parallel -> call -> rotation
-  await runtime.press('\x1b[14~');
-  await runtime.press('\x1b[14~');
-  assert.equal(runtime.model.floorMode, 'rotation');
-  assert.deepEqual(runtime.model.raisedHands, []);
-
-  // Wait for flash to expire, then submit a new prompt in rotation mode
-  await runtime.pulse(6);
-  await runtime.settle();
-  for (const key of 'isecond\r') await runtime.press(key);
-  await runtime.settle();
-  assert.equal(runtime.model.queuedMessages.length, 0);
-  assert.ok(started.some((entry) => entry.prompt === 'second'));
-});
-
-test('Parallel queue mode surfaces agent failures via streams, toast, and error view when all fail', async (t) => {
-  const ctx = initDefaultContext();
-  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
-  const pending = new Map();
-  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
-    profiles,
-    defaultAgent: 'codex',
-    start(profile, _prompt, emit) {
-      pending.set(profile.id, emit);
-      return { turnId: 'parallel-err', dispose() {} };
-    },
-  }), { ctx, pulseFps: false });
-  t.after(() => runtime.teardown());
-  await runtime.resize(100, 24);
-  await runtime.press('\x1b[14~');
-  assert.equal(runtime.model.floorMode, 'parallel');
-
-  for (const key of 'ihello\r') await runtime.press(key);
-  await runtime.settle();
-  pending.get('codex')({ type: 'agent.ended', error: 'codex endpoint unreachable' });
-  pending.get('agy')({ type: 'agent.ended', error: 'agy endpoint unreachable' });
-  await runtime.settle();
-
-  assert.match(runtime.model.project.streams.get('codex') ?? '', /codex endpoint unreachable/u);
-  assert.match(runtime.model.project.streams.get('agy') ?? '', /agy endpoint unreachable/u);
-  assert.equal((runtime.model.project.streams.get('codex') ?? '').split('codex endpoint unreachable').length - 1, 1);
-  assert.equal((runtime.model.project.streams.get('agy') ?? '').split('agy endpoint unreachable').length - 1, 1);
-  assert.equal(runtime.model.view, 'agent-output');
-  assert.equal(runtime.model.agentRun?.error, 'agy endpoint unreachable');
-});
-
-test('Bid & Call modes persist user turn before bidding even if all agents pass', async (t) => {
+test('Group chat persists user turn before bidding even if all agents pass', async (t) => {
   const ctx = initDefaultContext();
   const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
   const recorded = [];
-  const bidPriorTurns = [];
+  const bidTurnIds = [];
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles,
     defaultAgent: 'codex',
@@ -361,9 +335,9 @@ test('Bid & Call modes persist user turn before bidding even if all agents pass'
       recorded.push(prompt);
       return 'persisted-turn-1';
     },
-    bid(_profile, _prompt, priorTurn) {
-      bidPriorTurns.push(priorTurn);
-      return { promise: Promise.resolve({ hand: false }), dispose() {} };
+    async bid(_profile, window) {
+      bidTurnIds.push(window.at(-1)?.turnId);
+      return { pass: true, score: 0 };
     },
     start() {
       throw new Error('should not start when all agents pass');
@@ -372,9 +346,9 @@ test('Bid & Call modes persist user turn before bidding even if all agents pass'
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
   for (const key of 'iunanswered prompt\r') await runtime.press(key);
-  await runtime.settle();
+  await runtime.pulse(1.6);
   assert.deepEqual(recorded, ['unanswered prompt']);
-  assert.deepEqual(bidPriorTurns, ['persisted-turn-1', 'persisted-turn-1']);
+  assert.deepEqual(bidTurnIds, ['persisted-turn-1', 'persisted-turn-1']);
 });
 
 test('Ctrl+X still stops active work while F9 project editor is focused', async (t) => {
@@ -400,12 +374,8 @@ test('Ctrl+X still stops active work while F9 project editor is focused', async 
   }, [], undefined, 0, undefined, undefined, undefined, openJim), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
-  // Switch to rotation mode and start an agent run that stays running
-  await runtime.press('\x1b[14~');
-  await runtime.press('\x1b[14~');
-  await runtime.press('\x1b[14~');
   for (const key of 'ihello\r') await runtime.press(key);
-  await runtime.settle();
+  await runtime.pulse(4.5);
   assert.equal(runtime.model.agentRun?.running, true);
 
   // Open F9 project editor
@@ -523,228 +493,35 @@ test('DESK_CHAT_SEARCH rejects a third search instead of falling through as a no
   assert.ok(history.every((entry) => !entry.text.startsWith('DESK_CHAT_SEARCH')));
 });
 
-test('Call on hand cancels active speech before starting the next manually called speaker', async (t) => {
+test('Group chat is always active with 1 or 4 agents even when defaultAgent is omitted', async (t) => {
   const ctx = initDefaultContext();
-  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
-  const speechCalls = [];
-  const speech = {
-    engines: ['test-voice'],
-    canInstallKokoro: false,
-    speak(source, text, _engine, signal, level, caption) {
-      let finish;
-      const entry = { source, text, signal, caption, level, done: () => finish() };
-      speechCalls.push(entry);
-      return new Promise((resolve) => {
-        finish = resolve;
-        signal.addEventListener('abort', () => resolve(), { once: true });
-      });
-    },
-  };
-  let bidOnce = false;
-  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
-    profiles,
-    defaultAgent: 'codex',
-    bid(profile) {
-      const hand = !bidOnce || profile.id === 'agy';
-      return { promise: Promise.resolve({ hand }), dispose() {} };
-    },
-    start(profile, _prompt, emit) {
-      bidOnce = true;
-      emit({ type: 'agent.ended', response: `Reply from ${profile.id}` });
-      return { turnId: 'call-speech-1', dispose() {} };
-    },
-  }, [], speech), { ctx, pulseFps: false });
-  t.after(() => runtime.teardown());
-  await runtime.resize(100, 24);
-  await runtime.press('\x1b[14~');
-  await runtime.press('\x1b[14~');
-  assert.equal(runtime.model.floorMode, 'call');
+  for (const ids of [['codex'], ['codex', 'agy', 'local', 'claude']]) {
+    const profiles = ids.map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+    const bids = [];
+    const starts = [];
+    const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+      profiles,
+      async bid(profile) {
+        bids.push(profile.id);
+        return profile.id === ids[ids.length - 1] ? { pass: false, score: 9 } : { pass: false, score: 7.5 };
+      },
+      start(profile, prompt, emit) {
+        starts.push({ id: profile.id, prompt });
+        emit({ type: 'agent.ended', response: `Reply from ${profile.id}` });
+        return { turnId: 'always-on-1', dispose() {} };
+      },
+    }), { ctx, pulseFps: false });
+    t.after(() => runtime.teardown());
+    await runtime.resize(100, 24);
 
-  for (const key of 'ihello\r') await runtime.press(key);
-  await runtime.settle();
-  assert.deepEqual(runtime.model.raisedHands, ['codex', 'agy']);
-
-  // Call on codex (1): codex replies and starts speaking.
-  await runtime.press('1');
-  await runtime.settle();
-  assert.equal(speechCalls.length, 1);
-  assert.equal(speechCalls[0].source, 'desk-codex');
-  assert.equal(speechCalls[0].signal.aborted, false);
-  const firstSpeechId = runtime.model.flash?.speechId;
-  assert.notEqual(firstSpeechId, undefined);
-
-  // While codex is still speaking, call on agy (now slot 1).
-  await runtime.press('1');
-  await runtime.settle();
-  assert.equal(speechCalls[0].signal.aborted, true);
-  assert.equal(speechCalls.length, 2);
-  assert.equal(speechCalls[1].source, 'desk-agy');
-  assert.equal(speechCalls[1].signal.aborted, false);
-  assert.notEqual(runtime.model.flash?.speechId, firstSpeechId);
-
-  // Late caption from codex is ignored; agy caption & completion align.
-  speechCalls[0].caption('stale codex caption');
-  await runtime.settle();
-  assert.equal(runtime.model.flash?.caption, undefined);
-  speechCalls[1].caption('Reply from agy');
-  await runtime.settle();
-  assert.equal(runtime.model.flash?.caption, 'Reply from agy');
-  speechCalls[1].done();
-  await runtime.settle();
-  assert.equal(runtime.model.flash?.speechId, undefined);
-});
-
-test('Call on hand clears remaining raised hands after the 6th reply and rejects a 7th call', async (t) => {
-  const ctx = initDefaultContext();
-  const profiles = ['codex', 'agy', 'local'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
-  const called = [];
-  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
-    profiles,
-    defaultAgent: 'codex',
-    bid() {
-      return { promise: Promise.resolve({ hand: true }), dispose() {} };
-    },
-    start(profile, _prompt, emit, priorTurn) {
-      called.push(profile.id);
-      emit({ type: 'agent.ended', response: `Reply ${called.length}` });
-      return { turnId: priorTurn ?? 'call-cap-turn', dispose() {} };
-    },
-  }), { ctx, pulseFps: false });
-  t.after(() => runtime.teardown());
-  await runtime.resize(100, 24);
-  await runtime.press('\x1b[14~');
-  await runtime.press('\x1b[14~');
-  assert.equal(runtime.model.floorMode, 'call');
-
-  for (const key of 'ihello\r') await runtime.press(key);
-  await runtime.settle();
-  for (let i = 0; i < 6; i += 1) {
-    assert.ok(runtime.model.raisedHands.length > 0, `expected raised hands before reply ${i + 1}`);
-    await runtime.press('1');
-    await runtime.settle();
+    for (const key of 'ihello room\r') await runtime.press(key);
+    await runtime.pulse(4.5);
+    assert.deepEqual(bids, ids);
+    assert.deepEqual(starts, [{ id: ids[ids.length - 1], prompt: 'hello room' }]);
   }
-  assert.equal(called.length, 6);
-  assert.deepEqual(runtime.model.raisedHands, []);
-
-  // Neither pressing a number key nor clicking a stage slot can launch a 7th reply.
-  await runtime.press('1');
-  const slot = stageSlots(100, 24, 3)[0];
-  await runtime.step(mousePress('left', slot.left + 2, slot.top + 1));
-  await runtime.settle();
-  assert.equal(called.length, 6);
 });
 
-test('Local preview keeps unaddressed prompts inside Desk across open-floor modes', async (t) => {
-  const ctx = initDefaultContext();
-  const profiles = [
-    { id: 'codex', command: 'codex', args: [], input: 'stdin' },
-    { id: 'local', command: '', args: [], input: 'stdin', transport: 'openai', baseUrl: 'http://127.0.0.1:1234/v1' },
-  ];
-  const bids = [];
-  const starts = [];
-  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
-    profiles,
-    bid(profile) {
-      bids.push(profile.id);
-      return { promise: Promise.resolve({ hand: true }), dispose() {} };
-    },
-    start(profile, prompt, emit) {
-      starts.push({ id: profile.id, prompt });
-      emit({ type: 'agent.ended', response: 'Direct reply' });
-      return { turnId: 'direct-1', dispose() {} };
-    },
-  }), { ctx, pulseFps: false });
-  t.after(() => runtime.teardown());
-  await runtime.resize(100, 24);
-  assert.equal(runtime.model.settings.agent, undefined);
-
-  for (const mode of ['bid', 'parallel', 'call']) {
-    assert.equal(runtime.model.floorMode, mode);
-    if (runtime.model.editorLayer === undefined) await runtime.press('i');
-    for (const key of 'private note\r') await runtime.press(key);
-    await runtime.settle();
-    assert.equal(runtime.model.flash?.text, 'private note');
-    assert.deepEqual(bids, []);
-    assert.deepEqual(starts, []);
-    await runtime.pulse(5);
-    await runtime.press('\x1b[14~');
-  }
-
-  // Explicit addressing still overrides Local preview for one prompt.
-  if (runtime.model.editorLayer === undefined) await runtime.press('i');
-  for (const key of '@codex hello\r') await runtime.press(key);
-  await runtime.settle();
-  assert.deepEqual(starts, [{ id: 'codex', prompt: 'hello' }]);
-});
-
-test('Bid & call mode clears @agent invitations when reaching the 6-reply safety cap', async (t) => {
-  const ctx = initDefaultContext();
-  const profiles = ['codex', 'agy', 'local'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
-  const spoken = [];
-  const nextSpeaker = ['codex', 'agy', 'local', 'codex', 'agy', 'codex'];
-  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
-    profiles,
-    defaultAgent: 'codex',
-    bid(profile) {
-      const wantHand = profile.id === nextSpeaker[spoken.length];
-      return {
-        promise: Promise.resolve(wantHand ? { hand: true, reason: 'Chime in' } : { hand: false }),
-        dispose() {},
-      };
-    },
-    start(profile, _prompt, emit, priorTurn) {
-      const turnId = priorTurn ?? 'turn-1';
-      spoken.push(profile.id);
-      const isSixthByFirst = spoken.length === 6 && profile.id === 'codex';
-      const response = isSixthByFirst ? 'Final point\n@agy' : `Reply ${spoken.length} from ${profile.id}`;
-      emit({ type: 'agent.ended', response });
-      return { turnId, dispose() {} };
-    },
-  }), { ctx, pulseFps: false });
-  t.after(() => runtime.teardown());
-  await runtime.resize(100, 24);
-  for (const key of 'ihello\r') await runtime.press(key);
-  await runtime.settle();
-  for (let i = 0; i < 12; i += 1) {
-    await runtime.pulse(4);
-    await runtime.settle();
-  }
-  assert.equal(spoken.length, 6);
-  assert.equal(spoken[5], 'codex');
-});
-
-test('Parallel queue mode does not stall when Agents.start completes synchronously', async (t) => {
-  const ctx = initDefaultContext();
-  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
-  const prompts = [];
-  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
-    profiles,
-    defaultAgent: 'codex',
-    start(profile, prompt, emit) {
-      prompts.push({ id: profile.id, prompt });
-      emit({ type: 'agent.ended', response: `${profile.id}:${prompt}` });
-      return { turnId: `sync-${prompts.length}`, dispose() {} };
-    },
-  }), { ctx, pulseFps: false });
-  t.after(() => runtime.teardown());
-  await runtime.resize(100, 24);
-  await runtime.press('\x1b[14~');
-  assert.equal(runtime.model.floorMode, 'parallel');
-
-  for (const key of 'ifirst\r') await runtime.press(key);
-  await runtime.settle();
-  await runtime.pulse(6);
-  await runtime.settle();
-  await runtime.pulse(6);
-  await runtime.settle();
-
-  for (const key of 'isecond\r') await runtime.press(key);
-  await runtime.settle();
-  assert.equal(runtime.model.queuedMessages.length, 0);
-  assert.ok(prompts.some((entry) => entry.prompt === 'second'));
-});
-
-test('Bid failures stay distinct from deliberate passes and surface in Desk', async (t) => {
+test('Bid failures stay distinct from deliberate passes, honor AbortSignal, and surface in Desk', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'desk-bid-error-'));
   const config = join(root, 'agents.json');
   const log = join(root, 'chat.jsonl');
@@ -768,33 +545,38 @@ test('Bid failures stay distinct from deliberate passes and surface in Desk', as
     agents: [
       { id: 'broken', command: '/nonexistent-desk-binary-xyz', args: [] },
       { id: 'passer', command: process.execPath, args: ['-e', 'process.stdin.resume(); process.stdin.on("end", () => process.stdout.write("[PASS]"))'] },
+      { id: 'scorer', command: process.execPath, args: ['-e', 'process.stdin.resume(); process.stdin.on("end", () => process.stdout.write("[BID 8] parser fix"))'] },
       { id: 'slow', command: process.execPath, args: ['-e', 'setTimeout(() => {}, 10000)'] },
     ],
   }));
   const loaded = await openAgents();
-  const brokenRes = await loaded.bid(loaded.profiles[0], 'hello').promise;
-  assert.equal(brokenRes.hand, false);
+  const sampleWindow = [{ sender: { id: 'earthling', isHuman: true }, text: 'hello' }];
+
+  const brokenRes = await loaded.bid(loaded.profiles[0], sampleWindow);
+  assert.equal(brokenRes.pass, true);
+  assert.equal(brokenRes.score, 0);
   assert.ok(typeof brokenRes.error === 'string' && brokenRes.error.length > 0);
 
-  const passRes = await loaded.bid(loaded.profiles[1], 'hello').promise;
-  assert.deepEqual(passRes, { hand: false });
+  const passRes = await loaded.bid(loaded.profiles[1], sampleWindow);
+  assert.deepEqual(passRes, { pass: true, score: 0 });
 
-  const slowBid = loaded.bid(loaded.profiles[2], 'hello');
-  slowBid.dispose();
-  const cancelRes = await slowBid.promise;
-  assert.deepEqual(cancelRes, { hand: false });
+  const scoreRes = await loaded.bid(loaded.profiles[2], sampleWindow);
+  assert.deepEqual(scoreRes, { pass: false, score: 8, reason: 'parser fix' });
 
-  // Desk shows failed bidders when all fail instead of silently clearing the exchange.
+  const abort = new AbortController();
+  const slowPromise = loaded.bid(loaded.profiles[3], sampleWindow, abort.signal);
+  setTimeout(() => abort.abort(), 40);
+  const cancelRes = await slowPromise;
+  assert.deepEqual(cancelRes, { pass: true, score: 0 });
+
+  // Desk shows failed bidders when all fail instead of silently dropping the failure.
   const ctx = initDefaultContext();
   const profiles = ['codex', 'local'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles,
     defaultAgent: 'codex',
-    bid(profile) {
-      return {
-        promise: Promise.resolve({ hand: false, error: `${profile.id} unavailable` }),
-        dispose() {},
-      };
+    async bid(profile) {
+      return { pass: true, score: 0, error: `${profile.id} unavailable` };
     },
     start() {
       throw new Error('should not start when all bidders failed');
@@ -803,7 +585,7 @@ test('Bid failures stay distinct from deliberate passes and surface in Desk', as
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
   for (const key of 'ihello\r') await runtime.press(key);
-  await runtime.settle();
+  await runtime.pulse(1.6);
   assert.match(runtime.model.project.streams.get('codex') ?? '', /codex unavailable/u);
   assert.match(runtime.model.project.streams.get('local') ?? '', /local unavailable/u);
   assert.equal(runtime.model.view, 'agent-output');
@@ -869,7 +651,7 @@ test('Context-continuity invoke.mjs records DESK_CHAT_SEARCH follow-ups in separ
   assert.equal(followupExit.exhausted, false);
 });
 
-test('Bid & call honors @earthling handoff and clears remaining raised hands instead of dispatching next speaker', async (t) => {
+test('Group chat honors @earthling handoff and yields the floor until a human speaks again', async (t) => {
   const ctx = initDefaultContext();
   const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
   const spoken = [];
@@ -877,8 +659,8 @@ test('Bid & call honors @earthling handoff and clears remaining raised hands ins
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles,
     defaultAgent: 'codex',
-    bid() {
-      return { promise: Promise.resolve({ hand: true }), dispose() {} };
+    async bid(profile) {
+      return profile.id === 'codex' ? { pass: false, score: 10 } : { pass: false, score: 9.5 };
     },
     start(profile, prompt, emit, priorTurn) {
       spoken.push({ id: profile.id, prompt });
@@ -893,22 +675,20 @@ test('Bid & call honors @earthling handoff and clears remaining raised hands ins
   await runtime.resize(100, 24);
 
   for (const key of 'ihello\r') await runtime.press(key);
-  await runtime.settle();
+  await runtime.pulse(4.5);
   assert.deepEqual(spoken, [{ id: 'codex', prompt: 'hello' }]);
-  assert.deepEqual(runtime.model.raisedHands, []);
 
-  // Expire the reply flash and verify agy is never dispatched while Earthling owns the turn.
+  // Expire the reply flash + 400ms bot debounce and verify agy is never dispatched while Earthling owns the turn.
   for (let i = 0; i < 6; i += 1) {
     await runtime.pulse(4);
     await runtime.settle();
   }
   assert.deepEqual(spoken, [{ id: 'codex', prompt: 'hello' }]);
-  assert.match(runtime.frame.getRow(23).map(({ char }) => char).join(''), /Next Earthling/u);
 
-  // Submitting a new prompt clears the handoff and resumes normal bidding.
+  // Submitting a new human prompt resumes normal bidding.
   allowSecondPrompt = true;
   for (const key of 'inext\r') await runtime.press(key);
-  await runtime.settle();
+  await runtime.pulse(4.5);
   assert.ok(spoken.some((entry) => entry.prompt === 'next'));
 });
 
@@ -938,7 +718,7 @@ test('Argument-transport prompts bound multibyte CJK history by UTF-8 bytes whil
   assert.equal(argPayload.totalMessages, 60);
   assert.match(argPayload.history.at(-1).text, /^entry-59 /u);
 
-  const argBidPrompt = bidPromptWithContext('Latest', history, 'agy', MAX_ARGUMENT_PROMPT_BYTES);
+  const argBidPrompt = bidPromptWithContext(history, 'agy', MAX_ARGUMENT_PROMPT_BYTES);
   assert.ok(Buffer.byteLength(argBidPrompt, 'utf8') <= MAX_ARGUMENT_PROMPT_BYTES);
 
   // Even a single oversized multibyte message (> 128 KiB) is dropped for argument transport.
@@ -948,6 +728,9 @@ test('Argument-transport prompts bound multibyte CJK history by UTF-8 bytes whil
   const hugePayload = JSON.parse(hugeArgPrompt.split('\n\n').at(-1));
   assert.equal(hugePayload.history.length, 0);
   assert.equal(hugePayload.omittedMessages, 1);
+
+  const hugeArgBid = bidPromptWithContext(huge, 'agy', MAX_ARGUMENT_PROMPT_BYTES);
+  assert.ok(Buffer.byteLength(hugeArgBid, 'utf8') <= MAX_ARGUMENT_PROMPT_BYTES);
 
   // Real subprocess spawn with input: 'argument' succeeds and receives a UTF-8 bounded argv prompt.
   const root = await mkdtemp(join(tmpdir(), 'desk-cjk-arg-'));
@@ -990,70 +773,6 @@ test('Argument-transport prompts bound multibyte CJK history by UTF-8 bytes whil
   assert.ok(Number.isFinite(receivedBytes) && receivedBytes > 0 && receivedBytes <= MAX_ARGUMENT_PROMPT_BYTES);
 });
 
-test('Bid & call finishes pending raised-hand replies before dispatching a queued prompt', async (t) => {
-  const ctx = initDefaultContext();
-  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
-  const starts = [];
-  let finishFirst;
-  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
-    profiles,
-    defaultAgent: 'codex',
-    bid(profile, prompt) {
-      const wantHand = (prompt === 'first' && (
-        (starts.length === 0 && profile.id === 'codex')
-        || (starts.length === 1 && profile.id === 'agy')
-      )) || (prompt === 'second' && profile.id === 'codex');
-      return {
-        promise: Promise.resolve(wantHand ? { hand: true, reason: 'Reply' } : { hand: false }),
-        dispose() {},
-      };
-    },
-    start(profile, prompt, emit, priorTurn) {
-      starts.push({ id: profile.id, prompt });
-      const turnId = priorTurn ?? `turn-${starts.length}`;
-      if (starts.length === 1) {
-        finishFirst = () => emit({ type: 'agent.ended', response: 'First reply from codex' });
-      } else {
-        emit({ type: 'agent.ended', response: `Reply to ${prompt} from ${profile.id}` });
-      }
-      return { turnId, dispose() {} };
-    },
-  }), { ctx, pulseFps: false });
-  t.after(() => runtime.teardown());
-  await runtime.resize(100, 24);
-
-  for (const key of 'ifirst\r') await runtime.press(key);
-  await runtime.settle();
-  await runtime.pulse(4);
-  await runtime.settle();
-  assert.equal(starts.length, 1);
-
-  // Queue a second prompt while codex is still generating its first reply.
-  for (const key of 'isecond\r') await runtime.press(key);
-  await runtime.settle();
-  assert.equal(runtime.model.queuedMessages.length, 1);
-
-  // Finish codex's reply; agy raises its hand while codex's flash is still visible.
-  finishFirst();
-  await runtime.settle();
-  await runtime.pulse(0.1);
-  await runtime.settle();
-  assert.deepEqual(runtime.model.raisedHands, ['agy']);
-  assert.equal(starts.length, 1);
-
-  // Once the flash expires, agy finishes the first exchange before the queued prompt runs.
-  for (let i = 0; i < 6; i += 1) {
-    await runtime.pulse(4);
-    await runtime.settle();
-  }
-  assert.equal(starts[0]?.id, 'codex');
-  assert.equal(starts[0]?.prompt, 'first');
-  assert.equal(starts[1]?.id, 'agy');
-  assert.equal(starts[1]?.prompt, 'first');
-  assert.equal(starts[2]?.id, 'codex');
-  assert.equal(starts[2]?.prompt, 'second');
-});
-
 test('Argument-transport DESK_CHAT_SEARCH bounds two searches and rejects oversized queries', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'desk-arg-search-'));
   const config = join(root, 'agents.json');
@@ -1075,7 +794,6 @@ test('Argument-transport DESK_CHAT_SEARCH bounds two searches and rejects oversi
     await rm(root, { recursive: true, force: true });
   });
 
-  // Populate chat log with large searchable entries so the first search consumes nearly all budget.
   const entries = Array.from({ length: 12 }, (_, idx) => ({
     turn: `s-${idx}`,
     role: 'assistant',
@@ -1126,64 +844,35 @@ test('Argument-transport DESK_CHAT_SEARCH bounds two searches and rejects oversi
   assert.match(rejected.error ?? '', /prompt budget/u);
 });
 
-test('Bid & call stops rebidding once called agents decline with [PASS] and drains queued prompts', async (t) => {
+test('Declining with [PASS] during generation leaves the room idle without triggering bot-to-bot follow-ups', async (t) => {
   const ctx = initDefaultContext();
   const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
   let bidCalls = 0;
   const starts = [];
-  let finishFirst;
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles,
     defaultAgent: 'codex',
-    bid(profile, prompt) {
+    async bid(profile) {
       bidCalls += 1;
-      const wantHand = prompt === 'first' || profile.id === 'codex';
-      return {
-        promise: Promise.resolve(wantHand ? { hand: true, reason: 'Maybe' } : { hand: false }),
-        dispose() {},
-      };
+      return profile.id === 'codex' ? { pass: false, score: 9 } : { pass: false, score: 8.8 };
     },
     start(profile, prompt, emit, priorTurn) {
       starts.push({ id: profile.id, prompt });
-      const turnId = priorTurn ?? `turn-${starts.length}`;
-      if (prompt === 'first' && starts.length === 1) {
-        finishFirst = () => emit({ type: 'agent.ended', declined: true });
-      } else if (prompt === 'first') {
-        emit({ type: 'agent.ended', declined: true });
-      } else {
-        emit({ type: 'agent.ended', response: `Answered ${prompt}` });
-      }
-      return { turnId, dispose() {} };
+      emit({ type: 'agent.ended', declined: true });
+      return { turnId: priorTurn ?? 'declined-1', dispose() {} };
     },
   }), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
 
   for (const key of 'ifirst\r') await runtime.press(key);
-  await runtime.settle();
-  await runtime.pulse(0.1);
-  await runtime.settle();
-  assert.equal(starts.length, 1);
-
-  for (const key of 'isecond\r') await runtime.press(key);
-  await runtime.settle();
-  assert.equal(runtime.model.queuedMessages.length, 1);
-
-  finishFirst();
-  for (let i = 0; i < 6; i += 1) {
-    await runtime.pulse(0.2);
-    await runtime.settle();
-  }
-  // Each agent was called at most once for 'first' despite declining, then 'second' ran.
-  assert.deepEqual(
-    starts.filter(({ prompt }) => prompt === 'first').map(({ id }) => id),
-    ['codex', 'agy'],
-  );
-  assert.ok(starts.some(({ prompt }) => prompt === 'second'));
-  assert.ok(bidCalls <= 6);
+  await runtime.pulse(4.5);
+  await runtime.pulse(6);
+  assert.deepEqual(starts, [{ id: 'codex', prompt: 'first' }]);
+  assert.equal(bidCalls, 2);
 });
 
-test('Explicit @agent addressing in Bid mode stays solo and does not broadcast to other bidders', async (t) => {
+test('Explicit @agent addressing skips bidding on the addressed turn and opens follow-up bidding at escalated threshold', async (t) => {
   const ctx = initDefaultContext();
   const profiles = ['codex', 'agy', 'local'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
   const bids = [];
@@ -1191,9 +880,10 @@ test('Explicit @agent addressing in Bid mode stays solo and does not broadcast t
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles,
     defaultAgent: 'codex',
-    bid(profile, prompt) {
-      bids.push({ id: profile.id, prompt });
-      return { promise: Promise.resolve({ hand: true, reason: 'Ready' }), dispose() {} };
+    async bid(profile) {
+      bids.push(profile.id);
+      // Score 8 (< escalated threshold 8.5 on consecutive_bot_turns = 1): side-chat stays quiet.
+      return { pass: false, score: 8 };
     },
     start(profile, prompt, emit, priorTurn) {
       starts.push({ id: profile.id, prompt });
@@ -1203,67 +893,235 @@ test('Explicit @agent addressing in Bid mode stays solo and does not broadcast t
   }), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
-  assert.equal(runtime.model.floorMode, 'bid');
 
+  // @mention uses 300ms fast-track debounce (not 1500ms) and skips bidding for codex's turn.
   for (const key of 'i@codex Explain this\r') await runtime.press(key);
-  await runtime.settle();
-  await runtime.pulse(4);
-  await runtime.settle();
+  await runtime.pulse(0.31);
+  assert.equal(runtime.model.typingAgent, 'codex');
+  assert.deepEqual(bids, []);
 
+  await runtime.pulse(2.5);
   assert.deepEqual(starts, [{ id: 'codex', prompt: 'Explain this' }]);
   assert.deepEqual(bids, []);
+
+  // After codex's flash + 400ms bot debounce, follow-up bids of 8 fall below escalated 8.5 threshold.
+  await runtime.pulse(6);
+  assert.deepEqual(starts, [{ id: 'codex', prompt: 'Explain this' }]);
+  assert.equal(bids.length, 3);
 });
 
-test('Parallel queue renders the last reply flash before dispatching a queued prompt with speech off', async (t) => {
+test('Ctrl+X cancellation and all-[PASS] rounds do not bleed text or turnIds into later turns, and @both continues after first failure (P-7, P-9)', async (t) => {
   const ctx = initDefaultContext();
   const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
-  const pending = [];
+  let roundMode = 'normal';
+  let codexFailsOnBoth = false;
+  const recordedTurns = [];
   const starts = [];
+
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles,
     defaultAgent: 'codex',
-    start(profile, prompt, emit, priorTurn) {
-      starts.push({ id: profile.id, prompt });
-      const turnId = priorTurn ?? `turn-${starts.length}`;
-      if (prompt === 'first') {
-        pending.push({ id: profile.id, emit });
-      } else {
-        emit({ type: 'agent.ended', response: `Second from ${profile.id}` });
+    async recordUserTurn(prompt, _agent, priorTurnId) {
+      const id = priorTurnId ?? `turn-${recordedTurns.length + 1}`;
+      recordedTurns.push({ prompt, priorTurnId, id });
+      return id;
+    },
+    async bid(profile) {
+      if (roundMode === 'all_pass') return { pass: true, score: 0 };
+      return profile.id === 'codex' ? { pass: false, score: 9 } : { pass: true, score: 0 };
+    },
+    start(profile, prompt, emit, priorTurn, required) {
+      const turnId = priorTurn ?? `start-${starts.length + 1}`;
+      starts.push({ id: profile.id, prompt, priorTurn, required, turnId });
+      if (roundMode === 'hang') {
+        return { turnId, dispose() {} };
       }
+      if (codexFailsOnBoth && profile.id === 'codex') {
+        emit({ type: 'agent.ended', error: 'codex process exited 1' });
+        return { turnId, dispose() {} };
+      }
+      emit({ type: 'agent.ended', response: `Reply from ${profile.id}: ${prompt}` });
       return { turnId, dispose() {} };
     },
   }), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
 
-  // Switch from Bid -> Parallel via F4.
-  await runtime.press('\x1bOS');
+  // Turn 1: start a slow draft, then cancel with Ctrl+X (\x18).
+  roundMode = 'hang';
+  for (const key of 'icancelled draft alpha\r') await runtime.press(key);
+  await runtime.pulse(0.5);
+  await runtime.press('\x18');
   await runtime.settle();
-  assert.equal(runtime.model.floorMode, 'parallel');
 
-  for (const key of 'ifirst\r') await runtime.press(key);
-  await runtime.settle();
-  assert.equal(pending.length, 2);
+  // Turn 2: submit a remark where all agents [PASS].
+  roundMode = 'all_pass';
+  for (const key of 'iunanswered remark beta\r') await runtime.press(key);
+  await runtime.pulse(2.0);
+  assert.equal(starts.length, 0);
 
-  // Queue a second prompt while both parallel workers are still running.
-  for (const key of 'isecond\r') await runtime.press(key);
-  await runtime.settle();
-  assert.equal(runtime.model.queuedMessages.length, 1);
+  // Turn 3: submit a fresh question minutes later -> must receive ONLY 'what is 2+2?' under a fresh turnId!
+  roundMode = 'normal';
+  for (const key of 'iwhat is 2+2?\r') await runtime.press(key);
+  await runtime.pulse(4.5);
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].prompt, 'what is 2+2?');
+  assert.notEqual(starts[0].priorTurn, recordedTurns[0]?.id);
+  assert.notEqual(starts[0].priorTurn, recordedTurns[1]?.id);
+  assert.equal(starts[0].priorTurn, recordedTurns[2]?.id);
 
-  // Both parallel workers finish; codex presents immediately and agy queues.
-  pending[0].emit({ type: 'agent.ended', response: 'First reply from codex' });
-  pending[1].emit({ type: 'agent.ended', response: 'Last reply from agy' });
-  await runtime.settle();
-  assert.match(runtime.model.flash?.text ?? '', /First reply from codex/u);
+  // Let flash clear, then submit @both where codex fails -> agy must still run and reply!
+  await runtime.pulse(6.0);
+  codexFailsOnBoth = true;
+  for (const key of 'i@both status check\r') await runtime.press(key);
+  await runtime.pulse(8.0);
+  assert.deepEqual(
+    starts.slice(1).map((s) => [s.id, s.prompt]),
+    [
+      ['codex', 'status check'],
+      ['agy', 'status check'],
+    ],
+  );
+});
 
-  // Expire codex's flash: agy's flash must appear on screen before 'second' dispatches.
-  await runtime.pulse(5);
-  await runtime.settle();
-  assert.match(runtime.model.flash?.text ?? '', /Last reply from agy/u);
-  assert.equal(starts.some(({ prompt }) => prompt === 'second'), false);
+test('mid-debounce /tool resets burst, slow recordUserTurn after Ctrl+X cannot overwrite turnId, typing-jitter follow-up bundles lines, recordUserTurn EACCES never crashes, and F6 does not clobber active floor stream (P-9r2, P-19, P-20, BP-F-1, BP-F-4)', async (t) => {
+  const ctx = initDefaultContext();
+  const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
+  const starts = [];
+  const bidWindows = [];
+  let failRecord = false;
+  let holdNextRecord = false;
+  let releaseHeldRecord;
+  let holdNextAgentStart = false;
+  let activeFloorEmit;
+  let recordCounter = 0;
 
-  // Expire agy's flash: now the queued prompt dispatches.
-  await runtime.pulse(5);
+  const unhandled = [];
+  const onUnhandled = (err) => { unhandled.push(err); };
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    defaultAgent: 'codex',
+    async toolShelf() {
+      return 'shelf listing';
+    },
+    async recordUserTurn(prompt, _agent, priorTurnId) {
+      if (failRecord) {
+        throw Object.assign(new Error('EACCES: chat.jsonl read-only'), { code: 'EACCES' });
+      }
+      if (holdNextRecord) {
+        holdNextRecord = false;
+        await new Promise((resolve) => { releaseHeldRecord = resolve; });
+        return 'STALE-CANCELLED-TURN';
+      }
+      recordCounter += 1;
+      return priorTurnId ?? `turn-${recordCounter}`;
+    },
+    async bid(profile, window) {
+      if (profile.id === 'codex') bidWindows.push(window.map((w) => ({ text: w.text, turnId: w.turnId })));
+      return profile.id === 'codex' ? { pass: false, score: 9 } : { pass: true, score: 0 };
+    },
+    start(profile, prompt, emit, priorTurn, required) {
+      const turnId = priorTurn ?? `start-${starts.length + 1}`;
+      starts.push({ id: profile.id, prompt, priorTurn, required, turnId });
+      if (prompt.startsWith('/tool')) {
+        emit({ type: 'agent.output', text: 'tool result', replace: true });
+        emit({ type: 'agent.ended', response: 'tool done', result: true });
+        return { turnId, dispose() {} };
+      }
+      if (holdNextAgentStart) {
+        holdNextAgentStart = false;
+        activeFloorEmit = emit;
+        return { turnId, dispose() {} };
+      }
+      emit({ type: 'agent.ended', response: `Reply from ${profile.id}: ${prompt}` });
+      return { turnId, dispose() {} };
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+
+  // 1. BP-F-1 / R-4r2: submit draft, then within 1.5s submit /tool -> cancelled pre-tool draft must NOT bleed into next chat turn!
+  for (const key of 'icancelled draft before tool\r') await runtime.press(key);
+  await runtime.pulse(0.4);
+  for (const key of 'i/tool use check-utf8\r') await runtime.press(key);
   await runtime.settle();
-  assert.equal(starts.some(({ prompt }) => prompt === 'second'), true);
+  await runtime.press('\x1b');
+  await runtime.pulse(6.0);
+
+  for (const key of 'iwhat is 2+2?\r') await runtime.press(key);
+  await runtime.pulse(4.5);
+  const chatStarts1 = starts.filter((s) => !s.prompt.startsWith('/tool'));
+  assert.equal(chatStarts1.length, 1);
+  assert.equal(chatStarts1[0].prompt, 'what is 2+2?');
+  assert.notEqual(chatStarts1[0].priorTurn, 'turn-1');
+  await runtime.pulse(6.0);
+
+  // 2. BP-F-4a: slow recordUserTurn completing AFTER Ctrl+X must not overwrite currentBurstTurnId on fresh prompt!
+  holdNextRecord = true;
+  for (const key of 'islow fsync draft\r') await runtime.press(key);
+  await runtime.pulse(0.2);
+  await runtime.press('\x18'); // Ctrl+X while recordUserTurn is still awaiting fsync
+  await runtime.settle();
+  for (const key of 'ifresh prompt after ctrl-x\r') await runtime.press(key);
+  releaseHeldRecord?.();
+  await runtime.pulse(4.5);
+  const freshStart = starts.at(-1);
+  assert.equal(freshStart.prompt, 'fresh prompt after ctrl-x');
+  assert.notEqual(freshStart.priorTurn, 'STALE-CANCELLED-TURN');
+  await runtime.pulse(6.0);
+
+  // 3. BP-F-4b: 2nd human line at 500ms during @codex @agy typing jitter bundles BOTH lines for both agents!
+  starts.length = 0;
+  for (const key of 'i@codex @agy compare Rust and Zig\r') await runtime.press(key);
+  await runtime.pulse(0.5); // past 300ms mention debounce, inside 800..2500ms typing jitter
+  for (const key of 'ifocus on memory safety\r') await runtime.press(key);
+  await runtime.pulse(4.5);
+  await runtime.settle();
+  await runtime.pulse(6.0);
+  await runtime.settle();
+  await runtime.pulse(4.5);
+  await runtime.settle();
+  assert.deepEqual(
+    starts.map((s) => [s.id, s.prompt, s.required]),
+    [
+      ['codex', 'compare Rust and Zig\nfocus on memory safety', true],
+      ['agy', 'compare Rust and Zig\nfocus on memory safety', true],
+    ],
+  );
+  await runtime.pulse(6.0);
+
+  // 4. P-19 / R-19: recordUserTurn throwing EACCES must NOT trigger unhandledRejection and room bidding still works!
+  starts.length = 0;
+  failRecord = true;
+  for (const key of 'idisk error turn\r') await runtime.press(key);
+  await runtime.pulse(0.5);
+  assert.equal(unhandled.length, 0, 'recordUserTurn failure during debounce must not cause unhandledRejection');
+  await runtime.pulse(4.0);
+  assert.equal(unhandled.length, 0);
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].prompt, 'disk error turn');
+  failRecord = false;
+  await runtime.pulse(6.0);
+
+  // 5. P-20 / R-20: pressing F6 while floor generation is active must not clobber the active floor stream!
+  starts.length = 0;
+  holdNextAgentStart = true;
+  for (const key of 'i@codex stream live chunks\r') await runtime.press(key);
+  await runtime.pulse(3.5);
+  assert.equal(runtime.model.agentRun?.id, 'codex');
+  assert.equal(runtime.model.agentRun?.running, true);
+  activeFloorEmit({ type: 'agent.output', text: 'chunk-one ' });
+  await runtime.settle();
+  await runtime.press('\x1b[17~'); // F6 while floor generation is active
+  await runtime.settle();
+  activeFloorEmit({ type: 'agent.output', text: 'chunk-two' });
+  await runtime.settle();
+  assert.equal(runtime.model.agentRun?.id, 'codex');
+  assert.equal(runtime.model.agentRun?.output, 'chunk-one chunk-two');
+  activeFloorEmit({ type: 'agent.ended', response: 'stream finished' });
+  await runtime.settle();
+  assert.equal(runtime.model.view, 'workspace');
 });

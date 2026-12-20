@@ -99,33 +99,25 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   const ctx = initDefaultContext();
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     ...loaded,
-    start(profile, prompt, emit) {
+    start(profile, prompt, emit, priorTurn, required) {
       return loaded.start(profile, prompt, (event) => {
         emit(event);
         if (event.type === 'agent.ended') ended(event);
-      });
+      }, priorTurn, required);
     },
   }, undefined, speech), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
-  for (let i = 0; i < 3; i += 1) await runtime.press('\x1b[14~');
-  await runtime.press('\x1bOQ');
-  await runtime.press('\x1b[F');
-  await runtime.press('\x1b[A');
-  await runtime.press('\x1b[A');
-  await runtime.press('\r');
-  assert.equal(runtime.model.settings.agent, 'echo');
-  await runtime.press('\x1b');
 
   await runtime.press('i');
   for (const key of '@agy hello $(date)') await runtime.press(key);
   await runtime.press('\r');
+  await runtime.pulse(3.5);
   assert.equal((await finished).error, undefined);
   await runtime.settle();
   assert.equal(runtime.model.agentRun.id, 'agy');
   assert.equal(runtime.model.agentRun.output.includes('diagnostic'), true);
   assert.equal(runtime.model.agentRun.running, false);
-  assert.equal(runtime.model.settings.agent, 'echo');
   assert.equal(runtime.model.text, '');
   assert.equal(runtime.model.view, 'workspace');
   assert.equal(runtime.model.flash.text, '[AI] agy\nReply: hello $(date)');
@@ -183,20 +175,25 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   assert.equal(entries.at(-1).text, echoed);
 });
 
-test('Desk queues messages during speech and respects a deliberate handoff', async (t) => {
+test('Desk shows typing jitter, respects an @agent handoff after speech, and lets human messages interrupt speech and bundle', async (t) => {
   const ctx = initDefaultContext();
   const calls = [];
   const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
   let finishSpeech;
   let nextCaption;
+  let activeSpeechSignal;
   const speech = {
     engines: ['test'],
     canInstallKokoro: false,
-    speak(_source, text, _engine, _signal, level, caption) {
+    speak(_source, text, _engine, signal, level, caption) {
+      activeSpeechSignal = signal;
       nextCaption = caption;
       caption(text);
       level(0.5);
-      return new Promise((resolve) => { finishSpeech = resolve; });
+      return new Promise((resolve) => {
+        finishSpeech = resolve;
+        signal.addEventListener('abort', resolve, { once: true });
+      });
     },
   };
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
@@ -209,7 +206,6 @@ test('Desk queues messages during speech and respects a deliberate handoff', asy
   }, undefined, speech), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
-  for (let i = 0; i < 3; i += 1) await runtime.press('\x1b[14~');
 
   async function submit(prompt) {
     await runtime.press('i');
@@ -219,20 +215,18 @@ test('Desk queues messages during speech and respects a deliberate handoff', asy
 
   const rowText = (row) => runtime.frame.getRow(row).map(({ char }) => char).join('');
   await submit('first');
-  await runtime.pulse(0.1);
-  assert.doesNotMatch(rowText(23), /→ agy/u);
-  assert.doesNotMatch(rowText(Math.floor(24 * 0.27) - 1), /💬/u);
-  assert.match(rowText(24 - Math.floor(24 * 0.27)), /Working\./u);
+  // At 1.6s: past 1.5s human debounce, inside 0.8..2.5s typing jitter.
+  await runtime.pulse(1.6);
+  assert.equal(runtime.model.typingAgent, 'codex');
+  assert.match(rowText(24 - Math.floor(24 * 0.27)), /Typing\./u);
+  await runtime.pulse(2.5);
+  assert.equal(calls.length, 1);
 
   calls[0].emit({ type: 'agent.ended', response: 'The stars are out.\n@agy' });
   await runtime.settle();
   const impulse = runtime.model.spinImpulse[0];
   assert.ok(impulse > 0);
-  await submit('Codex, direct');
-  await submit('second');
   await runtime.pulse(0.1);
-  assert.match(rowText(23), /2 messages queued/u);
-  assert.equal(calls.length, 1);
   // The first 100 ms should add at least one second of idle rotation to the speaker alone.
   assert.ok(runtime.model.speechRotation[0] >= 1);
   assert.equal(runtime.model.speechRotation[1], 0);
@@ -241,22 +235,29 @@ test('Desk queues messages during speech and respects a deliberate handoff', asy
   nextCaption('Your turn.');
   await runtime.settle();
   assert.equal(runtime.model.spinImpulse[0], remaining);
+  // Bot-to-bot 400ms debounce waits until TTS and reply flash finish.
+  assert.equal(calls.length, 1);
   finishSpeech();
   await runtime.settle();
-  await runtime.pulse(3);
+  await runtime.pulse(3.5);
+  await runtime.pulse(3.5);
   assert.deepEqual(calls.map(({ id, prompt }) => [id, prompt]), [['codex', 'first'], ['agy', 'first']]);
   assert.equal(calls[1].priorTurn, calls[0].turnId);
   assert.equal(calls[1].required, true);
-  calls[1].emit({ type: 'agent.ended' });
+
+  // While agy speaks, rapid-fire human messages immediately abort speech and bundle together.
+  calls[1].emit({ type: 'agent.ended', response: 'Speaking second.' });
   await runtime.settle();
-  await runtime.pulse(3);
-  assert.equal(calls[2].prompt, 'direct');
-  assert.equal(calls[2].id, 'codex');
-  calls[2].emit({ type: 'agent.ended' });
-  await runtime.settle();
+  const agySpeechSignal = activeSpeechSignal;
+  assert.equal(agySpeechSignal.aborted, false);
+  await submit('Codex, direct');
+  assert.equal(agySpeechSignal.aborted, true);
   await runtime.pulse(0.1);
-  assert.equal(calls[3].prompt, 'second');
-  assert.equal(calls[3].id, 'agy');
+  await submit('bundled follow-up');
+  await runtime.pulse(4.5);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].id, 'codex');
+  assert.equal(calls[2].prompt, 'direct\nbundled follow-up');
 });
 
 test('F6 opens the shared tool shelf through the workspace without starting an agent', async (t) => {
@@ -310,8 +311,8 @@ test('ordinary turns stay solo and the avatar button opens a live project drawer
   }), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
-  for (let i = 0; i < 3; i += 1) await runtime.press('\x1b[14~');
   for (const key of 'ihello\r') await runtime.press(key);
+  await runtime.pulse(4.5);
   await runtime.step(mousePress('left', 24, 4));
   await runtime.pulse(0.3);
   calls[0]({ type: 'agent.output', text: 'Compiling schedule', toolProgress: true, replace: true });
@@ -384,6 +385,7 @@ for (const [outcome, expected] of [
     t.after(() => runtime.teardown());
     await runtime.resize(100, 24);
     for (const key of ['i', 'x', '\r']) await runtime.press(key);
+    await runtime.pulse(4.5);
     const block = '```desk-studio\n{"op":"ambient.stop"}\n```';
     const before = stops;
     send({ type: 'agent.output', text: block });
@@ -448,6 +450,7 @@ test('Studio starts the resolved loop once and Space stops the custom track', as
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
   for (const key of ['i', 'x', '\r']) await runtime.press(key);
+  await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Listen.', studioActions: [
     { type: 'synth.play', track: { loop: true, patches: [] } },
   ] });
@@ -458,14 +461,19 @@ test('Studio starts the resolved loop once and Space stops the custom track', as
   assert.equal(runtime.model.studio.customTrackPlaying, false);
 });
 
-test('LM Studio takes every third ordinary turn and direct requests preserve the rotation', async t => {
+test('LM Studio participates in scored bidding with recency penalty and @local direct override', async t => {
   const ctx = initDefaultContext();
   const calls = [];
   const profiles = ['codex', 'agy', 'local', 'helper'].map(id => ({
     id, command: id, args: [], input: 'stdin', transport: id === 'local' ? 'openai' : 'cli',
   }));
+  const baseScores = { codex: 8.2, agy: 8.1, local: 8.0 };
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles, defaultAgent: 'codex',
+    async bid(profile) {
+      const score = baseScores[profile.id];
+      return score === undefined ? { pass: true, score: 0 } : { pass: false, score };
+    },
     start(profile, prompt, emit, _turn, required) {
       calls.push([profile.id, prompt, required]);
       emit({ type: 'agent.ended', response: 'Ready.' });
@@ -473,15 +481,16 @@ test('LM Studio takes every third ordinary turn and direct requests preserve the
     },
   }), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
-  for (let i = 0; i < 3; i += 1) await runtime.press('\x1b[14~');
-  for (const text of ['one', '@local direct', 'two', 'three', 'four']) {
+  for (const text of ['one', 'two', '@local direct', 'three']) {
     for (const key of 'i' + text + '\r') await runtime.press(key);
-    await runtime.settle();
+    await runtime.pulse(4.5);
     await runtime.pulse(4);
   }
   assert.deepEqual(calls, [
-    ['codex', 'one', false], ['local', 'direct', true], ['agy', 'two', false],
-    ['local', 'three', false], ['codex', 'four', false],
+    ['codex', 'one', false],
+    ['agy', 'two', false],
+    ['local', 'direct', true],
+    ['codex', 'three', false],
   ]);
 });
 
@@ -550,10 +559,10 @@ test('Rejected playTrack preserves ambientMusic while replacement failure clears
     [], undefined, 0, undefined, undefined, player), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
-  for (let i = 0; i < 3; i += 1) await runtime.press('\x1b[14~');
   assert.equal(runtime.model.settings.ambientMusic, true);
 
   for (const key of ['i', 'x', '\r']) await runtime.press(key);
+  await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Try track.', studioActions: [
     { type: 'synth.play', track: { loop: true, patches: [] } },
   ] });
@@ -564,6 +573,7 @@ test('Rejected playTrack preserves ambientMusic while replacement failure clears
   await runtime.pulse(5);
   rejectNext = false;
   for (const key of ['i', 'y', '\r']) await runtime.press(key);
+  await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Replace ambient.', studioActions: [
     { type: 'synth.play', track: { loop: true, patches: [] } },
   ] });
@@ -604,9 +614,9 @@ test('Track errors notify via toast without replacing active speech flash', asyn
     [], speech, 0, undefined, undefined, player), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
-  for (let i = 0; i < 3; i += 1) await runtime.press('\x1b[14~');
 
   for (const key of ['i', 'x', '\r']) await runtime.press(key);
+  await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Spoken reply.', studioActions: [
     { type: 'synth.play', track: { loop: false, patches: [] } },
   ] });
@@ -671,9 +681,9 @@ test('Enabling Background music in Settings clears custom-track state so Space p
     [], undefined, 0, undefined, undefined, player), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
-  for (let i = 0; i < 3; i += 1) await runtime.press('\x1b[14~');
 
   for (const key of ['i', 'x', '\r']) await runtime.press(key);
+  await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Loop.', studioActions: [
     { type: 'synth.play', track: { name: 'Custom Loop', loop: true, patches: [{ waveform: 0, cutoffHz: 400 }] } },
   ] });
@@ -788,6 +798,7 @@ test('Multi-play batches, play+stop, and sync error+false preserve ambient state
 
   // Two synth.play actions where the final one synchronously reports an error and returns false.
   for (const key of ['i', 'a', '\r']) await runtime.press(key);
+  await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Try.', studioActions: [
     { type: 'synth.play', track: { name: 'Track A', patches: [] } },
     { type: 'synth.play', track: { name: 'Night Drive', patches: [] } },
@@ -799,6 +810,7 @@ test('Multi-play batches, play+stop, and sync error+false preserve ambient state
 
   // synth.play followed by synth.stop in the same batch never clears ambientMusic.
   for (const key of ['i', 'b', '\r']) await runtime.press(key);
+  await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Cancel.', studioActions: [
     { type: 'synth.play', track: { name: 'Cancelled', patches: [] } },
     { type: 'synth.stop' },
@@ -810,6 +822,7 @@ test('Multi-play batches, play+stop, and sync error+false preserve ambient state
   // Natural completion resets customTrackPlaying and restores the default title; explicit title after stop sticks.
   playBehavior = 'natural-end';
   for (const key of ['i', 'c', '\r']) await runtime.press(key);
+  await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Play.', studioActions: [
     { type: 'synth.play', track: { name: 'Night Drive', patches: [] } },
   ] });
@@ -819,12 +832,14 @@ test('Multi-play batches, play+stop, and sync error+false preserve ambient state
 
   playBehavior = 'keep-playing';
   for (const key of ['i', 'd', '\r']) await runtime.press(key);
+  await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Play 2.', studioActions: [
     { type: 'synth.play', track: { name: 'Night Drive', patches: [] } },
   ] });
   await runtime.settle();
   assert.equal(runtime.model.studio.spec.activeTrackName, 'Night Drive');
   for (const key of ['i', 'e', '\r']) await runtime.press(key);
+  await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Stop & rename.', studioActions: [
     { type: 'synth.stop' },
     { type: 'studio.configure', spec: { activeTrackName: 'Ambient Custom' } },
@@ -896,7 +911,7 @@ test('Studio hide actions after synth.play keep Studio hidden', async t => {
   await runtime.resize(100, 28);
 
   for (const key of 'i@codex play hidden\r') await runtime.press(key);
-  await runtime.settle();
+  await runtime.pulse(3.5);
   emit({ type: 'agent.ended', response: 'Playing quietly.', studioActions: [
     { type: 'synth.play', track },
     { type: 'studio.exit' },
@@ -906,7 +921,7 @@ test('Studio hide actions after synth.play keep Studio hidden', async t => {
   assert.equal(runtime.model.studio.spec.visible, false);
 
   for (const key of 'i@codex configure hidden\r') await runtime.press(key);
-  await runtime.settle();
+  await runtime.pulse(3.5);
   emit({ type: 'agent.ended', response: 'Configured hidden.', studioActions: [
     { type: 'synth.play', track },
     { type: 'studio.configure', spec: { visible: false } },
@@ -970,10 +985,181 @@ test('Unreadable saved Studio track preserves conversational reply, speech, and 
   t.after(() => runtime.teardown());
   await runtime.resize(100, 28);
   for (const key of 'i@codex play\r') await runtime.press(key);
-  await runtime.settle();
+  await runtime.pulse(3.5);
   emitUi(ended);
   await runtime.settle();
   assert.equal(runtime.model.view, 'workspace');
   assert.match(runtime.model.flash?.text ?? '', /Here goes\./u);
   assert.ok(runtime.model.notifications.items.some(item => item.title === 'Studio playback failed'));
+});
+
+test('openAgents does not hijack standalone start() turns after unanswered recordUserTurn and preserves valid profiles on stale defaultAgent (P-9b, R-13)', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-turn-hijack-'));
+  const config = join(root, 'agents.json');
+  const log = join(root, 'chat.jsonl');
+  const script = join(root, 'echo-reply.mjs');
+  const previousConfig = process.env.DESK_AGENTS_CONFIG;
+  const previousLog = process.env.DESK_CHAT_LOG;
+  const previousState = process.env.XDG_STATE_HOME;
+  process.env.DESK_AGENTS_CONFIG = config;
+  process.env.DESK_CHAT_LOG = log;
+  process.env.XDG_STATE_HOME = root;
+  t.after(() => {
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previousState;
+    if (previousConfig === undefined) delete process.env.DESK_AGENTS_CONFIG;
+    else process.env.DESK_AGENTS_CONFIG = previousConfig;
+    if (previousLog === undefined) delete process.env.DESK_CHAT_LOG;
+    else process.env.DESK_CHAT_LOG = previousLog;
+  });
+
+  await writeFile(script, "process.stdout.write('standalone reply\\n');\n");
+  await writeFile(config, JSON.stringify({
+    defaultAgent: 'stale-removed-profile',
+    agents: [{ id: 'codex', command: process.execPath, args: [script], input: 'stdin' }],
+  }));
+
+  const agents = await openAgents();
+  // R-13: stale defaultAgent surfaces a configError warning without discarding valid configured profiles!
+  assert.equal(agents.profiles.length, 1);
+  assert.equal(agents.profiles[0]?.id, 'codex');
+  assert.equal(agents.defaultAgent, undefined);
+  assert.match(agents.configError ?? '', /defaultAgent/u);
+
+  // P-9b: unanswered floor recordUserTurn('turn A') followed by standalone start(..., 'prompt B', ..., undefined, true)
+  const unansweredTurnId = await agents.recordUserTurn('unanswered floor remark');
+  let standaloneTurnId;
+  const ended = await new Promise((resolve) => {
+    const handle = agents.start(agents.profiles[0], 'standalone prompt B', (event) => {
+      if (event.type === 'agent.ended') resolve(event);
+    }, undefined, true);
+    standaloneTurnId = handle.turnId;
+  });
+  assert.equal(ended.error, undefined);
+  assert.notEqual(standaloneTurnId, unansweredTurnId);
+
+  const entries = (await readFile(log, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+  const promptBUser = entries.find((e) => e.role === 'user' && e.text === 'standalone prompt B');
+  const promptBReply = entries.find((e) => e.role === 'assistant' && e.text.trim() === 'standalone reply');
+  assert.ok(promptBUser !== undefined, 'standalone prompt B must be recorded as a user message in chat.jsonl');
+  assert.equal(promptBUser.turn, standaloneTurnId);
+  assert.equal(promptBReply?.turn, standaloneTurnId);
+
+  // P-9r2 (a): unanswered floor recordUserTurn('same prompt') followed by standalone start(..., 'same prompt', ..., undefined, true)
+  const samePromptFloorTurn = await agents.recordUserTurn('same prompt check');
+  let samePromptStandaloneTurn;
+  await new Promise((resolve) => {
+    const handle = agents.start(agents.profiles[0], 'same prompt check', (event) => {
+      if (event.type === 'agent.ended') resolve(event);
+    }, undefined, true);
+    samePromptStandaloneTurn = handle.turnId;
+  });
+  assert.notEqual(samePromptStandaloneTurn, samePromptFloorTurn, 'standalone start() with matching text must not hijack unanswered floor turnId');
+
+  // P-9r2 (b): answered floor turn followed by standalone start(..., 'ping', ..., undefined, true)
+  const answeredFloorTurn = await agents.recordUserTurn('ping');
+  await new Promise((resolve) => {
+    agents.start(agents.profiles[0], 'ping', (event) => {
+      if (event.type === 'agent.ended') resolve(event);
+    }, answeredFloorTurn, false);
+  });
+  let postAnsweredStandaloneTurn;
+  await new Promise((resolve) => {
+    const handle = agents.start(agents.profiles[0], 'ping', (event) => {
+      if (event.type === 'agent.ended') resolve(event);
+    }, undefined, true);
+    postAnsweredStandaloneTurn = handle.turnId;
+  });
+  assert.notEqual(postAnsweredStandaloneTurn, answeredFloorTurn, 'standalone start() after answered floor turn must not hijack completed floor turnId');
+
+  const allEntries = (await readFile(log, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+  const samePromptUsers = allEntries.filter((e) => e.role === 'user' && e.text === 'same prompt check');
+  const pingUsers = allEntries.filter((e) => e.role === 'user' && e.text === 'ping');
+  assert.equal(samePromptUsers.length, 2, 'both floor and standalone same-prompt user turns must be recorded');
+  assert.equal(pingUsers.length, 2, 'both floor and standalone ping user turns must be recorded');
+});
+
+test('bidChatAgent preserves chronological interleaving without duplicating unanswered session turns and capture attributes exact recent sources (BP-F-2c, BP-F-3)', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-bid-chronology-'));
+  const config = join(root, 'agents.json');
+  const log = join(root, 'chat.jsonl');
+  const bidEchoScript = join(root, 'bid-echo.mjs');
+  const previousConfig = process.env.DESK_AGENTS_CONFIG;
+  const previousLog = process.env.DESK_CHAT_LOG;
+  const previousState = process.env.XDG_STATE_HOME;
+  process.env.DESK_AGENTS_CONFIG = config;
+  process.env.DESK_CHAT_LOG = log;
+  process.env.XDG_STATE_HOME = root;
+  t.after(() => {
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previousState;
+    if (previousConfig === undefined) delete process.env.DESK_AGENTS_CONFIG;
+    else process.env.DESK_AGENTS_CONFIG = previousConfig;
+    if (previousLog === undefined) delete process.env.DESK_CHAT_LOG;
+    else process.env.DESK_CHAT_LOG = previousLog;
+  });
+
+  const capturedStdinFile = join(root, 'last-stdin.txt');
+  await writeFile(
+    bidEchoScript,
+    `import { writeFileSync } from 'node:fs';
+let buf = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (c) => { buf += c; });
+process.stdin.on('end', () => {
+  writeFileSync(${JSON.stringify(capturedStdinFile)}, buf);
+  process.stdout.write('{"pass":false,"score":8,"reason":"ok"}\\n');
+});\n`,
+  );
+  await writeFile(config, JSON.stringify({
+    agents: [{ id: 'codex', command: process.execPath, args: [bidEchoScript], input: 'stdin' }],
+  }));
+
+  await writeFile(
+    log,
+    [
+      { turn: 'pre-0', role: 'assistant', agent: 'agy', text: 'Pre-session context' },
+      { turn: 'turn-1', role: 'user', agent: 'floor', text: 'unanswered remark alpha' },
+      { turn: 'turn-2', role: 'user', agent: 'codex', text: '/tool use check-utf8' },
+      { turn: 'turn-2', role: 'assistant', agent: 'codex', text: 'Tool output 2' },
+      { turn: 'turn-3', role: 'user', agent: 'floor', text: 'second question beta' },
+    ].map((e) => JSON.stringify(e)).join('\n') + '\n',
+  );
+
+  const capturedAttempts = [];
+  const agents = await openAgents((attempt) => {
+    capturedAttempts.push(attempt);
+    return { ended() {} };
+  });
+
+  await agents.bid(agents.profiles[0], [
+    { sender: { id: 'earthling', isHuman: true }, text: 'unanswered remark alpha', turnId: 'turn-1' },
+    { sender: { id: 'earthling', isHuman: true }, text: 'second question beta', turnId: 'turn-3' },
+  ]);
+  const bidStdin = await readFile(capturedStdinFile, 'utf8');
+  const bidPayload = JSON.parse(bidStdin.split('\n\n').at(-1));
+  assert.deepEqual(
+    bidPayload.window.map((m) => m.text),
+    [
+      'Pre-session context',
+      'unanswered remark alpha',
+      '/tool use check-utf8',
+      'Tool output 2',
+      'second question beta',
+    ],
+  );
+
+  await new Promise((resolve) => {
+    agents.start(agents.profiles[0], 'standalone check', (event) => {
+      if (event.type === 'agent.ended') resolve(event);
+    }, undefined, true);
+  });
+  assert.equal(capturedAttempts.length, 1);
+  const startStdin = await readFile(capturedStdinFile, 'utf8');
+  const startPayload = JSON.parse(startStdin.split('\n\n').at(-1));
+  assert.equal(capturedAttempts[0].context.recent.length, startPayload.history.length);
+  assert.equal(
+    capturedAttempts[0].context.recent.every((entry) => entry.turn !== 'standalone check'),
+    true,
+  );
 });

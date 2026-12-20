@@ -212,14 +212,23 @@ export function assemblePromptWithContext(
   prompt: string, recent: readonly ChatMessage[], agent: string, priorTurn: string | undefined,
   required: boolean, capabilities: string, maxPromptBytes?: number,
 ): { readonly prompt: string; readonly includedMessages: number; readonly omittedMessages: number } {
-  const partnerEntry = priorTurn === undefined ? undefined : recent.find(entry => entry.turn === priorTurn
-    && entry.role === 'assistant' && entry.agent !== agent && entry.disposition !== 'declined');
+  let partnerEntry: ChatMessage | undefined;
+  if (priorTurn !== undefined) {
+    for (let index = recent.length - 1; index >= 0; index -= 1) {
+      const entry = recent[index];
+      if (entry !== undefined && entry.turn === priorTurn && entry.role === 'assistant'
+        && entry.agent !== agent && entry.disposition !== 'declined') {
+        partnerEntry = entry;
+        break;
+      }
+    }
+  }
   const partnerReplied = partnerEntry !== undefined;
   const partner = partnerEntry?.agent ?? (agent === 'codex' ? 'agy' : 'codex');
   const echoContext = getEchoContext();
   const setting = agentPersona(agent, partnerReplied) + `${echoContext}\n\n`;
   const task = partnerReplied
-    ? `You are joining the conversation after ${partner}. Build on or respond to what was just said without repeating points already made. Keep the exchange natural and concise.`
+    ? `You are joining the group chat after ${partner} (whose reply to current appears at the end of history). Build on or respond to what was just said without repeating points already made. Keep the exchange natural and concise.`
     : 'Respond to the conversation naturally. The full Desk chat history is included in history.';
   const instruction = task + (required ? ' You were directly addressed or called on and should reply.'
     : ' If you have nothing distinct or helpful to add, return exactly [PASS].');
@@ -255,22 +264,39 @@ export function promptWithContext(
 }
 
 export function bidPromptWithContext(
-  prompt: string, recent: readonly ChatMessage[], agent: string, maxPromptBytes?: number,
+  recentWindow: readonly { readonly role: 'user' | 'assistant'; readonly agent: string; readonly text: string }[],
+  agent: string,
+  maxPromptBytes?: number,
 ): string {
-  const header = `You are ${agent} in a live multi-agent conversation at Desk.\n`
-    + 'Decide whether you want to raise your hand to speak next based on the chat history and latest message.\n'
-    + 'Do NOT write your full reply yet. Reply with ONLY ONE of:\n'
-    + '- [HAND] <brief 3-8 word topic/reason>  (if you have something distinct, helpful, or interesting to add)\n'
-    + '- [PASS]  (if you have nothing to add right now, or another speaker already covered it)\n\n';
-  const { messages, omittedMessages } = boundedHistory(
-    recent,
-    historyByteBudget(header, prompt, agent, recent.length, maxPromptBytes),
-  );
+  const header = `You are ${agent} in a live group chat at Desk.\n`
+    + 'Score how strongly you should speak next (0-10) based on the recent conversation window, or pass.\n'
+    + 'Scoring guide: 7-8 if a human message is unanswered and you can help or add a distinct angle; '
+    + '9-10 if the topic directly fits your strengths, answers a follow-up, or corrects an error; '
+    + '[PASS] if another speaker already covered it well or you have nothing new to add.\n'
+    + 'Do NOT write your conversational reply yet. Output ONLY a single line in one of these two forms:\n'
+    + '[PASS]\n'
+    + '[BID 8] brief 3-8 word topic or reason\n\n';
+  const windowEntries: ChatMessage[] = recentWindow.slice(-15).map((entry, index) => ({
+    turn: `w-${index}`,
+    role: entry.role,
+    agent: entry.agent,
+    text: entry.text,
+  }));
+  let budget: HistoryBudget | undefined;
+  if (maxPromptBytes !== undefined) {
+    const basePayload = {
+      window: [],
+      ...(windowEntries.length > 0 ? { omittedMessages: windowEntries.length, totalMessages: windowEntries.length } : {}),
+      bidAs: agent,
+    };
+    const baseBytes = Buffer.byteLength(header + JSON.stringify(basePayload), 'utf8');
+    budget = { maxBytes: Math.max(0, maxPromptBytes - baseBytes) };
+  }
+  const { messages, omittedMessages } = boundedHistory(windowEntries, budget);
   const payload = {
-    history: messages,
-    ...(omittedMessages > 0 ? { omittedMessages, totalMessages: recent.length } : {}),
-    current: { role: 'user', text: prompt },
-    replyAs: agent,
+    window: messages,
+    ...(omittedMessages > 0 ? { omittedMessages, totalMessages: windowEntries.length } : {}),
+    bidAs: agent,
   };
   return header + JSON.stringify(payload);
 }

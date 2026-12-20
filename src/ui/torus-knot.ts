@@ -285,9 +285,9 @@ interface KnotSpeakerStatus {
   readonly reactionAge?: number | undefined;
   readonly preparing?: string | undefined;
   readonly speaking?: string | undefined;
+  readonly typing?: string | undefined;
   readonly working?: string | undefined;
   readonly queued?: string | undefined;
-  readonly raisedHands?: readonly string[] | undefined;
   readonly level: number;
 }
 
@@ -390,20 +390,18 @@ export function drawKittenStage(
     const mesh = meshForShape(profile.shape ?? defaultKittenShape(profile.id), index);
     drawBrailleMesh(ctx, screen, time, pose, mesh, slot, 0, speaking ? 0.25 + 0.75 * status.level : 0);
     if (slot.top === 0 || slot.width < 8) continue;
-    if (status.working === profile.id) {
+    if (status.typing === profile.id || status.working === profile.id) {
       const dots = '.'.repeat(1 + Math.floor(seconds * 4) % 3);
-      const text = `Working${dots}`;
+      const text = `${status.typing === profile.id ? 'Typing' : 'Working'}${dots}`;
       const line = stringToSurface(text, text.length, 1);
       line.fill({ char: ' ', fg: accent, bg: primary.bg }, 0, 0, text.length, 1, { fg: true, bg: true });
       screen.blit(line, slot.left + Math.max(0, Math.floor((slot.width - text.length) / 2)), slot.top + slot.height);
     }
-    const handRaised = status.raisedHands?.includes(profile.id) ?? false;
     const label = status.preparing === profile.id ? spinner
       : status.queued === profile.id ? '💬'
-        : handRaised ? (slot.width >= profile.id.length + 4 ? `✋ @${profile.id}` : '✋')
-          : status.replying === profile.id
-            ? agentFace(status.queued === undefined ? 'replying' : 'handoff', status.turn, profile.id, status.reactionAge)
-            : `@${profile.id}`;
+        : status.replying === profile.id
+          ? agentFace(status.queued === undefined ? 'replying' : 'handoff', status.turn, profile.id, status.reactionAge)
+          : `@${profile.id}`;
     if (!label || graphemeWidth(label) > slot.width) continue;
     const cells = graphemeWidth(label);
     const badge = stringToSurface(label, cells, 1);
@@ -425,6 +423,7 @@ export function drawKnotPair(
   const preparing = speakerKnot(status.preparing);
   const speakingKnot = speakerKnot(status.speaking);
   const queued = speakerKnot(status.queued);
+  const typing = speakerKnot(status.typing);
   const working = speakerKnot(status.working);
   const primary = ctx.surface('primary');
 
@@ -445,9 +444,9 @@ export function drawKnotPair(
     drawBrailleMesh(ctx, screen, time, pose, index === 0 ? knotMesh : cinquefoil,
       { left: left + index * (width + gap), top, width, height }, 0, speaking ? 0.25 + 0.75 * status.level : 0);
     if (top === 0 || width < 8) return;
-    if (index === working) {
+    if (index === typing || index === working) {
       const dots = '.'.repeat(1 + Math.floor(seconds * 4) % 3);
-      const text = `Working${dots}`;
+      const text = `${index === typing ? 'Typing' : 'Working'}${dots}`;
       const line = stringToSurface(text, text.length, 1);
       line.fill({ char: ' ', fg: accent, bg: primary.bg }, 0, 0, text.length, 1, { fg: true, bg: true });
       screen.blit(line, left + index * (width + gap) + Math.max(0, Math.floor((width - text.length) / 2)), top + height);

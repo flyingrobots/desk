@@ -23,7 +23,6 @@ export interface SettingsPanel {
   readonly agentNames: readonly string[];
   readonly agentModels?: ReadonlyMap<string, readonly string[]>;
   readonly modelChoices?: ReadonlyMap<string, string>;
-  readonly agent?: string | undefined;
   readonly agentConfigError?: string | undefined;
   readonly cursor: CursorAppearance;
   readonly knot: KnotAppearance;
@@ -48,7 +47,16 @@ export function settingsWidths(columns: number, progress: number): { full: numbe
 }
 
 function settingsSections(panel: SettingsPanel): PreferenceSection[] {
-  const models = panel.agent === undefined ? undefined : panel.agentModels?.get(panel.agent);
+  const modelRows = panel.agentNames.flatMap((name) => {
+    const models = panel.agentModels?.get(name);
+    if (models === undefined || models.length === 0) return [];
+    return [{
+      id: `agent-model:${name}`,
+      label: `@${name} model`,
+      valueLabel: panel.modelChoices?.get(name) ?? models[0] ?? '',
+      kind: 'choice' as const,
+    }];
+  });
   return [{
     id: 'shell',
     title: 'Shell',
@@ -83,15 +91,14 @@ function settingsSections(panel: SettingsPanel): PreferenceSection[] {
     id: 'agents',
     title: 'Agents',
     rows: [{
-      id: 'agent', label: 'Agent for new prompts', valueLabel: panel.agent ?? 'Local preview',
-      kind: panel.agentNames.length > 0 ? 'choice' : 'info',
+      id: 'room-agents',
+      label: 'Room agents',
+      valueLabel: panel.agentNames.length > 0 ? panel.agentNames.join(', ') : 'None',
+      kind: 'info',
       ...(panel.agentConfigError === undefined && panel.agentNames.length > 0 ? {} : {
         description: panel.agentConfigError ?? 'Add profiles to desk/agents.json in your config directory.',
       }),
-    }, ...(models === undefined || panel.agent === undefined ? [] : [{
-      id: 'agent-model', label: 'Model', valueLabel: panel.modelChoices?.get(panel.agent) ?? models[0] ?? '',
-      kind: 'choice' as const,
-    }])],
+    }, ...modelRows],
   }, {
     id: 'display',
     title: 'Display',
@@ -149,18 +156,15 @@ export function settingsKey(panel: SettingsPanel, key: KeyMsg): SettingsPanel {
   const direction = key.key === 'left' ? -1 : 1;
   const { cursor, knot } = panel;
   const id = selectedSetting(panel);
+  if (id !== undefined && id.startsWith('agent-model:')) {
+    const agent = id.slice('agent-model:'.length);
+    const models = panel.agentModels?.get(agent);
+    const first = models?.[0];
+    if (models === undefined || first === undefined) return panel;
+    const choice = cycleChoice(models, panel.modelChoices?.get(agent) ?? first, direction);
+    return { ...panel, modelChoices: new Map(panel.modelChoices).set(agent, choice) };
+  }
   switch (id) {
-    case 'agent': return {
-      ...panel, agent: cycleChoice([undefined, ...panel.agentNames], panel.agent, direction),
-    };
-    case 'agent-model': {
-      const agent = panel.agent;
-      const models = agent === undefined ? undefined : panel.agentModels?.get(agent);
-      const first = models?.[0];
-      if (agent === undefined || models === undefined || first === undefined) return panel;
-      const choice = cycleChoice(models, panel.modelChoices?.get(agent) ?? first, direction);
-      return { ...panel, modelChoices: new Map(panel.modelChoices).set(agent, choice) };
-    }
     case 'speech': return {
       ...panel, speechEngine: cycleChoice([undefined, ...(panel.speechEngines ?? [])], panel.speechEngine, direction),
     };

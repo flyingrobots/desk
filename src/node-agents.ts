@@ -11,7 +11,8 @@ import { isAbsolute, join } from 'node:path';
 import { appendChatMessage, assemblePromptWithContext, bidPromptWithContext, chatLogPath, MAX_ARGUMENT_PROMPT_BYTES, readChatContext, searchChatHistory } from './node-chat.js';
 import { openPureTools, type PureTools } from './node-pure-tools.js';
 import { isToolCommand, object, toolRequest, TOOL_HELP } from './pure-tool-protocol.js';
-import { AGENT_OUTPUT_LIMIT, parseHandBid, type AgentBid, type AgentBidResult, type AgentEvent, type AgentProfile, type Agents } from './agents.js';
+import { AGENT_OUTPUT_LIMIT, parseFloorBid, type AgentBidResult, type AgentEvent, type AgentProfile, type Agents } from './agents.js';
+import { RECENT_WINDOW_SIZE } from './group-chat.js';
 import { syncKittensToWarp } from './kittens.js';
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -326,6 +327,7 @@ function startChatAgent(
 ): Agents['start'] {
   return (profile, prompt, emit, priorTurn, required = false) => {
     const turn = priorTurn ?? randomUUID();
+    const userAlreadyRecorded = priorTurn !== undefined;
     const agent = profile.id;
     let child: ReturnType<typeof startAgent> | undefined;
     let cancelled = false;
@@ -376,9 +378,9 @@ function startChatAgent(
       let context: FrozenContext | undefined;
       const recent = await readChatContext(path, capture === undefined ? undefined : (value) => { context = value; });
       if (cancelled) return;
-      if (priorTurn === undefined) await appendChatMessage(path, { turn, role: 'user', agent, text: prompt });
+      if (!userAlreadyRecorded) await appendChatMessage(path, { turn, role: 'user', agent, text: prompt });
       if (cancelled) return;
-      const selected = recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn);
+      const selected = recent.filter((entry) => entry.role !== 'user' || entry.turn !== turn);
       const session = await tools.chatSession(prompt, { agent, invocation }, sessionNonce);
       if (cancelled) return;
       const maxPromptBytes = profile.transport !== 'openai' && profile.input === 'argument'
@@ -389,7 +391,7 @@ function startChatAgent(
         maxPromptBytes === undefined ? undefined : Math.max(0, maxPromptBytes - reservedBytes),
       );
       const initial = buildPrompt();
-      const filteredSources = context?.recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn);
+      const filteredSources = context?.recent.filter((entry) => entry.role !== 'user' || entry.turn !== turn);
       const createObserver = (id: string, promptText: string, includedCount: number): InvocationObserver | undefined =>
         capture === undefined || context === undefined || filteredSources === undefined ? undefined : capture({
           id, turn, profile, prompt: Buffer.from(promptText),
@@ -491,8 +493,12 @@ function startChatAgent(
               emit({ type: 'agent.ended', error: 'The mentioned agent returned [PASS] instead of a reply.' });
               return;
             }
-            void recordTurn('Pass', reply).then(() => appendChatMessage(path, { turn, role: 'assistant', agent, text: 'Declined to speak.', disposition: 'declined' }))
-              .then(() => emit({ type: 'agent.ended', declined: true }), reportError);
+            void (async () => {
+              await recordTurn('Pass', reply);
+              if (cancelled) return;
+              await appendChatMessage(path, { turn, role: 'assistant', agent, text: 'Declined to speak.', disposition: 'declined' });
+              if (!cancelled) emit({ type: 'agent.ended', declined: true });
+            })().catch(reportError);
             return;
           }
           const studio = event.result || event.declined || event.error !== undefined
@@ -509,6 +515,7 @@ function startChatAgent(
             }
             if (cancelled) return;
             await recordTurn('Reply', display);
+            if (cancelled) return;
             await appendChatMessage(path, { turn, role: 'assistant', agent, text: display, spoken: rendered });
             if (!cancelled) {
               emit({
@@ -574,52 +581,113 @@ async function discoverOpenAiModels(profile: AgentProfile): Promise<AgentProfile
 }
 
 function bidChatAgent(path: string): NonNullable<Agents['bid']> {
-  return (profile, prompt, priorTurn): AgentBid => {
-    let cancelled = false;
-    let child: ReturnType<typeof startAgent> | undefined;
-    let resolveCancelled: ((result: AgentBidResult) => void) | undefined;
-    const promise = (async (): Promise<AgentBidResult> => {
+  return async (profile, window, signal): Promise<AgentBidResult> => {
+    if (signal?.aborted) return { pass: true, score: 0 };
+    try {
       const recent = await readChatContext(path);
-      if (cancelled) return { hand: false };
-      const selected = recent.filter((entry) => entry.role !== 'user' || entry.turn !== priorTurn);
+      if (signal?.aborted) return { pass: true, score: 0 };
+      const windowTurns = new Set(window.flatMap((entry) => (entry.turnId !== undefined ? [entry.turnId] : [])));
+      const live = window.map((entry) => ({
+        role: entry.sender.isHuman ? ('user' as const) : ('assistant' as const),
+        agent: entry.sender.id,
+        text: entry.text,
+        turnId: entry.turnId,
+      }));
+      let merged: { readonly role: 'user' | 'assistant'; readonly agent: string; readonly text: string }[];
+      if (windowTurns.size === 0) {
+        const prior = recent
+          .filter((entry) => entry.disposition !== 'declined')
+          .map((entry) => ({ role: entry.role, agent: entry.agent, text: entry.text }));
+        const dedupedPrior = live.length > 0 && prior.at(-1)?.text === live[0]?.text && prior.at(-1)?.role === live[0]?.role
+          ? prior.slice(0, -1)
+          : prior;
+        merged = [
+          ...dedupedPrior,
+          ...live.map(({ role, agent, text }) => ({ role, agent, text })),
+        ];
+      } else {
+        const firstIndexByTurn = new Map<string, number>();
+        const lastIndexByTurn = new Map<string, number>();
+        for (let idx = 0; idx < recent.length; idx += 1) {
+          const entry = recent[idx];
+          if (entry === undefined) continue;
+          if (!firstIndexByTurn.has(entry.turn)) firstIndexByTurn.set(entry.turn, idx);
+          lastIndexByTurn.set(entry.turn, idx);
+        }
+        merged = [];
+        let cursor = 0;
+        const flushNonWindowBefore = (limitExclusive: number): void => {
+          while (cursor < limitExclusive && cursor < recent.length) {
+            const rec = recent[cursor];
+            if (rec !== undefined && rec.disposition !== 'declined' && !windowTurns.has(rec.turn)) {
+              merged.push({ role: rec.role, agent: rec.agent, text: rec.text });
+            }
+            cursor += 1;
+          }
+        };
+        const firstWindowIdx = recent.findIndex((entry) => windowTurns.has(entry.turn));
+        if (firstWindowIdx > 0) {
+          flushNonWindowBefore(firstWindowIdx);
+        }
+        for (const item of live) {
+          if (item.turnId !== undefined) {
+            const firstIdx = firstIndexByTurn.get(item.turnId);
+            if (firstIdx !== undefined) {
+              flushNonWindowBefore(firstIdx);
+            }
+          } else if (cursor > 0) {
+            flushNonWindowBefore(recent.length);
+          }
+          merged.push({ role: item.role, agent: item.agent, text: item.text });
+          if (item.turnId !== undefined) {
+            const lastIdx = lastIndexByTurn.get(item.turnId);
+            if (lastIdx !== undefined && cursor <= lastIdx) {
+              cursor = lastIdx + 1;
+            }
+          }
+        }
+        flushNonWindowBefore(recent.length);
+      }
+      const combined = merged.slice(-RECENT_WINDOW_SIZE);
       const maxPromptBytes = profile.transport !== 'openai' && profile.input === 'argument'
         ? MAX_ARGUMENT_PROMPT_BYTES
         : undefined;
-      const assembled = bidPromptWithContext(prompt, selected, profile.id, maxPromptBytes);
+      const assembled = bidPromptWithContext(combined, profile.id, maxPromptBytes);
       return await new Promise<AgentBidResult>((resolve) => {
-        resolveCancelled = resolve;
-        if (cancelled) {
-          resolve({ hand: false });
+        if (signal?.aborted) {
+          resolve({ pass: true, score: 0 });
           return;
         }
+        let child: ReturnType<typeof startAgent> | undefined;
+        let settled = false;
+        const finish = (result: AgentBidResult): void => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener('abort', onAbort);
+          resolve(result);
+        };
+        const onAbort = (): void => {
+          child?.dispose();
+          finish({ pass: true, score: 0 });
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
         child = startAgent(profile, assembled, (event) => {
           if (event.type !== 'agent.ended') return;
-          resolveCancelled = undefined;
-          if (cancelled) {
-            resolve({ hand: false });
+          if (signal?.aborted) {
+            finish({ pass: true, score: 0 });
             return;
           }
           if (event.error !== undefined) {
-            resolve({ hand: false, error: event.error });
+            finish({ pass: true, score: 0, error: event.error });
             return;
           }
-          resolve(parseHandBid(event.response ?? ''));
+          finish(parseFloorBid(event.response ?? ''));
         });
       });
-    })().catch((error): AgentBidResult => cancelled
-      ? { hand: false }
-      : { hand: false, error: error instanceof Error ? error.message : 'Bid request failed.' });
-    return {
-      promise,
-      dispose() {
-        if (cancelled) return;
-        cancelled = true;
-        child?.dispose();
-        const finish = resolveCancelled;
-        resolveCancelled = undefined;
-        finish?.({ hand: false });
-      },
-    };
+    } catch (error) {
+      if (signal?.aborted) return { pass: true, score: 0 };
+      return { pass: true, score: 0, error: error instanceof Error ? error.message : 'Bid request failed.' };
+    }
   };
 }
 
@@ -632,11 +700,12 @@ export async function openAgents(
   const logPath = chatLogPath();
   const start = startChatAgent(logPath, tools, capture, options?.sessionNonce);
   const bid = bidChatAgent(logPath);
-  const recordUserTurn: NonNullable<Agents['recordUserTurn']> = async (prompt, agent = 'floor') => {
-    const turn = randomUUID();
+  const recordUserTurn: NonNullable<Agents['recordUserTurn']> = async (prompt, agent = 'floor', turnId) => {
+    const turn = turnId ?? randomUUID();
     await appendChatMessage(logPath, { turn, role: 'user', agent, text: prompt });
     return turn;
   };
+  const abandonRecordedTurn: NonNullable<Agents['abandonRecordedTurn']> = () => {};
   const toolShelf = () => tools.shelf();
   const xdg = process.env['XDG_CONFIG_HOME'];
   const root = xdg && isAbsolute(xdg) ? xdg : join(homedir(), '.config');
@@ -645,19 +714,39 @@ export async function openAgents(
   try {
     const config: unknown = JSON.parse(await readFile(path, 'utf8'));
     const profiles = await Promise.all(parseAgentProfiles(config).map(discoverOpenAiModels));
-    const defaultAgent = isObject(config) ? config['defaultAgent'] : undefined;
-    if (defaultAgent !== undefined && (typeof defaultAgent !== 'string' || !profiles.some(({ id }) => id === defaultAgent))) {
-      throw new Error('defaultAgent must name a configured profile.');
+    const rawDefaultAgent = isObject(config) ? config['defaultAgent'] : undefined;
+    let validDefaultAgent: string | undefined;
+    let staleDefaultWarning: string | undefined;
+    if (rawDefaultAgent !== undefined) {
+      if (typeof rawDefaultAgent === 'string' && profiles.some(({ id }) => id === rawDefaultAgent)) {
+        validDefaultAgent = rawDefaultAgent;
+      } else {
+        staleDefaultWarning = 'Agent configuration: defaultAgent must name a configured profile; ignoring stale defaultAgent.';
+      }
     }
-    const agents = { profiles, start, bid, recordUserTurn, project: tools.project, toolShelf, ...(defaultAgent ? { defaultAgent } : {}) };
+    const agents: Agents = {
+      profiles,
+      start,
+      bid,
+      recordUserTurn,
+      abandonRecordedTurn,
+      project: tools.project,
+      toolShelf,
+      ...(validDefaultAgent !== undefined ? { defaultAgent: validDefaultAgent } : {}),
+      ...(staleDefaultWarning !== undefined ? { configError: staleDefaultWarning } : {}),
+    };
     try {
       await syncKittensToWarp(profiles, tools.project, randomUUID());
       return agents;
     } catch (error) {
-      return { ...agents, configError: 'Kitten sync failed. ' + (error instanceof Error ? error.message : 'Project unavailable.') };
+      const syncWarning = 'Kitten sync failed. ' + (error instanceof Error ? error.message : 'Project unavailable.');
+      return {
+        ...agents,
+        configError: staleDefaultWarning !== undefined ? `${staleDefaultWarning} ${syncWarning}` : syncWarning,
+      };
     }
   } catch (error) {
-    if (configured === undefined && isObject(error) && error['code'] === 'ENOENT') return { profiles: [], start, bid, recordUserTurn, project: tools.project, toolShelf };
-    return { profiles: [], start, bid, recordUserTurn, project: tools.project, toolShelf, configError: `Agent configuration: ${error instanceof Error ? error.message : 'unavailable'}` };
+    if (configured === undefined && isObject(error) && error['code'] === 'ENOENT') return { profiles: [], start, bid, recordUserTurn, abandonRecordedTurn, project: tools.project, toolShelf };
+    return { profiles: [], start, bid, recordUserTurn, abandonRecordedTurn, project: tools.project, toolShelf, configError: `Agent configuration: ${error instanceof Error ? error.message : 'unavailable'}` };
   }
 }
