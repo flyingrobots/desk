@@ -1099,6 +1099,42 @@ export function renderA1CausalChainBlock(chain, masked = false, dueTimeMs = 2360
   `;
 }
 
+export function renderLyingBridgeAttemptBlock(lie) {
+  if (!lie) {
+    return "";
+  }
+  return `
+    <div class="inspector-box" data-testid="lying-bridge-inspector-box" style="border-color:var(--destructive);">
+      <h3 class="inspector-box-title">
+        <span>Lying Bridge Inspector · Semantic Verification</span>
+        <span class="badge badge-destructive mono" data-testid="lying-bridge-withheld-badge">FOCUS WITHHELD</span>
+      </h3>
+      <table class="kv-table">
+        <tbody>
+          <tr>
+            <th>Native Parent Check</th>
+            <td class="mono" data-testid="lying-bridge-parent-green" style="color:var(--success, #16a34a);">
+              <strong>GREEN · VALID</strong> (176B <code>CausalTickReceiptRef</code> ${esc(shortHex(lie.cited_parent_receipt_ref_hex, 20))}… → <code>W_chat</code> tick ${esc(lie.cited_parent_chat_tick_after)})
+            </td>
+          </tr>
+          <tr>
+            <th><code>derive_floor_award</code> Check</th>
+            <td class="mono" data-testid="lying-bridge-award-red" style="color:var(--destructive);">
+              <strong>RED · MISMATCH</strong> (expected <code>${esc(lie.derived_expected_winner)}</code> / <code>${esc(lie.derived_expected_lease_id)}</code>, claimed <code>${esc(lie.claimed_payload_winner)}</code>)
+            </td>
+          </tr>
+          <tr>
+            <th>Live Consumer Guard</th>
+            <td class="mono" data-testid="lying-bridge-guard-detail">
+              <code>W_director</code> tick ${esc(lie.director_tick_unchanged)} unchanged · <code>FocusLease == None</code> · ${esc(lie.guard_rejection_reason)}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
 export function renderDirectorTab(container, directorState, coldReplayReport) {
   if (!directorState || !directorState.active) {
     container.innerHTML = `
@@ -1244,6 +1280,7 @@ export function renderDirectorTab(container, directorState, coldReplayReport) {
         </tbody>
       </table>
     </div>
+    ${renderLyingBridgeAttemptBlock(directorState.lying_bridge_attempt)}
     ${obstructionHtml}
     ${focusHtml}
     ${obsHtml}

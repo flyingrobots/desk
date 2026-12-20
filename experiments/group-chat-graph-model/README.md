@@ -109,3 +109,19 @@ _Listing 1.Runnable out-of-band policy minting and offline bundle verification c
 _Table 6. Six ordered offline verification checks in `echo-presentation-verify` (`exit 0` iff `VERIFIED`)._
 
 Running the exact same canonical policy and stripped bundle bytes through `echo-presentation-verify` and an isolated browser WebAssembly page (without `init_chat()`) produces field-for-field identical `VerificationReportV1` JSON verdicts.
+
+## Gate A.1 Lying-Bridge Matrix & Final Gate Ledger
+
+Running `make verify` executes all thirteen Gate A.1 lying-bridge interventions (`rust-kernel/src/fault_bridge.rs`) across both the live fail-closed receiving guard and standalone `echo-presentation-verify`, writes the reference bundles and JSON verdicts under `traces/bundles/` and `traces/verdicts/`, records `recordings/gate-a1-lying-bridge.webm`, and emits the consolidated `R1–R5`, `Gate A`, and `A.1.0–A.1.8` ledger to `traces/gate-a1-ledger.json`.
+
+| Bundle / Control | Scenario | `echo-presentation-verify` Verdict |
+| --- | --- | --- |
+| `traces/bundles/honest/bundle.cbor` | Honest Scene 04 (`observeAward -> advanceTime(23_600)`), bridge diagnostics stripped. | `VERIFIED` (`exit 0`) |
+| `traces/bundles/honest-time-first/bundle.cbor` | Honest Scene 04 (`advanceTime(23_600) -> observeAward`), bridge diagnostics stripped. | `VERIFIED` (`exit 0`) |
+| `traces/bundles/lying-permissive/bundle.cbor` | Isolated non-demo permissive harness admitting genuine Codex `CausalTickReceiptRef` parent + canonical `"agy"` payload (`replay_self_consistent = true`). | `REJECTED` at `award.winner_agent_id` (`expected: "codex"`, `observed: "agy"`, `exit 1`) |
+| `traces/bundles/truncated/bundle.cbor` | Parent `WalRuntimeStateDeltaRecord` truncated to 32-byte digest-only record (structurally valid WAL & ACKs). | `INCOMPLETE` at `original_wal_recovery_and_ack_coverage` (`exit 1`, zero false claim of absence) |
+| `traces/bundles/agy-control/bundle.cbor` | Separately anchored control where Local won Round 2 so Agy legally wins Round 3 (`95 - 0 = 95 >= 85`) under the identical `W_director` rules and cue selector. | `VERIFIED` against `agy-control-policy.cbor` (`exit 0`); `REJECTED` against `run-policy.cbor` at `historical_anchor_authenticity` (`exit 1`) |
+
+_Table 7. Exported Gate A.1 verification bundles and offline verdicts._
+
+These controls demonstrate why native `CausalTickReceiptRef` ancestry and domain re-derivation (`derive_floor_award`) are both required: ancestry pins which committed subject transition is cited, while domain re-derivation prevents a compromised courier from misrepresenting what that transition awarded.

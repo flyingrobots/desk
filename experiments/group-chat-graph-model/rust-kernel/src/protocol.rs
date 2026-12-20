@@ -64,6 +64,8 @@ pub const APP_OP_REHEARSE_AWARD_SCRUB: u32 = 0x4341_000D;
 pub const APP_OP_REHEARSE_AWARD_RECONCILE: u32 = 0x4341_000E;
 /// Host application op: exit `"Rehearse Award"` mode, leaving interactive `ChatUniverse` untouched.
 pub const APP_OP_REHEARSE_AWARD_EXIT: u32 = 0x4341_000F;
+/// Host application op: simulate a lying courier delivery (genuine Codex `CausalTickReceiptRef` parent + canonical `agy` payload) against the live fail-closed A.1 guard.
+pub const APP_OP_REHEARSE_AWARD_INJECT_LIE: u32 = 0x4341_0010;
 
 // --- Application-level `KernelPort::observe` Query IDs (`ObservationProjection::Query`) ---
 

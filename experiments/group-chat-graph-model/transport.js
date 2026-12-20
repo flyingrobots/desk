@@ -23,6 +23,7 @@ const APP_OP_REHEARSE_AWARD_ADVANCE_TIME = 0x4341_000c;
 const APP_OP_REHEARSE_AWARD_SCRUB = 0x4341_000d;
 const APP_OP_REHEARSE_AWARD_RECONCILE = 0x4341_000e;
 const APP_OP_REHEARSE_AWARD_EXIT = 0x4341_000f;
+const APP_OP_REHEARSE_AWARD_INJECT_LIE = 0x4341_0010;
 
 // Application `KernelPort::observe` Query IDs (matching `rust-kernel/src/protocol.rs`)
 const QUERY_CHAT_ROOM = 0x4351_0001;
@@ -771,6 +772,13 @@ function renderExplanationBanner(choreo, stageInfo = null) {
 
   if (state.directorState?.active) {
     const snap = state.directorState.current_cut?.snapshot || {};
+    const lie = state.directorState.lying_bridge_attempt || null;
+    if (lie && !snap.focus) {
+      headEl.textContent = `Lying Bridge Blocked · Parent CausalTickReceiptRef GREEN, derive_floor_award RED (expected @${lie.derived_expected_winner}, claimed @${lie.claimed_payload_winner})`;
+      detEl.textContent = `Live guard withheld FocusLeaseV1 (W_director tick ${lie.director_tick_unchanged} unchanged): ${lie.guard_rejection_reason}.`;
+      card.style.borderLeftColor = "var(--destructive)";
+      return;
+    }
     const phase = snap.reveal_phase;
     if (phase === "winner_focused" && snap.focus) {
       headEl.textContent = `Director FocusLeaseV1 committed · @${snap.focus.winner_agent_id} won (${snap.focus.lease_id})`;
@@ -2043,6 +2051,11 @@ function wireDomEvents() {
     }
     refreshAllFromWasm({ playChoreography: false, forceCameraReframe: true });
   });
+  document.getElementById("btn-gate-a1-inject-lie")?.addEventListener("click", () => {
+    dispatchAppOp(APP_OP_REHEARSE_AWARD_INJECT_LIE);
+    state.inspectorTab = "director";
+    refreshAllFromWasm({ playChoreography: false, forceCameraReframe: false });
+  });
   document.getElementById("btn-gate-a-deliver")?.addEventListener("click", () => {
     dispatchAppOp(APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE, {});
     refreshAllFromWasm({ playChoreography: false, forceCameraReframe: true });
@@ -2332,6 +2345,7 @@ async function boot() {
         APP_OP_REHEARSE_AWARD_SCRUB,
         APP_OP_REHEARSE_AWARD_RECONCILE,
         APP_OP_REHEARSE_AWARD_EXIT,
+        APP_OP_REHEARSE_AWARD_INJECT_LIE,
       },
       queries: {
         QUERY_CHAT_ROOM,
