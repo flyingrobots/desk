@@ -1,5 +1,11 @@
 # Workspace controls
 
+Desk starts on a boot screen, then an animated contour title screen. Press **Enter** to open **cosmos**, the workspace with the starfield, kittens, and prompt. `Ctrl+C` quits from any of those screens.
+
+## Open cosmos
+
+Launch paints a Bijou contour field while Desk loads the engine, agents, speech, and meshes. When boot finishes, the same field stays on the title screen with **DESK** and **Press Enter**. Other keys do nothing there. After Enter, cosmos keeps the controls on this page.
+
 ## Write a draft
 
 Press **i** to open the prompt. Use **Shift+Enter** for a new line or **Ctrl+O** if your terminal sends the same key for both Enter combinations. Press **Esc** to keep the draft and return to the workspace. **Enter** submits the prompt to the selected agent or local preview.
