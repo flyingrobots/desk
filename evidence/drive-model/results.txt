@@ -1,0 +1,11 @@
+A imported | 22 bytes | SHA-256 d00cf271739ce97dae7ba11442ec9155ca1c1f869948d5822e8554502b850148
+B external | 23 bytes | SHA-256 a46ed8c696f8e87d3684b0fe8caa3b4924d6a6b295d06b3ae193e0d24f6ea1a3
+C exported | 23 bytes | SHA-256 24e641353764dbdc72cdbc23245cc9ecf3c4071e074f647dca224357b3e39f1f
+Replay after fixture removal | audited disk calls 0
+PASS test_approved_revision_and_offline_replay
+PASS test_crash_after_publication
+PASS test_exact_bytes_and_refusals
+PASS test_occupied_even_when_identical
+PASS test_race_two_staged_exports
+PASS test_revoke_before_release
+6 model checks passed
