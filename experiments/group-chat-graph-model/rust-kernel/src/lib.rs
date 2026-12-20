@@ -13,8 +13,12 @@ pub mod admission;
 pub mod award_law;
 /// Genesis room graph bootstrap, rule installation, and deterministic ID allocator.
 pub mod bootstrap;
+/// Gate A application-witnessed presentation bridge and retry-idempotent delivery journal.
+pub mod bridge;
 /// Canonical `edict.canonical-cbor/v1` room node attachments.
 pub mod cbor_atoms;
+/// Independent `W_director` worldline, `cmd/director/*` rules, and disconnected cold replay.
+pub mod director;
 /// Typed domain and wire errors.
 pub mod error;
 /// External batch DTOs, immutable evidence records, and decision receipts.
@@ -51,9 +55,13 @@ use wasm_bindgen::prelude::*;
 use crate::ids::{hex32, worldline_bytes};
 use crate::kernel::GroupChatKernel;
 use crate::protocol::{
-    APP_OP_FORK_FROM_CUT, APP_OP_LOAD_SCENARIO, APP_OP_RESET_CURSOR, APP_OP_SEEK_CUT,
-    APP_OP_STEP_BATCH, CompareQueryVars, CutQueryVars, ForkFromCutRequest, LoadScenarioRequest,
-    QUERY_CHAT_COMPARE, SeekCutRequest, StepBatchRequest, pack_eint_bytes,
+    APP_OP_FORK_FROM_CUT, APP_OP_LOAD_SCENARIO, APP_OP_REHEARSE_AWARD_ADVANCE_TIME,
+    APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE, APP_OP_REHEARSE_AWARD_EXIT,
+    APP_OP_REHEARSE_AWARD_RECONCILE, APP_OP_REHEARSE_AWARD_SCRUB, APP_OP_REHEARSE_AWARD_START,
+    APP_OP_RESET_CURSOR, APP_OP_SEEK_CUT, APP_OP_STEP_BATCH, CompareQueryVars, CutQueryVars,
+    ForkFromCutRequest, LoadScenarioRequest, QUERY_CHAT_COMPARE, RehearseAwardDeliverRequest,
+    RehearseAwardReconcileRequest, RehearseAwardStartRequest, RehearseAwardTimeRequest,
+    SeekCutRequest, StepBatchRequest, pack_eint_bytes,
 };
 
 // Re-export native `warp-wasm` byte entry points so native tests exercise the identical ABI!
@@ -148,6 +156,49 @@ pub fn pack_app_intent_eint_bytes(
                 })?;
             pack_eint_bytes(op_id, &req)
         }
+        APP_OP_REHEARSE_AWARD_START => {
+            let req: RehearseAwardStartRequest = if json_vars.trim().is_empty() {
+                RehearseAwardStartRequest {
+                    session_id: None,
+                    due_time_ms: None,
+                    camera_policy_revision: None,
+                }
+            } else {
+                serde_json::from_str(json_vars).map_err(|e| error::KernelError::WireDecode {
+                    boundary: "RehearseAwardStartRequest",
+                    detail: e.to_string(),
+                })?
+            };
+            pack_eint_bytes(op_id, &req)
+        }
+        APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE => {
+            let req: RehearseAwardDeliverRequest = if json_vars.trim().is_empty() {
+                RehearseAwardDeliverRequest::default()
+            } else {
+                serde_json::from_str(json_vars).map_err(|e| error::KernelError::WireDecode {
+                    boundary: "RehearseAwardDeliverRequest",
+                    detail: e.to_string(),
+                })?
+            };
+            pack_eint_bytes(op_id, &req)
+        }
+        APP_OP_REHEARSE_AWARD_ADVANCE_TIME | APP_OP_REHEARSE_AWARD_SCRUB => {
+            let req: RehearseAwardTimeRequest =
+                serde_json::from_str(json_vars).map_err(|e| error::KernelError::WireDecode {
+                    boundary: "RehearseAwardTimeRequest",
+                    detail: e.to_string(),
+                })?;
+            pack_eint_bytes(op_id, &req)
+        }
+        APP_OP_REHEARSE_AWARD_RECONCILE => {
+            let req: RehearseAwardReconcileRequest =
+                serde_json::from_str(json_vars).map_err(|e| error::KernelError::WireDecode {
+                    boundary: "RehearseAwardReconcileRequest",
+                    detail: e.to_string(),
+                })?;
+            pack_eint_bytes(op_id, &req)
+        }
+        APP_OP_REHEARSE_AWARD_EXIT => pack_eint_bytes(op_id, &()),
         other => Err(error::KernelError::WireDecode {
             boundary: "op_id",
             detail: format!("unknown application op_id 0x{other:08x}"),

@@ -3,7 +3,12 @@
 // and auto-following pinned inspector explanations (§6). No `engine.js` fallback exists.
 
 import { GraphWorkbenchView, prefersReducedMotion } from "./graph-view.js";
-import { renderCompareTab, renderFootprintsTab, renderProvenanceTab } from "./inspector.js";
+import {
+  renderCompareTab,
+  renderDirectorTab,
+  renderFootprintsTab,
+  renderProvenanceTab,
+} from "./inspector.js";
 
 // Application `KernelPort::dispatch_intent` EINT operation IDs (matching `rust-kernel/src/protocol.rs`)
 const APP_OP_STEP_BATCH = 0x4341_0001;
@@ -11,6 +16,12 @@ const APP_OP_FORK_FROM_CUT = 0x4341_0002;
 const APP_OP_SEEK_CUT = 0x4341_0003;
 const APP_OP_RESET_CURSOR = 0x4341_0004;
 const APP_OP_LOAD_SCENARIO = 0x4341_0005;
+const APP_OP_REHEARSE_AWARD_START = 0x4341_000a;
+const APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE = 0x4341_000b;
+const APP_OP_REHEARSE_AWARD_ADVANCE_TIME = 0x4341_000c;
+const APP_OP_REHEARSE_AWARD_SCRUB = 0x4341_000d;
+const APP_OP_REHEARSE_AWARD_RECONCILE = 0x4341_000e;
+const APP_OP_REHEARSE_AWARD_EXIT = 0x4341_000f;
 
 // Application `KernelPort::observe` Query IDs (matching `rust-kernel/src/protocol.rs`)
 const QUERY_CHAT_ROOM = 0x4351_0001;
@@ -23,6 +34,8 @@ const QUERY_CHAT_COMPARE = 0x4351_0007;
 const QUERY_CHAT_COLD_REPLAY = 0x4351_0008;
 const QUERY_CHAT_RAW_LEDGER = 0x4351_000a;
 const QUERY_CHAT_ENGINE_CONFLICT_CONTROL = 0x4351_000b;
+const QUERY_DIRECTOR_STATE = 0x4351_000c;
+const QUERY_DIRECTOR_COLD_REPLAY = 0x4351_000d;
 
 // Tunable presentation defaults (§2 — completely independent of WASM simulation logical_time_ms!)
 export const CINEMATIC_DURATIONS_MS = {
@@ -66,6 +79,9 @@ const state = {
   footprints: null,
   provenance: null,
   comparison: null,
+  directorState: null,
+  directorColdReplay: null,
+  dispatchIntentCount: 0,
   selectedFocusId: null,
   selectedMatrixPair: null,
   selectableIds: [],
@@ -116,6 +132,7 @@ function cycleTheme() {
 
 // --- Real Echo WASM ABI calls ---
 function dispatchAppOp(opId, varsObj = null) {
+  state.dispatchIntentCount += 1;
   const jsonVars = varsObj === null ? "" : JSON.stringify(varsObj);
   const eintBytes = state.wasm.pack_app_intent_eint(opId, jsonVars);
   const respCbor = state.wasm.dispatch_intent(eintBytes);
@@ -493,6 +510,22 @@ function refreshAllFromWasm({
     focus_id: state.selectedFocusId || null,
   });
 
+  state.directorState = observeQuery(wl, QUERY_DIRECTOR_STATE);
+  if (state.directorState?.active) {
+    state.directorColdReplay = observeQuery(wl, QUERY_DIRECTOR_COLD_REPLAY);
+    const snap = state.directorState.current_cut?.snapshot;
+    if (snap?.focus && !snap.mask_winner_spoilers) {
+      state.selectedFocusId = snap.focus.lease_id;
+      state.provenance = observeQuery(wl, QUERY_CHAT_PROVENANCE, {
+        worldline_id: wl,
+        cut_index: cutIdx,
+        focus_id: state.selectedFocusId,
+      });
+    }
+  } else {
+    state.directorColdReplay = null;
+  }
+
   const branchIds = (state.history.branches || []).map((b) => b.worldline_id);
   if (!branchIds.includes(state.compareLeft)) {
     state.compareLeft = branchIds[0] || "w0";
@@ -506,6 +539,7 @@ function refreshAllFromWasm({
   });
 
   renderTopBar();
+  renderGateARehearsalBar();
   renderLeftPane();
   syncPresentationLayout({ animateInspectorSlide: true });
   renderExplanationBanner(choreo, state.activeStageProgress);
@@ -513,10 +547,65 @@ function refreshAllFromWasm({
   renderCenterGraph({ playChoreography, forceCameraReframe });
 }
 
+function renderGateARehearsalBar() {
+  const bar = document.getElementById("gate-a-rehearsal-bar");
+  const btn = document.getElementById("btn-rehearse-award");
+  const active = Boolean(state.directorState?.active);
+  if (btn) {
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  }
+  if (!bar) return;
+  bar.hidden = !active;
+  if (!active) return;
+
+  const snap = state.directorState.current_cut?.snapshot || {};
+  const phaseEl = document.getElementById("gate-a-phase-badge");
+  if (phaseEl) {
+    phaseEl.textContent = snap.reveal_phase || "pre_scene_masked";
+    phaseEl.className =
+      snap.reveal_phase === "winner_focused"
+        ? "badge badge-primary mono"
+        : snap.reveal_phase === "frozen_awaiting_evidence"
+          ? "badge badge-destructive mono"
+          : "badge mono";
+  }
+  const slider = document.getElementById("gate-a-scrub-slider");
+  if (slider && snap.playhead_ms !== undefined && document.activeElement !== slider) {
+    slider.value = String(Math.max(18500, Math.min(27000, Number(snap.playhead_ms))));
+  }
+  const readout = document.getElementById("gate-a-playhead-readout");
+  if (readout) {
+    readout.textContent = `${Number(snap.playhead_ms ?? 0).toLocaleString("en-US")} ms`;
+  }
+}
+
 function renderExplanationBanner(choreo, stageInfo = null) {
   const card = document.getElementById("deterministic-explanation-card");
   const headEl = document.getElementById("explanation-headline");
   const detEl = document.getElementById("explanation-detail");
+
+  if (state.directorState?.active) {
+    const snap = state.directorState.current_cut?.snapshot || {};
+    const phase = snap.reveal_phase;
+    if (phase === "winner_focused" && snap.focus) {
+      headEl.textContent = `Director FocusLeaseV1 committed · @${snap.focus.winner_agent_id} won (${snap.focus.lease_id})`;
+      detEl.textContent = `Committed by ${snap.focus.committed_by_rule} at playhead ${snap.focus.committed_at_playhead_ms} ms from observation ${snap.focus.consumed_observation_id}.`;
+      card.style.borderLeftColor = "var(--primary)";
+      return;
+    }
+    if (phase === "frozen_awaiting_evidence" && snap.obstruction) {
+      headEl.textContent = `Reveal Frozen at ${snap.obstruction.frozen_at_playhead_ms} ms · Awaiting ${snap.obstruction.missing_predicate}`;
+      detEl.textContent = `Cue ${snap.obstruction.cue_id} reached due time ${snap.due_time_ms} ms at director cut c${snap.obstruction.frozen_at_director_cut} without ObservedFloorAward. Winner remains masked.`;
+      card.style.borderLeftColor = "var(--destructive)";
+      return;
+    }
+    headEl.textContent = `Scene 04 Director (${snap.playhead_ms} ms · ${phase}) — outcome masked until due time & evidence`;
+    detEl.textContent = `Delivering early award evidence keeps the winning actor and lease masked across all panes until playhead_ms >= ${snap.due_time_ms} ms.`;
+    card.style.borderLeftColor = "var(--primary)";
+    return;
+  }
+
   const prog = computeProgressiveExplanation(choreo, state.decision, stageInfo);
   card.classList.toggle("is-refusal", prog.isRefusal);
   headEl.textContent = prog.headline;
@@ -1081,7 +1170,17 @@ function renderCenterGraph({ playChoreography = false, forceCameraReframe = fals
   const choreo = state.graph?.step_choreography;
   const durationMs = playChoreography ? computeAnimationDurationMs(choreo, true) : 0;
 
-  if (playChoreography && durationMs > 0 && state.graphMode === "room_state") {
+  if (state.directorState?.active) {
+    state.activeStageProgress = null;
+    state.graphView.renderDirectorControlled(
+      state.graph,
+      state.directorState.current_cut?.snapshot,
+      { forceCameraReframe }
+    );
+    updateChoreographyHud(null);
+    updateUnchangedRootCallout(null);
+    renderExplanationBanner(choreo, null);
+  } else if (playChoreography && durationMs > 0 && state.graphMode === "room_state") {
     state.graphView.playStepChoreography(
       state.graph,
       state.footprints,
@@ -1128,9 +1227,27 @@ function renderRightInspector() {
   document.getElementById("insp-tab-footprints").setAttribute("aria-selected", String(state.inspectorTab === "footprints"));
   document.getElementById("insp-tab-compare").classList.toggle("is-active", state.inspectorTab === "compare");
   document.getElementById("insp-tab-compare").setAttribute("aria-selected", String(state.inspectorTab === "compare"));
+  const dirTabEl = document.getElementById("insp-tab-director");
+  if (dirTabEl) {
+    dirTabEl.classList.toggle("is-active", state.inspectorTab === "director");
+    dirTabEl.setAttribute("aria-selected", String(state.inspectorTab === "director"));
+  }
 
   const stageContext = {
-    stageProgress: state.activeStageProgress,
+    stageProgress: state.directorState?.active && state.directorState.current_cut?.snapshot?.mask_winner_spoilers
+      ? {
+          eventClass: "bid_resolution",
+          stageIndex:
+            state.directorState.current_cut.snapshot.reveal_phase === "pre_scene_masked"
+              ? 1
+              : state.directorState.current_cut.snapshot.reveal_phase === "raw_bids_only"
+                ? 2
+                : state.directorState.current_cut.snapshot.reveal_phase === "penalty_applied_masked"
+                  ? 3
+                  : 4,
+          totalStages: 7,
+        }
+      : state.activeStageProgress,
     committedExpanded: state.committedEvidenceExpanded,
   };
   const onToggleCommittedEvidence = (isOpen) => {
@@ -1171,6 +1288,8 @@ function renderRightInspector() {
       },
       stageContext
     );
+  } else if (state.inspectorTab === "director") {
+    renderDirectorTab(container, state.directorState, state.directorColdReplay);
   } else {
     renderCompareTab(
       container,
@@ -1721,6 +1840,50 @@ function wireDomEvents() {
     state.inspectorTab = "compare";
     renderRightInspector();
   });
+  document.getElementById("insp-tab-director")?.addEventListener("click", () => {
+    setInspectorPinned(true);
+    state.inspectorTab = "director";
+    renderRightInspector();
+  });
+
+  document.getElementById("btn-rehearse-award")?.addEventListener("click", () => {
+    stopAutoplay();
+    if (state.directorState?.active) {
+      dispatchAppOp(APP_OP_REHEARSE_AWARD_EXIT);
+      state.inspectorTab = "provenance";
+    } else {
+      dispatchAppOp(APP_OP_REHEARSE_AWARD_START, {});
+      state.inspectorTab = "director";
+      state.graphMode = "room_state";
+    }
+    refreshAllFromWasm({ playChoreography: false, forceCameraReframe: true });
+  });
+  document.getElementById("btn-gate-a-deliver")?.addEventListener("click", () => {
+    dispatchAppOp(APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE, {});
+    refreshAllFromWasm({ playChoreography: false, forceCameraReframe: true });
+  });
+  document.getElementById("btn-gate-a-time-20000")?.addEventListener("click", () => {
+    dispatchAppOp(APP_OP_REHEARSE_AWARD_ADVANCE_TIME, { playhead_ms: 20000 });
+    refreshAllFromWasm({ playChoreography: false, forceCameraReframe: false });
+  });
+  document.getElementById("btn-gate-a-time-22000")?.addEventListener("click", () => {
+    dispatchAppOp(APP_OP_REHEARSE_AWARD_ADVANCE_TIME, { playhead_ms: 22000 });
+    refreshAllFromWasm({ playChoreography: false, forceCameraReframe: false });
+  });
+  document.getElementById("btn-gate-a-time-23600")?.addEventListener("click", () => {
+    dispatchAppOp(APP_OP_REHEARSE_AWARD_ADVANCE_TIME, { playhead_ms: 23600 });
+    refreshAllFromWasm({ playChoreography: false, forceCameraReframe: true });
+  });
+  document.getElementById("gate-a-scrub-slider")?.addEventListener("input", (e) => {
+    const ms = Number(e.target.value);
+    dispatchAppOp(APP_OP_REHEARSE_AWARD_SCRUB, { playhead_ms: ms });
+    refreshAllFromWasm({ playChoreography: false, forceCameraReframe: false });
+  });
+  document.getElementById("btn-gate-a-exit")?.addEventListener("click", () => {
+    dispatchAppOp(APP_OP_REHEARSE_AWARD_EXIT);
+    state.inspectorTab = "provenance";
+    refreshAllFromWasm({ playChoreography: false, forceCameraReframe: true });
+  });
 
   window.addEventListener("keydown", (e) => {
     if (!state.ready) {
@@ -1821,6 +1984,7 @@ function enableInteractiveControls() {
     "btn-compare",
     "btn-reset",
     "btn-presentation",
+    "btn-rehearse-award",
     "btn-palette",
     "composer-input",
     "composer-send",
@@ -1835,6 +1999,7 @@ function enableInteractiveControls() {
     "insp-tab-provenance",
     "insp-tab-footprints",
     "insp-tab-compare",
+    "insp-tab-director",
   ];
   for (const id of ids) {
     const el = document.getElementById(id);
@@ -1943,6 +2108,10 @@ async function boot() {
         presInspectorOpen: state.presInspectorOpen,
         selectedFocusId: state.selectedFocusId,
         isStepAnimating: Boolean(state.graphView.stepTimeline),
+        directorActive: Boolean(state.directorState?.active),
+        directorRevealPhase: state.directorState?.current_cut?.snapshot?.reveal_phase || null,
+        directorPlayheadMs: state.directorState?.current_cut?.snapshot?.playhead_ms ?? null,
+        dispatchIntentCount: state.dispatchIntentCount,
       }),
       setCinematicSpeedScale: (scale) => {
         state.cinematicSpeedScale = Number(scale);
@@ -1954,6 +2123,12 @@ async function boot() {
         APP_OP_SEEK_CUT,
         APP_OP_RESET_CURSOR,
         APP_OP_LOAD_SCENARIO,
+        APP_OP_REHEARSE_AWARD_START,
+        APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE,
+        APP_OP_REHEARSE_AWARD_ADVANCE_TIME,
+        APP_OP_REHEARSE_AWARD_SCRUB,
+        APP_OP_REHEARSE_AWARD_RECONCILE,
+        APP_OP_REHEARSE_AWARD_EXIT,
       },
       queries: {
         QUERY_CHAT_ROOM,
@@ -1966,6 +2141,8 @@ async function boot() {
         QUERY_CHAT_COLD_REPLAY,
         QUERY_CHAT_RAW_LEDGER,
         QUERY_CHAT_ENGINE_CONFLICT_CONTROL,
+        QUERY_DIRECTOR_STATE,
+        QUERY_DIRECTOR_COLD_REPLAY,
       },
       dispatchAppOp,
       observeHead,

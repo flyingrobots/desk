@@ -52,6 +52,18 @@ pub const APP_OP_PRESENT_SYNC_HORIZON: u32 = 0x4341_0007;
 pub const APP_OP_PRESENT_TAKE_CONTROL: u32 = 0x4341_0008;
 /// Host application op: exit guided presentation and restore the prior interactive session untouched.
 pub const APP_OP_PRESENT_EXIT: u32 = 0x4341_0009;
+/// Host application op: start or reset an isolated Gate A Scene 04 `"Rehearse Award"` session (`W_chat` + `W_director` + `GateABridge`).
+pub const APP_OP_REHEARSE_AWARD_START: u32 = 0x4341_000A;
+/// Host application op: export `FloorAwardV1` from `W_chat` via round selector and deliver into `W_director`.
+pub const APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE: u32 = 0x4341_000B;
+/// Host application op: advance `W_director` integer presentation playhead (`cmd/director/advance_time`).
+pub const APP_OP_REHEARSE_AWARD_ADVANCE_TIME: u32 = 0x4341_000C;
+/// Host application op: scrub `W_director` inspection cursor to a historical playhead without mutating `W_chat` or re-running effects.
+pub const APP_OP_REHEARSE_AWARD_SCRUB: u32 = 0x4341_000D;
+/// Host application op: reconcile an interrupted (`PendingAck`) bridge action by `action_id`.
+pub const APP_OP_REHEARSE_AWARD_RECONCILE: u32 = 0x4341_000E;
+/// Host application op: exit `"Rehearse Award"` mode, leaving interactive `ChatUniverse` untouched.
+pub const APP_OP_REHEARSE_AWARD_EXIT: u32 = 0x4341_000F;
 
 // --- Application-level `KernelPort::observe` Query IDs (`ObservationProjection::Query`) ---
 
@@ -75,6 +87,10 @@ pub const QUERY_CHAT_COLD_REPLAY: u32 = 0x4351_0008;
 pub const QUERY_CHAT_RAW_LEDGER: u32 = 0x4351_000A;
 /// Query `chat.engine_conflict_control`: runs two overlapping `OP_RECORD_BID` envelopes through Echo's native scheduler on an isolated scratch state and returns `FootprintConflict` + `blocked_by`.
 pub const QUERY_CHAT_ENGINE_CONFLICT_CONTROL: u32 = 0x4351_000B;
+/// Query `director.state`: returns active Gate A `W_director` state, commits, spoiler-mask posture, and bridge journal.
+pub const QUERY_DIRECTOR_STATE: u32 = 0x4351_000C;
+/// Query `director.cold_replay`: runs disconnected `W_director` cold replay with `W_chat` access disabled.
+pub const QUERY_DIRECTOR_COLD_REPLAY: u32 = 0x4351_000D;
 
 /// Encodes `vars` as canonical CBOR and wraps it in an EINT v1 byte envelope.
 ///
@@ -467,4 +483,41 @@ pub struct CompareQueryVars {
     pub left_worldline_id: String,
     /// Right worldline ID.
     pub right_worldline_id: String,
+}
+
+/// Request payload for `APP_OP_REHEARSE_AWARD_START`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RehearseAwardStartRequest {
+    /// Optional session identifier (defaults to `"gate-a-session-1"`).
+    pub session_id: Option<String>,
+    /// Optional custom due timestamp in integer presentation milliseconds (defaults to `23,600` ms).
+    pub due_time_ms: Option<u64>,
+    /// Optional camera policy revision (defaults to `1`).
+    pub camera_policy_revision: Option<u32>,
+}
+
+/// Request payload for `APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RehearseAwardDeliverRequest {
+    /// Optional action index (defaults to `0`).
+    pub action_index: Option<u32>,
+    /// Optional request ID (defaults to `"req-scene-04-award"`).
+    pub request_id: Option<String>,
+    /// When `true`, simulates interruption between `W_director` commit and bridge acknowledgment (`PendingAck`).
+    #[serde(default)]
+    pub interrupt_before_ack: bool,
+}
+
+/// Request payload for `APP_OP_REHEARSE_AWARD_ADVANCE_TIME` and `APP_OP_REHEARSE_AWARD_SCRUB`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RehearseAwardTimeRequest {
+    /// Target presentation playhead timestamp in integer milliseconds.
+    pub playhead_ms: u64,
+}
+
+/// Request payload for `APP_OP_REHEARSE_AWARD_RECONCILE`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RehearseAwardReconcileRequest {
+    /// Stable `action_id` to reconcile against `W_director`'s committed state.
+    pub action_id: String,
 }

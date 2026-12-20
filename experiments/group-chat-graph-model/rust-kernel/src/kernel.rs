@@ -10,21 +10,156 @@ use echo_wasm_abi::kernel_port::{
     SnapshotObservation, WorkState, WorldlineId, WorldlineTick, error_codes,
 };
 
+use crate::award_law::warp_state_root;
+use crate::bridge::GateABridge;
+use crate::director::{DirectorConfigV1, DirectorUniverse};
 use crate::error::KernelError;
 use crate::fixtures::{
-    build_duplicate_bid_control_universe, build_empty_universe, build_wallet_walkthrough_universe,
+    build_duplicate_bid_control_universe, build_empty_universe,
+    build_scene_04_rehearsal_chat_universe, build_wallet_walkthrough_universe,
 };
 use crate::history::ChatUniverse;
 use crate::ids::{domain_hash, worldline_bytes};
 use crate::observation::evaluate_query_bytes;
 use crate::protocol::{
-    APP_OP_FORK_FROM_CUT, APP_OP_LOAD_SCENARIO, APP_OP_RESET_CURSOR, APP_OP_SEEK_CUT,
-    APP_OP_STEP_BATCH, ForkFromCutRequest, LoadScenarioRequest, SeekCutRequest, StepBatchRequest,
+    APP_OP_FORK_FROM_CUT, APP_OP_LOAD_SCENARIO, APP_OP_REHEARSE_AWARD_ADVANCE_TIME,
+    APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE, APP_OP_REHEARSE_AWARD_EXIT,
+    APP_OP_REHEARSE_AWARD_RECONCILE, APP_OP_REHEARSE_AWARD_SCRUB, APP_OP_REHEARSE_AWARD_START,
+    APP_OP_RESET_CURSOR, APP_OP_SEEK_CUT, APP_OP_STEP_BATCH, ForkFromCutRequest,
+    LoadScenarioRequest, QUERY_DIRECTOR_COLD_REPLAY, QUERY_DIRECTOR_STATE,
+    RehearseAwardDeliverRequest, RehearseAwardReconcileRequest, RehearseAwardStartRequest,
+    RehearseAwardTimeRequest, SeekCutRequest, StepBatchRequest,
 };
+
+/// Isolated Gate A rehearsal session owning its own `W_chat` subject, `W_director` worldline,
+/// and journaled `GateABridge` without touching the user's interactive `ChatUniverse`.
+pub struct GateARehearsalSession {
+    /// Subject `W_chat` universe stepped through Scene 04's Round 3 resolution (`w0@c16`).
+    pub subject_chat: ChatUniverse,
+    /// Independent `W_director` universe.
+    pub director: DirectorUniverse,
+    /// Journaled application-witnessed courier bridge.
+    pub bridge: GateABridge,
+}
+
+impl GateARehearsalSession {
+    /// Starts an isolated Scene 04 rehearsal session.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KernelError`] if subject or director bootstrap fails.
+    pub fn start(req: &RehearseAwardStartRequest) -> Result<Self, KernelError> {
+        let subject_chat = build_scene_04_rehearsal_chat_universe()?;
+        let genesis_root = warp_state_root(
+            subject_chat.branches["w0"].frontier_state.initial_state(),
+        )
+        .map_err(|e| KernelError::EngineFailure {
+            stage: "GateARehearsalSession::subject_genesis_root",
+            detail: e.to_string(),
+        })?;
+        let session_id = req
+            .session_id
+            .clone()
+            .unwrap_or_else(|| "gate-a-session-1".to_owned());
+        let mut cfg = DirectorConfigV1::scene_04_default(&session_id, genesis_root);
+        if let Some(due) = req.due_time_ms {
+            cfg.due_time_ms = due;
+        }
+        if let Some(rev) = req.camera_policy_revision {
+            cfg.pointer_policy.camera_policy_revision = rev;
+        }
+        let bridge = GateABridge::new(&cfg.session_id, &cfg.show_revision);
+        let director = DirectorUniverse::new(cfg)?;
+        Ok(Self {
+            subject_chat,
+            director,
+            bridge,
+        })
+    }
+
+    /// Exports the selected floor award from `W_chat` (releasing all subject borrows!) and delivers
+    /// the owned canonical bytes into `W_director`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AbiError`] if the bridge rejects or halts.
+    pub fn deliver_evidence(&mut self, req: &RehearseAwardDeliverRequest) -> Result<(), AbiError> {
+        let action_index = req.action_index.unwrap_or(0);
+        let request_id = req
+            .request_id
+            .clone()
+            .unwrap_or_else(|| "req-scene-04-award".to_owned());
+
+        // Borrow of `self.subject_chat` is confined strictly to this block and dropped before `W_director` dispatch!
+        let (resolved_cut, owned_bytes) = {
+            let (cut_idx, _env, bytes) = self
+                .bridge
+                .export_award_from_subject(
+                    &self.subject_chat,
+                    &self.director.config,
+                    action_index,
+                    &request_id,
+                    None,
+                )
+                .map_err(|e| AbiError {
+                    code: error_codes::INVALID_PAYLOAD,
+                    message: e.to_string(),
+                })?;
+            (cut_idx, bytes)
+        };
+
+        self.bridge
+            .deliver_bound_award_to_director(
+                &mut self.director,
+                Some(resolved_cut),
+                &owned_bytes,
+                req.interrupt_before_ack,
+            )
+            .map_err(|e| AbiError {
+                code: error_codes::ENGINE_ERROR,
+                message: e.to_string(),
+            })?;
+        Ok(())
+    }
+
+    /// Serializes the active Gate A rehearsal state for `QUERY_DIRECTOR_STATE`.
+    #[must_use]
+    pub fn to_state_json(&self) -> serde_json::Value {
+        let cur = self.director.current_cut();
+        let tip = self.director.tip_cut();
+        let subject_tip = self.subject_chat.branches["w0"]
+            .cuts
+            .last()
+            .map(|c| &c.decision);
+        serde_json::json!({
+            "active": true,
+            "provenance_posture": "application_witnessed",
+            "session_id": self.director.config.session_id,
+            "show_revision": self.director.config.show_revision,
+            "director_worldline_id": self.director.config.director_worldline_id,
+            "director_warp_id_hex": hex::encode(self.director.warp_id.0),
+            "subject_warp_id_hex": hex::encode(self.subject_chat.warp_id.0),
+            "cursor_cut_index": self.director.cursor_cut_index,
+            "tip_cut_index": self.director.cuts.len().saturating_sub(1),
+            "current_cut": cur,
+            "tip_cut": tip,
+            "director_cuts": self.director.cuts,
+            "recorded_inputs": self.director.recorded_inputs,
+            "bridge": {
+                "grants": self.bridge.grants,
+                "halted_reason": self.bridge.halted_reason,
+                "journal": self.bridge.journal,
+                "actions": self.bridge.actions,
+            },
+            "subject_award_cut": subject_tip,
+        })
+    }
+}
 
 /// Application kernel installed into `warp-wasm` via `warp_wasm::install_kernel` (§1, §7).
 pub struct GroupChatKernel {
-    universe: ChatUniverse,
+    interactive_universe: ChatUniverse,
+    rehearsal: Option<GateARehearsalSession>,
     dispatch_generation: u64,
     registry: RegistryInfo,
 }
@@ -42,28 +177,39 @@ impl GroupChatKernel {
             _ => build_wallet_walkthrough_universe()?,
         };
         Ok(Self {
-            universe,
+            interactive_universe: universe,
+            rehearsal: None,
             dispatch_generation: 0,
             registry: RegistryInfo {
                 codec_id: Some("cbor-canonical-v1".to_owned()),
                 registry_version: Some("1".to_owned()),
                 schema_sha256_hex: Some(hex::encode(domain_hash(
                     "desk:exp:group-chat-schema:v1",
-                    &[b"cmd/chat/*"],
+                    &[b"cmd/chat/*", b"cmd/director/*"],
                 ))),
                 abi_version: ABI_VERSION,
             },
         })
     }
 
-    /// Borrows the underlying [`ChatUniverse`] for native Rust differential tests.
+    /// Borrows the active [`ChatUniverse`] (rehearsal subject when Gate A rehearsal is active, else interactive).
     #[must_use]
-    pub const fn universe(&self) -> &ChatUniverse {
-        &self.universe
+    pub fn universe(&self) -> &ChatUniverse {
+        self.rehearsal
+            .as_ref()
+            .map_or(&self.interactive_universe, |r| &r.subject_chat)
+    }
+
+    fn active_universe_mut(&mut self) -> &mut ChatUniverse {
+        if let Some(r) = &mut self.rehearsal {
+            &mut r.subject_chat
+        } else {
+            &mut self.interactive_universe
+        }
     }
 
     fn resolve_worldline_name(&self, abi_wl: &WorldlineId) -> Option<String> {
-        for name in self.universe.branches.keys() {
+        for name in self.universe().branches.keys() {
             if &worldline_bytes(name) == abi_wl.as_bytes() {
                 return Some(name.clone());
             }
@@ -119,7 +265,7 @@ impl KernelPort for GroupChatKernel {
                         code: error_codes::INVALID_PAYLOAD,
                         message: format!("invalid StepBatchRequest: {err}"),
                     })?;
-                self.universe
+                self.active_universe_mut()
                     .step_batch(req.batch, true)
                     .map_err(|e| Self::map_err(&e))?;
             }
@@ -129,7 +275,7 @@ impl KernelPort for GroupChatKernel {
                         code: error_codes::INVALID_PAYLOAD,
                         message: format!("invalid ForkFromCutRequest: {err}"),
                     })?;
-                self.universe
+                self.active_universe_mut()
                     .fork_from_cut(
                         &req.parent_worldline_id,
                         req.parent_cut_index,
@@ -144,12 +290,12 @@ impl KernelPort for GroupChatKernel {
                         code: error_codes::INVALID_PAYLOAD,
                         message: format!("invalid SeekCutRequest: {err}"),
                     })?;
-                self.universe
+                self.active_universe_mut()
                     .seek_cut(&req.worldline_id, req.cut_index)
                     .map_err(|e| Self::map_err(&e))?;
             }
             APP_OP_RESET_CURSOR => {
-                self.universe.reset_cursor_to_genesis();
+                self.active_universe_mut().reset_cursor_to_genesis();
             }
             APP_OP_LOAD_SCENARIO => {
                 let req: LoadScenarioRequest =
@@ -157,13 +303,82 @@ impl KernelPort for GroupChatKernel {
                         code: error_codes::INVALID_PAYLOAD,
                         message: format!("invalid LoadScenarioRequest: {err}"),
                     })?;
-                self.universe = match req.scenario.as_str() {
+                self.rehearsal = None;
+                self.interactive_universe = match req.scenario.as_str() {
                     "empty" => build_empty_universe().map_err(|e| Self::map_err(&e))?,
                     "duplicate_bid_control" => {
                         build_duplicate_bid_control_universe().map_err(|e| Self::map_err(&e))?
                     }
                     _ => build_wallet_walkthrough_universe().map_err(|e| Self::map_err(&e))?,
                 };
+            }
+            APP_OP_REHEARSE_AWARD_START => {
+                let req: RehearseAwardStartRequest =
+                    echo_wasm_abi::decode_cbor(vars_bytes).map_err(|err| AbiError {
+                        code: error_codes::INVALID_PAYLOAD,
+                        message: format!("invalid RehearseAwardStartRequest: {err}"),
+                    })?;
+                let session =
+                    GateARehearsalSession::start(&req).map_err(|e| Self::map_err(&e))?;
+                self.rehearsal = Some(session);
+            }
+            APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE => {
+                let req: RehearseAwardDeliverRequest =
+                    echo_wasm_abi::decode_cbor(vars_bytes).map_err(|err| AbiError {
+                        code: error_codes::INVALID_PAYLOAD,
+                        message: format!("invalid RehearseAwardDeliverRequest: {err}"),
+                    })?;
+                let reh = self.rehearsal.as_mut().ok_or_else(|| AbiError {
+                    code: error_codes::INVALID_INTENT,
+                    message: "Gate A rehearsal session is not active".to_owned(),
+                })?;
+                reh.deliver_evidence(&req)?;
+            }
+            APP_OP_REHEARSE_AWARD_ADVANCE_TIME => {
+                let req: RehearseAwardTimeRequest =
+                    echo_wasm_abi::decode_cbor(vars_bytes).map_err(|err| AbiError {
+                        code: error_codes::INVALID_PAYLOAD,
+                        message: format!("invalid RehearseAwardTimeRequest: {err}"),
+                    })?;
+                let reh = self.rehearsal.as_mut().ok_or_else(|| AbiError {
+                    code: error_codes::INVALID_INTENT,
+                    message: "Gate A rehearsal session is not active".to_owned(),
+                })?;
+                reh.director
+                    .advance_playhead_ms(req.playhead_ms)
+                    .map_err(|e| Self::map_err(&e))?;
+            }
+            APP_OP_REHEARSE_AWARD_SCRUB => {
+                let req: RehearseAwardTimeRequest =
+                    echo_wasm_abi::decode_cbor(vars_bytes).map_err(|err| AbiError {
+                        code: error_codes::INVALID_PAYLOAD,
+                        message: format!("invalid RehearseAwardTimeRequest: {err}"),
+                    })?;
+                let reh = self.rehearsal.as_mut().ok_or_else(|| AbiError {
+                    code: error_codes::INVALID_INTENT,
+                    message: "Gate A rehearsal session is not active".to_owned(),
+                })?;
+                let _ = reh.director.select_cut_for_playhead(req.playhead_ms);
+            }
+            APP_OP_REHEARSE_AWARD_RECONCILE => {
+                let req: RehearseAwardReconcileRequest =
+                    echo_wasm_abi::decode_cbor(vars_bytes).map_err(|err| AbiError {
+                        code: error_codes::INVALID_PAYLOAD,
+                        message: format!("invalid RehearseAwardReconcileRequest: {err}"),
+                    })?;
+                let reh = self.rehearsal.as_mut().ok_or_else(|| AbiError {
+                    code: error_codes::INVALID_INTENT,
+                    message: "Gate A rehearsal session is not active".to_owned(),
+                })?;
+                reh.bridge
+                    .reconcile_interrupted_action(&reh.director, &req.action_id)
+                    .map_err(|e| AbiError {
+                        code: error_codes::ENGINE_ERROR,
+                        message: e.to_string(),
+                    })?;
+            }
+            APP_OP_REHEARSE_AWARD_EXIT => {
+                self.rehearsal = None;
             }
             other => {
                 return Err(AbiError {
@@ -191,11 +406,11 @@ impl KernelPort for GroupChatKernel {
     }
 
     fn observe(&self, request: echo_wasm_abi::kernel_port::ObservationRequest) -> Result<ObservationArtifact, AbiError> {
+        let active_u = self.universe();
         let wl_name = self
             .resolve_worldline_name(&request.coordinate.worldline_id)
-            .unwrap_or_else(|| self.universe.cursor.0.clone());
-        let branch = self
-            .universe
+            .unwrap_or_else(|| active_u.cursor.0.clone());
+        let branch = active_u
             .branches
             .get(&wl_name)
             .ok_or_else(|| AbiError {
@@ -205,8 +420,8 @@ impl KernelPort for GroupChatKernel {
 
         let cut_index = match request.coordinate.at {
             ObservationAt::Frontier => {
-                if wl_name == self.universe.cursor.0 {
-                    self.universe.cursor.1
+                if wl_name == active_u.cursor.0 {
+                    active_u.cursor.1
                 } else {
                     branch.cuts.len().saturating_sub(1)
                 }
@@ -300,8 +515,34 @@ impl KernelPort for GroupChatKernel {
                     vars_bytes,
                 },
             ) => {
-                let data = evaluate_query_bytes(&self.universe, *query_id, vars_bytes)
-                    .map_err(|e| Self::map_err(&e))?;
+                let data = match *query_id {
+                    QUERY_DIRECTOR_STATE => {
+                        let val = self.rehearsal.as_ref().map_or_else(
+                            || serde_json::json!({ "active": false }),
+                            GateARehearsalSession::to_state_json,
+                        );
+                        serde_json::to_vec(&val).map_err(|e| AbiError {
+                            code: error_codes::CODEC_ERROR,
+                            message: e.to_string(),
+                        })?
+                    }
+                    QUERY_DIRECTOR_COLD_REPLAY => {
+                        let reh = self.rehearsal.as_ref().ok_or_else(|| AbiError {
+                            code: error_codes::INVALID_INTENT,
+                            message: "Gate A rehearsal session is not active".to_owned(),
+                        })?;
+                        let rep = reh
+                            .director
+                            .cold_replay_disconnected()
+                            .map_err(|e| Self::map_err(&e))?;
+                        serde_json::to_vec(&rep).map_err(|e| AbiError {
+                            code: error_codes::CODEC_ERROR,
+                            message: e.to_string(),
+                        })?
+                    }
+                    _ => evaluate_query_bytes(active_u, *query_id, vars_bytes)
+                        .map_err(|e| Self::map_err(&e))?,
+                };
                 let vars_digest = echo_wasm_abi::query_vars_digest_v1(vars_bytes);
                 let basis_digest = domain_hash(
                     "desk:exp:query-basis:v1",
