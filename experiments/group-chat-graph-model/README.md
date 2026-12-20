@@ -31,14 +31,29 @@ _Table 1. `Makefile` targets._
 
 | Feature | Behavior & Controls |
 | --- | --- |
-| **Persistent Camera** | Defaults to **Follow Activity** (bounded readable zoom `0.74x–1.18x`, generous padding, hysteresis, collapsible/sliding transcript window). Any manual wheel/drag pan enters **Free Camera**; press `g` (or click **Resume Following**) to re-engage, or choose **Fit World**. |
+| **Persistent Camera** | Defaults to **Follow Activity** (bounded readable zoom `0.74x–1.18x`, generous padding, hysteresis, collapsible/sliding transcript window, auto-following selected child branch tips). Any manual wheel/drag pan enters **Free Camera**; press `g` (or click **Resume Following**) to re-engage, or choose **Fit World** (`0.05x–2.6x` unclamped). |
+| **Context-Sensitive `Step →` (`l`)** | Advances recorded history on historical cuts; advances directly to the next scheduled transition (`Debounce`, `Start Gen`, `Resolve Bids`) at a live tip; explains pending external work (`Awaiting @agent reply` / `Awaiting N bids`) with a one-click **Deliver [Fixture]** button alongside `Step: Timeout`; and disables cleanly when the room is `Idle`. |
 | **Slow Motion on Contention** | Four playback modes: **Cinematic** (`400 ms` routine, `800 ms` message append, `1,200 ms` round open, `2,500 ms` parallel bid commit & human interruption, `3,000 ms` bid resolution, stale refusal & branch divergence), **Normal** (`520 ms`), **Instant** (`0 ms`), and **Manual**. Playback speed is strictly independent of simulation `logical_time_ms`. |
-| **Parallel Bidding & Footprint Matrix** | Choreographs 7 stages (submissions -> `R/R` shared reads -> write targets -> N×N matrix -> independent winners -> transaction commit -> `TickReceipt`). Matrix distinguishes `Shared Reads (R/R)`, `R/W Conflict`, `W/W Conflict`, `Independent`, and `Unavailable`; clicking any cell reveals intersecting resources and declared vs. observed accesses. Includes the **Negative Control · Competing Slot Bids** scenario. |
+| **Parallel Bidding & 3-Property Matrix** | Choreographs 7 stages (submissions -> `R/R` shared reads -> write targets -> N×N matrix -> independent winners -> transaction commit -> `TickReceipt`). Every pair reports three explicit properties (**Shared reads**, **Conflicting accesses**, **Independent**) plus intersecting resources and declared vs. observed accesses. Includes the **Negative Control · Competing Slot Bids** scenario. |
 | **On-Graph Floor Arbitration** | Animates the last-2 recency window, traces authorship edges, ticks penalized scores down (`95 -> 75`), reveals the escalating threshold (`70 / 85 / 100`), retires the round/slots, and materializes the winning `FloorLease`. |
 | **Cancellation Centerpiece** | Choreographs epoch advancement (`5 -> 6`), lease/invocation revocation (preserving historical evidence), late completion arrival, expected-vs-actual epoch gate rejection, and holds on **"The history advanced. The room didn't change."** |
 | **Follow the Explanation & Pin** | Automatically switches the inspector to match the active stage during autoplay unless pinned manually via **Auto-Follow / Pinned** or by clicking any entity/tab/matrix cell. Includes a deterministic structured explanation banner (no LLM). |
 
 _Table 2. Interactive debugging controls._
+
+## Rust Observation Projection Contracts
+
+All semantic projections are constructed in Rust (`KernelPort::observe`) with explicit machine-verified contracts rather than ad-hoc JavaScript traversals:
+
+| Projection | Preserved Domain & Verified Invariant |
+| --- | --- |
+| **Room (`room_state.contract`)** | Committed WARP room state at `cut_id` (cyclic `next`/`prev` transcript index legal) with external candidate submissions rendered strictly as an overlay. |
+| **Evidence (`causal_evidence.contract`)** | Strictly acyclic topological DAG materializing **100% of in-scope ledger records** up to `cut_index` (observations, requests, open/resolved rounds & bids, awards, leases, invocations, messages, and refused/displaced attempts — including expired, interrupted, and retired-on-fork work without survivorship bias). Verifies `dag_counts == ledger_counts` and `unaccounted_entities.is_empty()`. |
+| **Worldline History (`worldline_history.contract`)** | Strictly acyclic tree projected onto fork-tree DFS horizontal Git-style swimlanes with collapsible degree-2 linear stretches (`History: Compact` / `History: All Cuts`) so nested branches appear directly beneath their parent cut. |
+| **Branch Comparison (`QUERY_CHAT_COMPARE`)** | Separates child branch activation onto its own `Activation` row and compares post-ancestor conversational event sequences independently, preserving each branch's exact original `cut_id` coordinates (`first_changed_input_point`, `first_changed_decision_point`). |
+| **Footprints (`footprints.contract`)** | Pairwise independence derived directly from declared and `RuleExecutor::observed` resource sets (`Shared reads`, `Conflicting accesses`, `Independent`). |
+
+_Table 3. Semantic observation projection contracts._
 
 ## Architecture & Intentionally Unsupported `KernelPort` Methods
 
@@ -51,4 +66,4 @@ _Table 2. Interactive debugging controls._
 | `compare_settlement` / `plan_settlement` / `settle_strand` | Unsupported (`UNSUPPORTED_CAPABILITY`); worldlines are compared read-only via `QUERY_CHAT_COMPARE`. |
 | `execute_control` (`dispatch_control_intent_trusted`) | Unsupported (`UNSUPPORTED_CAPABILITY`); synchronous deterministic stepping occurs inside `GroupChatKernel::dispatch_intent`. |
 
-_Table 3. Optional `KernelPort` methods left unimplemented._
+_Table 4. Optional `KernelPort` methods left unimplemented._

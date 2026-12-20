@@ -855,9 +855,13 @@
           <button id="btn-prev" data-testid="btn-prev" class="btn" type="button" disabled title="Previous cut (h or Left Arrow)">
             ← Back <kbd>h</kbd>
           </button>
-          <button id="btn-next" data-testid="btn-next" class="btn btn-primary" type="button" disabled title="Next cut (l or Right Arrow)">
+          <button id="btn-next" data-testid="btn-next" class="btn btn-primary" type="button" disabled title="Next cut or next scheduled event (l or Right Arrow)">
             Step → <kbd>l</kbd>
           </button>
+          <button id="btn-quick-deliver" data-testid="btn-quick-deliver" class="btn" type="button" hidden title="Deliver pending synthetic agent fixture at live tip">
+            Deliver Fixture
+          </button>
+          <span id="pending-step-status" data-testid="pending-step-status" class="badge" hidden></span>
 
           <label for="playback-mode-select" class="brand-subtitle">Pacing</label>
           <select id="playback-mode-select" data-testid="playback-mode-select" class="select-input" aria-label="Playback pacing mode" disabled>
