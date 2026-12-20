@@ -196,6 +196,7 @@ async function main() {
     gate1: {},
     differential_parity: {},
     cinematic_invariants: {},
+    projection_contracts_and_multiverse: {},
     case13_ui: {},
   };
 
@@ -634,6 +635,220 @@ async function main() {
         fullPage: false,
       });
 
+      // 3h. Projection Contracts, 3-Property Matrix, Context-Sensitive Step, Complete Evidence DAG,
+      //     Fixed Branch Comparison (w3 vs w4), & Worldline History Swimlanes + Unclamped Fit World
+      await page.selectOption('[data-testid="theme-select"]', "dark");
+      await page.selectOption('[data-testid="playback-mode-select"]', "instant");
+
+      // (i) 3-Property Footprint Matrix at w0@c15 (zero ambiguous "Disjoint" wording)
+      await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.seekCut("w0", 15, false));
+      await page.click('[data-testid="insp-tab-footprints"]');
+      const matrixTextAt15 = await page.textContent('[data-testid="footprint-matrix-box"]');
+      assert.equal(
+        matrixTextAt15.includes("Disjoint"),
+        false,
+        "Footprint matrix must not label shared-read pairs as Disjoint"
+      );
+      await page.locator(".matrix-cell-btn.cls-shared_reads").first().click();
+      const threePropsText = await page.textContent('[data-testid="matrix-three-properties"]');
+      assert.ok(
+        threePropsText.includes("Shared reads") &&
+          threePropsText.includes("Yes") &&
+          threePropsText.includes("Conflicting accesses") &&
+          threePropsText.includes("None") &&
+          threePropsText.includes("Independent"),
+        `Expected 3-property independence breakdown, got: ${threePropsText}`
+      );
+
+      // (ii) Idle room disables Step → with clear explanation
+      await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.seekCut("w0", 32, false));
+      const idleStepCheck = await page.evaluate(() => ({
+        disabled: document.querySelector('[data-testid="btn-next"]').disabled,
+        mode: document.querySelector('[data-testid="btn-next"]').getAttribute("data-step-mode"),
+        status: document.querySelector('[data-testid="pending-step-status"]').textContent,
+      }));
+      assert.equal(idleStepCheck.disabled, true, "Step button must be disabled when room is Idle at live tip");
+      assert.equal(idleStepCheck.mode, "idle");
+      assert.ok(idleStepCheck.status.includes("Idle"));
+
+      // (iii) Reproduce Multiverse Crime Scene (w0@c17 -> w3 -> interrupt -> w4 expire vs w3 complete)
+      //       using ONLY the composer, Fork, context-sensitive Step →, and top-bar Quick Deliver!
+      await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.seekCut("w0", 17, false));
+      await page.fill('[data-testid="composer-input"]', "@local @codex @local check the rack 🎛️");
+      await page.click('[data-testid="composer-send"]'); // forks w3 (c18 activation + c19 human post -> debouncing)
+
+      const w3DebounceMode = await page.getAttribute('[data-testid="btn-next"]', "data-step-mode");
+      assert.equal(w3DebounceMode, "scheduled", "Step must enable scheduled debounce advancement at live tip");
+      await page.click('[data-testid="btn-next"]'); // w3@c20: direct grant @local -> typing
+      await page.click('[data-testid="btn-next"]'); // w3@c21: start generation @local -> generating
+
+      // Interrupt @local mid-generation on w3!
+      await page.fill('[data-testid="composer-input"]', "Hold on — check bench power strip first");
+      await page.click('[data-testid="composer-send"]'); // w3@c22: human interrupt -> debouncing
+      await page.click('[data-testid="btn-next"]'); // w3@c23: re-grant @local -> typing
+      await page.click('[data-testid="btn-next"]'); // w3@c24: start generation @local -> generating
+
+      const awaitingAtC24 = await page.evaluate(() => ({
+        mode: document.querySelector('[data-testid="btn-next"]').getAttribute("data-step-mode"),
+        nextDisabled: document.querySelector('[data-testid="btn-next"]').disabled,
+        quickVisible: !document.querySelector('[data-testid="btn-quick-deliver"]').hidden,
+        quickText: document.querySelector('[data-testid="btn-quick-deliver"]').textContent,
+        statusText: document.querySelector('[data-testid="pending-step-status"]').textContent,
+      }));
+      assert.equal(awaitingAtC24.mode, "awaiting_external");
+      assert.equal(awaitingAtC24.nextDisabled, false);
+      assert.equal(awaitingAtC24.quickVisible, true);
+      assert.ok(awaitingAtC24.quickText.includes("Deliver @local Reply"));
+      assert.ok(awaitingAtC24.statusText.includes("Awaiting @local reply"));
+
+      // Fork w4 from w3@c24 and expire @local's generation via context-sensitive Step →!
+      await page.click('[data-testid="btn-fork"]'); // w4@c25 (branch activation)
+      await page.click('[data-testid="btn-next"]'); // w4@c26 (@local generation expires!)
+
+      const w4AfterExpire = await page.evaluate(() => window.__ECHO_CHAT_DEBUG__.getStateSummary());
+      assert.equal(w4AfterExpire.cutId, "w4@c26");
+
+      // Return to w3@c24 and let @local complete via Quick Deliver, then advance to @codex generating (w3@c27)
+      await page.selectOption('[data-testid="worldline-select"]', "w3");
+      await page.click('[data-testid="btn-quick-deliver"]'); // w3@c25: @local publishes m8!
+      await page.click('[data-testid="btn-next"]'); // w3@c26: grant @codex
+      await page.click('[data-testid="btn-next"]'); // w3@c27: @codex generating
+
+      // (iv) Switch to w4@c26 and verify 100% Ledger Coverage in Evidence DAG (16/16 obs, 5/5 awards, 7/7 inv)
+      await page.selectOption('[data-testid="worldline-select"]', "w4");
+      await page.click('[data-testid="graph-tab-evidence"]');
+      const w4DagContract = await page.evaluate(() => {
+        const dbg = window.__ECHO_CHAT_DEBUG__;
+        const g = dbg.observeQuery("w4", dbg.queries.QUERY_CHAT_GRAPH, {
+          worldline_id: "w4",
+          cut_index: 26,
+        });
+        return {
+          contract: g.causal_evidence.contract,
+          badgeText: document.getElementById("graph-structure-badge").textContent,
+          renderedNodeCount: document.querySelectorAll("#graph-svg g.graph-node").length,
+        };
+      });
+      assert.equal(w4DagContract.contract.acyclic_verified, true);
+      assert.equal(w4DagContract.contract.complete_coverage_verified, true);
+      assert.deepEqual(w4DagContract.contract.unaccounted_entities, []);
+      assert.equal(w4DagContract.contract.ledger_counts.observations, 16);
+      assert.equal(w4DagContract.contract.dag_counts.observations, 16);
+      assert.equal(w4DagContract.contract.ledger_counts.awards, 5);
+      assert.equal(w4DagContract.contract.dag_counts.awards, 5);
+      assert.equal(w4DagContract.contract.ledger_counts.invocations, 7);
+      assert.equal(w4DagContract.contract.dag_counts.invocations, 7);
+      assert.ok(w4DagContract.badgeText.includes("Obs 16/16 · Awards 5/5 · Inv 7/7"));
+
+      // Fit full Evidence DAG so every chain is cleanly visible in screenshot
+      await page.click('[data-testid="cam-mode-fit"]');
+      await page.screenshot({
+        path: path.join(screenshotsDir, "04-complete-evidence-dag-w4c26.png"),
+        fullPage: false,
+      });
+
+      // Switch to Worldline History swimlanes BEFORE verifying compare + history screenshots
+      assert.equal(
+        await page.textContent('[data-testid="btn-toggle-older-msgs"]'),
+        "Window: Sliding"
+      );
+
+      // (v) Verify Fixed Branch Comparison (w3 vs w4): First Changed Input must be w3@c25 vs w4@c26!
+      await page.click('[data-testid="graph-tab-room"]');
+      await page.click('[data-testid="cam-mode-follow"]');
+      await page.click('[data-testid="insp-tab-compare"]');
+      await page.selectOption('[data-testid="cmp-left-select"]', "w3");
+      await page.selectOption('[data-testid="cmp-right-select"]', "w4");
+      const compareSummaryText = await page.textContent('[data-testid="cmp-first-input"]');
+      assert.ok(
+        compareSummaryText.includes("w3@c25") && compareSummaryText.includes("w4@c26"),
+        `Expected First Changed Input to align w3@c25 vs w4@c26, got: ${compareSummaryText}`
+      );
+      const alignedTableText = await page.textContent('[data-testid="cmp-aligned-table"]');
+      assert.ok(
+        alignedTableText.includes("Activation") && alignedTableText.includes("Event +1"),
+        "Aligned comparison table must isolate Branch Activation from Event +1"
+      );
+      await page.screenshot({
+        path: path.join(screenshotsDir, "05-multiverse-compare-w3-vs-w4.png"),
+        fullPage: false,
+      });
+
+      // (vi) Verify Git-Style Worldline History Swimlanes, History: Compact toggle, Unclamped Fit World, & Child-Tip Camera Follow
+      await page.click('[data-testid="graph-tab-history"]');
+      assert.equal(
+        await page.textContent('[data-testid="btn-toggle-older-msgs"]'),
+        "History: Compact",
+        "Worldline History tab must expose History: Compact toggle label"
+      );
+      await page.click('[data-testid="cam-mode-fit"]');
+      const historySwimlaneCheck = await page.evaluate(() => {
+        const lanes = Array.from(document.querySelectorAll("#graph-svg g.swimlane-band")).map((el) =>
+          el.getAttribute("data-lane-wl")
+        );
+        const svgRect = document.getElementById("graph-svg").getBoundingClientRect();
+        const vp = document.querySelector("#graph-svg g.graph-viewport");
+        const bbox = vp.getBBox();
+        const t = window.__ECHO_CHAT_DEBUG__.getStateSummary().cameraTransform;
+        const screenMinX = bbox.x * t.k + t.x;
+        const screenMinY = bbox.y * t.k + t.y;
+        const screenMaxX = (bbox.x + bbox.width) * t.k + t.x;
+        const screenMaxY = (bbox.y + bbox.height) * t.k + t.y;
+        return {
+          lanes,
+          svgW: svgRect.width,
+          svgH: svgRect.height,
+          screenMinX,
+          screenMinY,
+          screenMaxX,
+          screenMaxY,
+          scale: t.k,
+        };
+      });
+      assert.deepEqual(
+        historySwimlaneCheck.lanes,
+        ["w0", "w1", "w2", "w3", "w4"],
+        "Worldline History swimlanes must render in fork-tree DFS order so nested w3/w4 are discoverable"
+      );
+      assert.ok(
+        historySwimlaneCheck.screenMinX >= -2 &&
+          historySwimlaneCheck.screenMinY >= -2 &&
+          historySwimlaneCheck.screenMaxX <= historySwimlaneCheck.svgW + 2 &&
+          historySwimlaneCheck.screenMaxY <= historySwimlaneCheck.svgH + 2,
+        `Fit World must fit 100% of worldline history within SVG viewport: ${JSON.stringify(historySwimlaneCheck)}`
+      );
+      await page.screenshot({
+        path: path.join(screenshotsDir, "06-worldline-history-swimlanes.png"),
+        fullPage: false,
+      });
+
+      // Switch to Follow Activity, jump to w0@c0, then select nested child w4 -> camera must frame w4@c26!
+      await page.click('[data-testid="cam-mode-follow"]');
+      await page.click('[data-testid="btn-reset"]'); // w0@c0
+      await page.selectOption('[data-testid="worldline-select"]', "w4");
+      const childTipVisible = await page.evaluate(() => {
+        const svgRect = document.getElementById("graph-svg").getBoundingClientRect();
+        const tipEl = document.querySelector('#graph-svg g.graph-node[data-node-id="w4@c26"]');
+        if (!tipEl) return { found: false };
+        const tipRect = tipEl.getBoundingClientRect();
+        return {
+          found: true,
+          insideX: tipRect.left >= svgRect.left - 4 && tipRect.right <= svgRect.right + 4,
+          insideY: tipRect.top >= svgRect.top - 4 && tipRect.bottom <= svgRect.bottom + 4,
+        };
+      });
+      assert.equal(childTipVisible.found, true);
+      assert.equal(childTipVisible.insideX, true, "Follow camera must frame selected child tip w4@c26 horizontally");
+      assert.equal(childTipVisible.insideY, true, "Follow camera must frame selected child tip w4@c26 vertically");
+
+      report.projection_contracts_and_multiverse = {
+        three_property_matrix_verified: true,
+        context_sensitive_step_verified: true,
+        evidence_dag_100pct_ledger_coverage: w4DagContract.contract,
+        branch_comparison_first_changed_input_w3c25_vs_w4c26: true,
+        worldline_swimlanes_and_fit_verified: true,
+      };
+
       // Keyboard input isolation + Mobile 390x844 overflow check
       const cutBeforeInput = await page.textContent('[data-testid="coord-cut"]');
       await page.focus('[data-testid="composer-input"]');
@@ -764,6 +979,7 @@ async function main() {
     },
     differential_native_vs_wasm: report.differential_parity,
     cinematic_causal_debugging_invariants: report.cinematic_invariants,
+    projection_contracts_and_multiverse: report.projection_contracts_and_multiverse,
     acceptance_cases: [
       {
         case_number: 1,

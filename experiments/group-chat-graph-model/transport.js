@@ -304,6 +304,153 @@ function updateUnchangedRootCallout() {
   document.getElementById("coord-card-root")?.classList.add("is-pulsing");
 }
 
+let currentQuickDeliverHandler = null;
+
+function describeNextStepAction(room) {
+  if (!room) {
+    return {
+      mode: "idle",
+      enabled: false,
+      btnHtml: "Step → <kbd>l</kbd>",
+      btnTitle: "Kernel loading",
+      statusText: "",
+      quickDeliver: null,
+      runStep: null,
+    };
+  }
+
+  if (room.cut_index < room.tip_cut_index) {
+    return {
+      mode: "history",
+      enabled: true,
+      btnHtml: "Step → <kbd>l</kbd>",
+      btnTitle: `Advance recorded history to ${room.worldline_id}@c${room.cut_index + 1}`,
+      statusText: "",
+      quickDeliver: null,
+      runStep: (playChoreo = true) =>
+        seekCut(room.worldline_id, room.cut_index + 1, playChoreo, false),
+    };
+  }
+
+  const fl = room.floor || {};
+  const nowMs = BigInt(room.logical_time_ms || "0");
+  const dlMs = fl.deadline_ms ? BigInt(fl.deadline_ms) : nowMs;
+  const targetMs = dlMs > nowMs ? dlMs : nowMs;
+  const targetLabel = formatMs(targetMs.toString());
+
+  if (fl.phase === "debouncing") {
+    return {
+      mode: "scheduled",
+      enabled: true,
+      btnHtml: `Step: Debounce → <kbd>l</kbd>`,
+      btnTitle: `Advance clock to ${targetLabel} and evaluate floor debounce`,
+      statusText: `Scheduled: debounce due @ ${targetLabel}`,
+      quickDeliver: null,
+      runStep: () =>
+        stepLiveBatch({
+          logicalTimeMs: targetMs.toString(),
+          leaseJitterMs: "900",
+          submissions: [],
+        }),
+    };
+  }
+
+  if (fl.phase === "typing") {
+    const who = fl.typing_agent_id || fl.active_lease?.holder_agent_id || "agent";
+    return {
+      mode: "scheduled",
+      enabled: true,
+      btnHtml: `Step: Start Gen → <kbd>l</kbd>`,
+      btnTitle: `Advance clock to ${targetLabel} and begin @${who} generation`,
+      statusText: `Scheduled: @${who} typing due @ ${targetLabel}`,
+      quickDeliver: null,
+      runStep: () =>
+        stepLiveBatch({
+          logicalTimeMs: targetMs.toString(),
+          leaseJitterMs: null,
+          submissions: [],
+        }),
+    };
+  }
+
+  if (fl.phase === "bidding" && fl.active_round) {
+    const pendingSlots = (fl.active_round.slots || []).filter(
+      (s) => s.state?.status === "pending"
+    );
+    if (pendingSlots.length === 0) {
+      return {
+        mode: "scheduled",
+        enabled: true,
+        btnHtml: `Step: Resolve Bids → <kbd>l</kbd>`,
+        btnTitle: `All bids recorded; arbitrate floor round ${fl.active_round.round_id}`,
+        statusText: `Scheduled: all bids settled · ready to arbitrate`,
+        quickDeliver: null,
+        runStep: () =>
+          stepLiveBatch({
+            logicalTimeMs: nowMs.toString(),
+            leaseJitterMs: "900",
+            submissions: [],
+          }),
+      };
+    }
+    const names = pendingSlots.map((s) => `@${s.agent_id}`).join(", ");
+    return {
+      mode: "awaiting_external",
+      enabled: true,
+      btnHtml: `Step: Timeout (${targetLabel}) → <kbd>l</kbd>`,
+      btnTitle: `Advance clock to ${targetLabel} to expire unanswered bid slot(s)`,
+      statusText: `Awaiting ${pendingSlots.length} external bid(s): ${names}`,
+      quickDeliver: {
+        label: `Deliver ${pendingSlots.length} Bid(s)`,
+        title: `Deliver synthetic [🤖 Fixture] bids for ${names}`,
+        run: () => deliverSyntheticBids(room, pendingSlots),
+      },
+      runStep: () =>
+        stepLiveBatch({
+          logicalTimeMs: targetMs.toString(),
+          leaseJitterMs: "900",
+          submissions: [],
+        }),
+    };
+  }
+
+  if (fl.phase === "generating" && fl.active_invocation) {
+    const inv = fl.active_invocation;
+    return {
+      mode: "awaiting_external",
+      enabled: true,
+      btnHtml: `Step: Timeout (${targetLabel}) → <kbd>l</kbd>`,
+      btnTitle: `Advance clock to ${targetLabel} to expire @${inv.holder_agent_id}'s generation lease`,
+      statusText: `Awaiting @${inv.holder_agent_id} reply (expires ${targetLabel})`,
+      quickDeliver: {
+        label: `Deliver @${inv.holder_agent_id} Reply`,
+        title: `Deliver synthetic [🤖 Fixture] reply for ${inv.invocation_id}`,
+        run: () => deliverSyntheticReply(room, inv),
+      },
+      runStep: () =>
+        stepLiveBatch({
+          logicalTimeMs: targetMs.toString(),
+          leaseJitterMs: null,
+          submissions: [],
+        }),
+    };
+  }
+
+  const idleReason =
+    Number(fl.consecutive_bots ?? 0) >= 3
+      ? "Idle · 3/3 bot cap reached — awaiting human message"
+      : "Idle · awaiting human message";
+  return {
+    mode: "idle",
+    enabled: false,
+    btnHtml: "Step (Idle)",
+    btnTitle: idleReason,
+    statusText: idleReason,
+    quickDeliver: null,
+    runStep: null,
+  };
+}
+
 function renderTopBar() {
   const room = state.room;
   const branches = state.history.branches || [];
@@ -344,7 +491,40 @@ function renderTopBar() {
   rootEl.title = `post_root=${room.state_root_hex}\npre_root=${room.pre_root_hex}`;
 
   document.getElementById("btn-prev").disabled = room.cut_index <= 0;
-  document.getElementById("btn-next").disabled = room.cut_index >= room.tip_cut_index;
+
+  const nextAction = describeNextStepAction(room);
+  const nextBtn = document.getElementById("btn-next");
+  nextBtn.disabled = !nextAction.enabled;
+  nextBtn.innerHTML = nextAction.btnHtml;
+  nextBtn.title = nextAction.btnTitle;
+  nextBtn.setAttribute("data-step-mode", nextAction.mode);
+
+  const quickBtn = document.getElementById("btn-quick-deliver");
+  if (quickBtn) {
+    if (nextAction.quickDeliver) {
+      quickBtn.hidden = false;
+      quickBtn.disabled = false;
+      quickBtn.textContent = nextAction.quickDeliver.label;
+      quickBtn.title = nextAction.quickDeliver.title;
+      currentQuickDeliverHandler = nextAction.quickDeliver.run;
+    } else {
+      quickBtn.hidden = true;
+      quickBtn.disabled = true;
+      currentQuickDeliverHandler = null;
+    }
+  }
+
+  const statusPill = document.getElementById("pending-step-status");
+  if (statusPill) {
+    if (nextAction.statusText) {
+      statusPill.hidden = false;
+      statusPill.textContent = nextAction.statusText;
+      statusPill.title = nextAction.statusText;
+    } else {
+      statusPill.hidden = true;
+      statusPill.textContent = "";
+    }
+  }
 
   updateUnchangedRootCallout();
 
@@ -591,22 +771,39 @@ function renderCenterGraph({ playChoreography = false, forceCameraReframe = fals
 
   syncCameraModeControls();
 
+  state.graphView.mode = state.graphMode;
+  state.graphView.selectedFocusId = state.selectedFocusId;
+
   const toggleBtn = document.getElementById("btn-toggle-older-msgs");
   if (toggleBtn) {
-    toggleBtn.textContent = state.graphView.expandOlderMessages ? "Window: All Messages" : "Window: Sliding";
+    toggleBtn.textContent = state.graphView.getWindowToggleLabel();
   }
 
   const badge = document.getElementById("graph-structure-badge");
   if (state.graphMode === "room_state") {
-    badge.textContent = "WARP State Graph · Cyclic next/prev navigational links legal · External submissions overlaid";
+    badge.textContent =
+      "WARP State Graph · Cyclic next/prev navigational links legal · External submissions overlaid";
   } else if (state.graphMode === "causal_evidence") {
-    badge.textContent = "Causal Evidence DAG · Strictly Acyclic · Includes refused completions & pruned invocations";
+    const c = state.graph?.causal_evidence?.contract;
+    if (c) {
+      const covTag = c.complete_coverage_verified
+        ? "100% Ledger Coverage"
+        : "INCOMPLETE COVERAGE";
+      const counts =
+        c.ledger_counts && c.dag_counts
+          ? ` (Obs ${c.dag_counts.observations}/${c.ledger_counts.observations} · Awards ${c.dag_counts.awards}/${c.ledger_counts.awards} · Inv ${c.dag_counts.invocations}/${c.ledger_counts.invocations})`
+          : "";
+      badge.textContent = `Causal Evidence DAG · ${c.acyclic_verified ? "Strictly Acyclic" : "CYCLE ERROR"} · ${covTag}${counts}`;
+    } else {
+      badge.textContent =
+        "Causal Evidence DAG · Strictly Acyclic · Complete ledger coverage across all outcomes";
+    }
   } else {
-    badge.textContent = "Worldline History Tree · Strictly Acyclic · Marks branch activations & unchanged-root refusals";
+    const hc = state.graph?.worldline_history?.contract;
+    const branchCount = hc?.branch_count ?? (state.history?.branches?.length || 1);
+    const cutCount = hc?.cut_count ?? (state.graph?.worldline_history?.nodes?.length || 0);
+    badge.textContent = `Worldline History Swimlanes · ${branchCount} branch(es) · ${cutCount} cuts · Strictly Acyclic`;
   }
-
-  state.graphView.mode = state.graphMode;
-  state.graphView.selectedFocusId = state.selectedFocusId;
 
   const choreo = state.graph?.step_choreography;
   const durationMs = playChoreography ? computeAnimationDurationMs(choreo, true) : 0;
@@ -683,7 +880,7 @@ function renderRightInspector() {
 }
 
 // --- Navigation, Autoplay & User Actions ---
-function seekCut(worldlineId, cutIndex, playChoreography = false) {
+function seekCut(worldlineId, cutIndex, playChoreography = false, forceCameraReframe = false) {
   state.graphView?.settleImmediately();
   dispatchAppOp(APP_OP_SEEK_CUT, {
     worldline_id: worldlineId,
@@ -691,6 +888,7 @@ function seekCut(worldlineId, cutIndex, playChoreography = false) {
   });
   refreshAllFromWasm({
     playChoreography,
+    forceCameraReframe,
     applyInspectorRecommendation: true,
   });
 }
@@ -707,6 +905,15 @@ function stepNext(playChoreography = true) {
     return;
   }
   seekCut(state.room.worldline_id, state.room.cut_index + 1, playChoreography);
+}
+
+function triggerSmartStep(playChoreography = true) {
+  const action = describeNextStepAction(state.room);
+  if (!action.enabled || !action.runStep) {
+    return false;
+  }
+  action.runStep(playChoreography);
+  return true;
 }
 
 function scheduleNextAutoplayTick() {
@@ -1088,7 +1295,7 @@ function wireDomEvents() {
     stopAutoplay();
     const wl = e.target.value;
     const branch = (state.history?.branches || []).find((b) => b.worldline_id === wl);
-    seekCut(wl, branch ? branch.tip_cut_index : 0, false);
+    seekCut(wl, branch ? branch.tip_cut_index : 0, false, true);
   });
 
   document.getElementById("btn-prev").addEventListener("click", () => {
@@ -1097,7 +1304,11 @@ function wireDomEvents() {
   });
   document.getElementById("btn-next").addEventListener("click", () => {
     stopAutoplay();
-    stepNext(true);
+    triggerSmartStep(true);
+  });
+  document.getElementById("btn-quick-deliver")?.addEventListener("click", () => {
+    stopAutoplay();
+    currentQuickDeliverHandler?.();
   });
   document.getElementById("btn-autoplay").addEventListener("click", () => toggleAutoplay());
   document.getElementById("btn-fork").addEventListener("click", () => forkCurrentCut());
@@ -1116,23 +1327,22 @@ function wireDomEvents() {
   });
 
   document.getElementById("cam-mode-follow").addEventListener("click", () => {
-    state.graphView?.setCameraMode("follow", true);
+    state.graphView?.setCameraMode("follow", state.playbackMode !== "instant");
   });
   document.getElementById("cam-mode-fit").addEventListener("click", () => {
-    state.graphView?.setCameraMode("fit", true);
+    state.graphView?.setCameraMode("fit", state.playbackMode !== "instant");
   });
   document.getElementById("cam-mode-free").addEventListener("click", () => {
     state.graphView?.setCameraMode("free", false);
   });
   document.getElementById("btn-resume-follow").addEventListener("click", () => {
-    state.graphView?.setCameraMode("follow", true);
+    state.graphView?.setCameraMode("follow", state.playbackMode !== "instant");
   });
 
   document.getElementById("btn-toggle-older-msgs").addEventListener("click", () => {
-    const expanded = state.graphView.toggleOlderMessages();
-    document.getElementById("btn-toggle-older-msgs").textContent = expanded
-      ? "Window: All Messages"
-      : "Window: Sliding";
+    state.graphView.toggleCompressionWindow();
+    document.getElementById("btn-toggle-older-msgs").textContent =
+      state.graphView.getWindowToggleLabel();
   });
 
   document.getElementById("btn-pin-inspector").addEventListener("click", () => {
@@ -1226,7 +1436,7 @@ function wireDomEvents() {
     } else if (e.key === "l" || e.key === "ArrowRight") {
       e.preventDefault();
       stopAutoplay();
-      stepNext(true);
+      triggerSmartStep(true);
     } else if (e.key === "j" || e.key === "ArrowDown") {
       e.preventDefault();
       cycleSelection(1);
@@ -1308,17 +1518,16 @@ async function boot() {
     onSelectEntity: (focusId) => selectEntityManually(focusId),
     onSelectHistoryCut: (wl, cutIdx) => {
       stopAutoplay();
-      seekCut(wl, cutIdx, false);
+      seekCut(wl, cutIdx, false, true);
     },
     onCameraModeChanged: (newMode) => {
       state.cameraMode = newMode;
       syncCameraModeControls();
     },
     onToggleOlderMessages: () => {
-      const expanded = state.graphView.toggleOlderMessages();
-      document.getElementById("btn-toggle-older-msgs").textContent = expanded
-        ? "Window: All Messages"
-        : "Window: Sliding";
+      state.graphView.toggleCompressionWindow();
+      document.getElementById("btn-toggle-older-msgs").textContent =
+        state.graphView.getWindowToggleLabel();
     },
   });
 
@@ -1404,6 +1613,8 @@ async function boot() {
       observeHead,
       observeQuery,
       seekCut,
+      triggerSmartStep,
+      describeNextStepAction: () => describeNextStepAction(state.room),
       loadNamedScenario,
       startAutoplay,
       stopAutoplay,

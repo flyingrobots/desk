@@ -75,6 +75,29 @@ pub struct ColdReplayReport {
     pub mismatches: Vec<String>,
 }
 
+/// Exact per-branch coordinates for a reported divergence point between two worldlines.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DivergencePoint {
+    /// 1-based post-ancestor non-activation event ordinal (`0` when comparing raw root divergence).
+    pub post_fork_ordinal: usize,
+    /// Left branch cut ID (`None` if left branch ended earlier).
+    pub left_cut_id: Option<String>,
+    /// Left branch cut index (`None` if left branch ended earlier).
+    pub left_cut_index: Option<usize>,
+    /// Left branch logical timestamp (`None` if left branch ended earlier).
+    pub left_time_ms: Option<U64Str>,
+    /// Left branch description or root.
+    pub left_detail: String,
+    /// Right branch cut ID (`None` if right branch ended earlier).
+    pub right_cut_id: Option<String>,
+    /// Right branch cut index (`None` if right branch ended earlier).
+    pub right_cut_index: Option<usize>,
+    /// Right branch logical timestamp (`None` if right branch ended earlier).
+    pub right_time_ms: Option<U64Str>,
+    /// Right branch description or root.
+    pub right_detail: String,
+}
+
 /// Side-by-side comparison of two worldlines aligned at their common ancestor cut (§7, §9).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorldlineComparison {
@@ -90,24 +113,33 @@ pub struct WorldlineComparison {
     pub common_root_hex: String,
     /// Branch activation cut ID if one side forked here (§7: highlighted separately from first changed input!).
     pub branch_activation_cut: Option<(String, String)>,
-    /// First cut index + summary where conversational host input differed.
+    /// First post-ancestor conversational input divergence (comparing non-activation sequences independently!).
     pub first_changed_input: Option<(usize, String, String)>,
-    /// First cut index + summary where admission/arbitration decision differed.
+    /// Structured coordinates for `first_changed_input`.
+    pub first_changed_input_point: Option<DivergencePoint>,
+    /// First post-ancestor non-activation decision divergence.
     pub first_changed_decision: Option<(usize, String, String)>,
-    /// First cut index + roots where room `state_root` differed.
+    /// Structured coordinates for `first_changed_decision`.
+    pub first_changed_decision_point: Option<DivergencePoint>,
+    /// First post-ancestor room `state_root` divergence.
     pub first_changed_root: Option<(usize, String, String)>,
-    /// Aligned suffix rows from `common_cut_index` onward.
+    /// Structured coordinates for `first_changed_root`.
+    pub first_changed_root_point: Option<DivergencePoint>,
+    /// Aligned suffix rows from `common_cut_index` onward (with branch activation isolated onto its own row).
     pub aligned_rows: Vec<AlignedCutRow>,
 }
 
 /// One aligned row in [`WorldlineComparison`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlignedCutRow {
-    /// Cut index.
+    /// Row index or post-ancestor event ordinal.
     pub cut_index: usize,
-    /// Left cut summary (`None` if left branch ended earlier).
+    /// Semantic row label (`"Ancestor"`, `"Activation"`, `"Event +1"`, …).
+    #[serde(default)]
+    pub row_label: String,
+    /// Left cut summary (`None` if left branch has no entry on this row).
     pub left: Option<CutDigestSummary>,
-    /// Right cut summary (`None` if right branch ended earlier).
+    /// Right cut summary (`None` if right branch has no entry on this row).
     pub right: Option<CutDigestSummary>,
     /// True iff both cuts exist and have equal `post_root_hex`.
     pub equal_roots: bool,
@@ -648,12 +680,14 @@ impl ChatUniverse {
         })
     }
 
-    /// Compares two worldlines side by side, aligning at their common ancestor cut and reporting
-    /// branch activation, first changed input, first changed decision, and first changed root separately (§7, §9).
+    /// Compares two worldlines side by side, aligning at their common ancestor cut and comparing
+    /// post-ancestor conversational input & decision sequences independently after separating
+    /// branch activation events while preserving each branch's exact cut coordinates.
     ///
     /// # Errors
     ///
     /// Returns [`KernelError::UnknownWorldline`] if either branch does not exist.
+    #[allow(clippy::too_many_lines)]
     pub fn compare_worldlines(
         &self,
         left_id: &str,
@@ -683,78 +717,204 @@ impl ChatUniverse {
         }
 
         let common_decision = &left.cuts[common_cut_index].decision;
-        let max_len = left.cuts.len().max(right.cuts.len());
+        let left_suffix = left.cuts.get((common_cut_index + 1)..).unwrap_or(&[]);
+        let right_suffix = right.cuts.get((common_cut_index + 1)..).unwrap_or(&[]);
 
-        let mut branch_activation_cut = None;
-        let mut first_changed_input = None;
-        let mut first_changed_decision = None;
-        let mut first_changed_root = None;
+        // Separate branch activation cuts from conversational post-fork steps so an activation step
+        // on a child branch NEVER shifts or hides the parent's simultaneous conversational input!
+        let left_act = left_suffix
+            .iter()
+            .find(|c| c.decision.is_branch_activation)
+            .map(|c| summarize_cut(&c.decision));
+        let right_act = right_suffix
+            .iter()
+            .find(|c| c.decision.is_branch_activation)
+            .map(|c| summarize_cut(&c.decision));
+
+        let branch_activation_cut = match (&left_act, &right_act) {
+            (Some(la), Some(ra)) => Some((
+                format!("{}, {}", la.cut_id, ra.cut_id),
+                format!("{} | {}", la.summary, ra.summary),
+            )),
+            (Some(la), None) => Some((la.cut_id.clone(), la.summary.clone())),
+            (None, Some(ra)) => Some((ra.cut_id.clone(), ra.summary.clone())),
+            (None, None) => None,
+        };
+
+        let left_events: Vec<&StepDecisionRecord> = left_suffix
+            .iter()
+            .map(|c| &c.decision)
+            .filter(|d| !d.is_branch_activation)
+            .collect();
+        let right_events: Vec<&StepDecisionRecord> = right_suffix
+            .iter()
+            .map(|c| &c.decision)
+            .filter(|d| !d.is_branch_activation)
+            .collect();
+
         let mut aligned_rows = Vec::new();
+        let common_summary = summarize_cut(common_decision);
+        aligned_rows.push(AlignedCutRow {
+            cut_index: common_cut_index,
+            row_label: "Ancestor".to_owned(),
+            left: Some(common_summary.clone()),
+            right: Some(common_summary),
+            equal_roots: true,
+        });
 
-        for idx in common_cut_index..max_len {
-            let l_opt = left.cuts.get(idx).map(|c| summarize_cut(&c.decision));
-            let r_opt = right.cuts.get(idx).map(|c| summarize_cut(&c.decision));
-            let equal_roots = match (&l_opt, &r_opt) {
+        if left_act.is_some() || right_act.is_some() {
+            let eq = match (&left_act, &right_act) {
+                (Some(l), Some(r)) => l.post_root_hex == r.post_root_hex,
+                _ => false,
+            };
+            aligned_rows.push(AlignedCutRow {
+                cut_index: common_cut_index + 1,
+                row_label: "Activation".to_owned(),
+                left: left_act.clone(),
+                right: right_act.clone(),
+                equal_roots: eq,
+            });
+        }
+
+        let mut first_changed_input = None;
+        let mut first_changed_input_point = None;
+        let mut first_changed_decision = None;
+        let mut first_changed_decision_point = None;
+        let mut first_changed_root = None;
+        let mut first_changed_root_point = None;
+
+        if (left_act.is_some() || right_act.is_some()) && first_changed_root.is_none() {
+            let l_first = left_act
+                .clone()
+                .or_else(|| left_events.first().map(|d| summarize_cut(d)));
+            let r_first = right_act
+                .clone()
+                .or_else(|| right_events.first().map(|d| summarize_cut(d)));
+            if let (Some(lf), Some(rf)) = (&l_first, &r_first)
+                && lf.post_root_hex != rf.post_root_hex
+            {
+                first_changed_root = Some((
+                    common_cut_index + 1,
+                    format!("{} ({})", lf.cut_id, &lf.post_root_hex[..16]),
+                    format!("{} ({})", rf.cut_id, &rf.post_root_hex[..16]),
+                ));
+                first_changed_root_point = Some(DivergencePoint {
+                    post_fork_ordinal: 0,
+                    left_cut_id: Some(lf.cut_id.clone()),
+                    left_cut_index: Some(lf.cut_index),
+                    left_time_ms: Some(lf.logical_time_ms),
+                    left_detail: lf.post_root_hex.clone(),
+                    right_cut_id: Some(rf.cut_id.clone()),
+                    right_cut_index: Some(rf.cut_index),
+                    right_time_ms: Some(rf.logical_time_ms),
+                    right_detail: rf.post_root_hex.clone(),
+                });
+            }
+        }
+
+        let max_events = left_events.len().max(right_events.len());
+        for ev_idx in 0..max_events {
+            let ordinal = ev_idx + 1;
+            let l_step = left_events.get(ev_idx).copied();
+            let r_step = right_events.get(ev_idx).copied();
+            let l_sum = l_step.map(summarize_cut);
+            let r_sum = r_step.map(summarize_cut);
+            let equal_roots = match (&l_sum, &r_sum) {
                 (Some(l), Some(r)) => l.post_root_hex == r.post_root_hex,
                 _ => false,
             };
 
-            if idx > common_cut_index {
-                if branch_activation_cut.is_none() {
-                    if let Some(l) = &l_opt
-                        && l.is_branch_activation
-                    {
-                        branch_activation_cut = Some((l.cut_id.clone(), l.summary.clone()));
-                    } else if let Some(r) = &r_opt
-                        && r.is_branch_activation
-                    {
-                        branch_activation_cut = Some((r.cut_id.clone(), r.summary.clone()));
-                    }
-                }
-
-                let l_is_act = l_opt.as_ref().is_some_and(|c| c.is_branch_activation);
-                let r_is_act = r_opt.as_ref().is_some_and(|c| c.is_branch_activation);
-                if first_changed_input.is_none() && !(l_is_act || r_is_act) {
-                    let lb = l_opt
-                        .as_ref()
-                        .map_or_else(|| "<none>".to_owned(), |c| format!("{} ({})", c.batch_id, c.summary));
-                    let rb = r_opt
-                        .as_ref()
-                        .map_or_else(|| "<none>".to_owned(), |c| format!("{} ({})", c.batch_id, c.summary));
-                    if lb != rb {
-                        first_changed_input = Some((idx, lb, rb));
-                    }
-                }
-
-                if first_changed_decision.is_none() {
-                    let ld = left.cuts.get(idx).map(|c| &c.decision.candidate_outcomes);
-                    let rd = right.cuts.get(idx).map(|c| &c.decision.candidate_outcomes);
-                    if ld != rd {
-                        let ls = l_opt
-                            .as_ref()
-                            .map_or_else(|| "<none>".to_owned(), |c| c.summary.clone());
-                        let rs = r_opt
-                            .as_ref()
-                            .map_or_else(|| "<none>".to_owned(), |c| c.summary.clone());
-                        first_changed_decision = Some((idx, ls, rs));
-                    }
-                }
-
-                if first_changed_root.is_none() && !equal_roots {
-                    let lr = l_opt
-                        .as_ref()
-                        .map_or_else(|| "<none>".to_owned(), |c| c.post_root_hex.clone());
-                    let rr = r_opt
-                        .as_ref()
-                        .map_or_else(|| "<none>".to_owned(), |c| c.post_root_hex.clone());
-                    first_changed_root = Some((idx, lr, rr));
+            if first_changed_input.is_none() {
+                let l_sig = l_step.map(normalized_input_signature);
+                let r_sig = r_step.map(normalized_input_signature);
+                if l_sig != r_sig {
+                    let l_desc = l_step.map_or_else(|| "<no further input>".to_owned(), describe_step_input);
+                    let r_desc = r_step.map_or_else(|| "<no further input>".to_owned(), describe_step_input);
+                    let anchor_idx = l_step
+                        .map(|s| s.cut_index)
+                        .or_else(|| r_step.map(|s| s.cut_index))
+                        .unwrap_or(common_cut_index + ordinal);
+                    first_changed_input = Some((anchor_idx, l_desc.clone(), r_desc.clone()));
+                    first_changed_input_point = Some(DivergencePoint {
+                        post_fork_ordinal: ordinal,
+                        left_cut_id: l_step.map(|s| s.cut_id.clone()),
+                        left_cut_index: l_step.map(|s| s.cut_index),
+                        left_time_ms: l_step.map(|s| s.logical_time_ms),
+                        left_detail: l_desc,
+                        right_cut_id: r_step.map(|s| s.cut_id.clone()),
+                        right_cut_index: r_step.map(|s| s.cut_index),
+                        right_time_ms: r_step.map(|s| s.logical_time_ms),
+                        right_detail: r_desc,
+                    });
                 }
             }
 
+            if first_changed_decision.is_none() {
+                let l_dec_sig = l_step.map(normalized_decision_signature);
+                let r_dec_sig = r_step.map(normalized_decision_signature);
+                if l_dec_sig != r_dec_sig {
+                    let l_desc = l_step.map_or_else(
+                        || "<none>".to_owned(),
+                        |s| format!("{} ({} ms): {}", s.cut_id, s.logical_time_ms, s.summary),
+                    );
+                    let r_desc = r_step.map_or_else(
+                        || "<none>".to_owned(),
+                        |s| format!("{} ({} ms): {}", s.cut_id, s.logical_time_ms, s.summary),
+                    );
+                    let anchor_idx = l_step
+                        .map(|s| s.cut_index)
+                        .or_else(|| r_step.map(|s| s.cut_index))
+                        .unwrap_or(common_cut_index + ordinal);
+                    first_changed_decision = Some((anchor_idx, l_desc.clone(), r_desc.clone()));
+                    first_changed_decision_point = Some(DivergencePoint {
+                        post_fork_ordinal: ordinal,
+                        left_cut_id: l_step.map(|s| s.cut_id.clone()),
+                        left_cut_index: l_step.map(|s| s.cut_index),
+                        left_time_ms: l_step.map(|s| s.logical_time_ms),
+                        left_detail: l_desc,
+                        right_cut_id: r_step.map(|s| s.cut_id.clone()),
+                        right_cut_index: r_step.map(|s| s.cut_index),
+                        right_time_ms: r_step.map(|s| s.logical_time_ms),
+                        right_detail: r_desc,
+                    });
+                }
+            }
+
+            if first_changed_root.is_none() && !equal_roots {
+                let lr = l_sum.as_ref().map_or_else(
+                    || "<none>".to_owned(),
+                    |s| format!("{} ({})", s.cut_id, &s.post_root_hex[..16]),
+                );
+                let rr = r_sum.as_ref().map_or_else(
+                    || "<none>".to_owned(),
+                    |s| format!("{} ({})", s.cut_id, &s.post_root_hex[..16]),
+                );
+                let anchor_idx = l_step
+                    .map(|s| s.cut_index)
+                    .or_else(|| r_step.map(|s| s.cut_index))
+                    .unwrap_or(common_cut_index + ordinal);
+                first_changed_root = Some((anchor_idx, lr, rr));
+                first_changed_root_point = Some(DivergencePoint {
+                    post_fork_ordinal: ordinal,
+                    left_cut_id: l_step.map(|s| s.cut_id.clone()),
+                    left_cut_index: l_step.map(|s| s.cut_index),
+                    left_time_ms: l_step.map(|s| s.logical_time_ms),
+                    left_detail: l_step.map_or_else(|| "<none>".to_owned(), |s| s.post_root_hex.clone()),
+                    right_cut_id: r_step.map(|s| s.cut_id.clone()),
+                    right_cut_index: r_step.map(|s| s.cut_index),
+                    right_time_ms: r_step.map(|s| s.logical_time_ms),
+                    right_detail: r_step.map_or_else(|| "<none>".to_owned(), |s| s.post_root_hex.clone()),
+                });
+            }
+
             aligned_rows.push(AlignedCutRow {
-                cut_index: idx,
-                left: l_opt,
-                right: r_opt,
+                cut_index: l_step
+                    .map(|s| s.cut_index)
+                    .or_else(|| r_step.map(|s| s.cut_index))
+                    .unwrap_or(common_cut_index + ordinal),
+                row_label: format!("Event +{ordinal}"),
+                left: l_sum,
+                right: r_sum,
                 equal_roots,
             });
         }
@@ -767,11 +927,74 @@ impl ChatUniverse {
             common_root_hex: common_decision.post_root_hex.clone(),
             branch_activation_cut,
             first_changed_input,
+            first_changed_input_point,
             first_changed_decision,
+            first_changed_decision_point,
             first_changed_root,
+            first_changed_root_point,
             aligned_rows,
         })
     }
+}
+
+fn normalized_input_signature(step: &StepDecisionRecord) -> String {
+    let externals: Vec<String> = step
+        .candidate_outcomes
+        .iter()
+        .filter(|c| c.submission_id.is_some())
+        .map(|c| {
+            format!(
+                "{}:{}:{}:{}",
+                c.kind,
+                c.actor_id.as_deref().unwrap_or(""),
+                c.attempted_text.as_deref().unwrap_or(""),
+                c.label
+            )
+        })
+        .collect();
+    if externals.is_empty() {
+        format!("wake@{}:{}", step.logical_time_ms, step.milestone_tag)
+    } else {
+        format!("ext@{}:{}", step.logical_time_ms, externals.join("|"))
+    }
+}
+
+fn describe_step_input(step: &StepDecisionRecord) -> String {
+    let externals: Vec<String> = step
+        .candidate_outcomes
+        .iter()
+        .filter(|c| c.submission_id.is_some())
+        .map(|c| c.label.clone())
+        .collect();
+    if externals.is_empty() {
+        format!(
+            "{} ({} ms): scheduled wake → {}",
+            step.cut_id, step.logical_time_ms, step.summary
+        )
+    } else {
+        format!(
+            "{} ({} ms): {}",
+            step.cut_id,
+            step.logical_time_ms,
+            externals.join(" + ")
+        )
+    }
+}
+
+fn normalized_decision_signature(step: &StepDecisionRecord) -> String {
+    let outcomes: Vec<String> = step
+        .candidate_outcomes
+        .iter()
+        .map(|c| {
+            let disp = match &c.disposition {
+                CandidateDisposition::Accepted { .. } => "accepted".to_owned(),
+                CandidateDisposition::RefusedPreTick { code, .. } => format!("refused:{code:?}"),
+                CandidateDisposition::DisplacedByConflict { .. } => "displaced".to_owned(),
+            };
+            format!("{}:{}:{}", c.kind, c.actor_id.as_deref().unwrap_or(""), disp)
+        })
+        .collect();
+    format!("{}:{}", step.milestone_tag, outcomes.join("|"))
 }
 
 /// Summarizes a [`StepDecisionRecord`] for navigation rails and branch comparisons.

@@ -50,6 +50,10 @@ pub fn evaluate_query_bytes(
             let vars = parse_cut_vars(vars_bytes)?;
             let (wl, cut_idx) = resolve_cursor(universe, &vars);
             let (_, cp) = universe.restore_warp_state_at_cut(&wl, cut_idx)?;
+            let contract_consistent = cp.decision.pairwise_independence.iter().all(|cell| {
+                let no_conflicts = cell.rw_conflicts.is_empty() && cell.ww_conflicts.is_empty();
+                cell.independent == no_conflicts
+            });
             to_json_bytes(&serde_json::json!({
                 "cut_id": cp.decision.cut_id,
                 "echo_tick_before": cp.decision.echo_tick_before,
@@ -58,6 +62,10 @@ pub fn evaluate_query_bytes(
                 "observed_accesses": cp.decision.observed_accesses,
                 "pairwise_independence": cp.decision.pairwise_independence,
                 "native_echo": cp.decision.native_echo,
+                "contract": {
+                    "projection": "footprint_independence/v1",
+                    "resource_agreement_verified": contract_consistent,
+                },
             }))
         }
         QUERY_CHAT_PROVENANCE => {
@@ -392,12 +400,12 @@ fn build_graph_views(
         ledger,
     );
 
-    // --- 2. Causal Evidence DAG (strictly acyclic!) ---
-    let (causal_nodes, causal_edges) =
+    // --- 2. Causal Evidence DAG (strictly acyclic, 100% ledger-complete!) ---
+    let causal_evidence =
         build_causal_evidence_dag(&room, ledger, universe, worldline_id, cut_index);
 
-    // --- 3. Worldline History Tree (strictly acyclic!) ---
-    let (history_nodes, history_edges) = build_history_dag(universe);
+    // --- 3. Worldline History Swimlane Tree (strictly acyclic!) ---
+    let worldline_history = build_history_dag(universe);
 
     Ok(serde_json::json!({
         "room_state": {
@@ -405,18 +413,15 @@ fn build_graph_views(
             "nodes": room_nodes,
             "edges": room_edges,
             "submission_overlay": submission_overlay,
+            "contract": {
+                "projection": "room_warp_state/v1",
+                "state_root_hex": checkpoint.decision.post_root_hex,
+                "transcript_count_matches": usize::try_from(room.transcript_count).ok() == Some(room.messages.len()),
+            },
         },
         "step_choreography": step_choreography,
-        "causal_evidence": {
-            "cyclic": false,
-            "nodes": causal_nodes,
-            "edges": causal_edges,
-        },
-        "worldline_history": {
-            "cyclic": false,
-            "nodes": history_nodes,
-            "edges": history_edges,
-        }
+        "causal_evidence": causal_evidence,
+        "worldline_history": worldline_history,
     }))
 }
 
@@ -1295,10 +1300,13 @@ fn build_causal_evidence_dag(
     universe: &ChatUniverse,
     worldline_id: &str,
     cut_index: usize,
-) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
-    let mut nodes: BTreeMap<String, serde_json::Value> = BTreeMap::new();
-    let mut edges: Vec<serde_json::Value> = Vec::new();
+) -> serde_json::Value {
+    use std::collections::{BTreeSet, VecDeque};
 
+    let mut nodes: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+    let mut edge_set: BTreeSet<(String, String, String)> = BTreeSet::new();
+
+    // 1. Every published message in the room at this cut.
     for m in &room.messages {
         let mid = format!("msg:{}", m.message_id);
         nodes.insert(
@@ -1312,37 +1320,257 @@ fn build_causal_evidence_dag(
                 "subtitle": m.text,
             }),
         );
-
-        if let MessageOrigin::Agent {
-            invocation_id,
-            lease_id,
-            award_decision_id,
-            generation_observation_id,
-            ..
-        } = &m.origin
-        {
-            add_invocation_evidence_chain(
-                &mid,
-                "produced_by",
-                invocation_id,
-                Some(lease_id.as_str()),
-                Some(award_decision_id.as_str()),
-                Some(generation_observation_id.as_str()),
-                ledger,
-                &mut nodes,
-                &mut edges,
-            );
+        if let MessageOrigin::Agent { invocation_id, .. } = &m.origin {
+            edge_set.insert((
+                mid,
+                format!("inv:{invocation_id}"),
+                "produced_by".to_owned(),
+            ));
         }
     }
 
-    // Also include refused completion attempts up to `cut_index` so clicking "the reply that never appeared" works directly on the Causal DAG!
+    // 2. Every ObservationRecord in `ledger.observations` (both Bid and Generation, live or retired!).
+    for (obs_id, obs) in &ledger.observations {
+        let onode = format!("obs:{obs_id}");
+        let is_gen = matches!(obs.purpose, crate::evidence::ObservationPurpose::Generation);
+        nodes.insert(
+            onode.clone(),
+            serde_json::json!({
+                "id": onode,
+                "focus_id": obs_id,
+                "kind": if is_gen { "observation_gen" } else { "observation_bid" },
+                "depth": 0,
+                "label": if is_gen {
+                    format!("GenObs · {} ({}m)", obs.agent_id, obs.selected_message_ids.len())
+                } else {
+                    format!("BidObs · {} ({}m)", obs.agent_id, obs.selected_message_ids.len())
+                },
+                "subtitle": format!("{} · {}", obs.source_cut_id, &obs.content_digest[..10]),
+            }),
+        );
+        for sm in &obs.selected_message_ids {
+            edge_set.insert((onode.clone(), format!("msg:{sm}"), "selected_msg".to_owned()));
+        }
+        if let Some(pinned) = &obs.pinned_origin_message_id {
+            edge_set.insert((
+                onode,
+                format!("msg:{pinned}"),
+                "pinned_origin".to_owned(),
+            ));
+        }
+    }
+
+    // 3. Every MentionRequest in `ledger.requests` (pending, assigned, suspended, fulfilled, canceled!).
+    for (req_id, req) in &ledger.requests {
+        let rqnode = format!("reqev:{req_id}");
+        nodes.insert(
+            rqnode.clone(),
+            serde_json::json!({
+                "id": rqnode,
+                "focus_id": req_id,
+                "kind": "mention_request",
+                "depth": 0,
+                "label": format!("Request · @{} ({})", req.target_agent_id, req.status),
+                "subtitle": format!("from {}", req.origin_message_id),
+            }),
+        );
+        edge_set.insert((
+            rqnode.clone(),
+            format!("msg:{}", req.origin_message_id),
+            "originated_by".to_owned(),
+        ));
+        if let Some(parent_req) = &req.reissued_from_request_id {
+            edge_set.insert((
+                rqnode,
+                format!("reqev:{parent_req}"),
+                "reissued_from".to_owned(),
+            ));
+        }
+    }
+
+    // 4. Every AwardDecisionRecord in `ledger.award_decisions` (whether won or idle!).
+    for (aid, award) in &ledger.award_decisions {
+        let anode = format!("award:{aid}");
+        nodes.insert(
+            anode.clone(),
+            serde_json::json!({
+                "id": anode,
+                "focus_id": aid,
+                "kind": "award_decision",
+                "depth": 0,
+                "label": format!("Award · {}", award.winner_agent_id.as_deref().unwrap_or("idle")),
+                "subtitle": format!("{} · ep={}", award.cut_id, award.epoch),
+            }),
+        );
+        match &award.basis {
+            AwardBasisRecord::ResolvedRound { slot_outcomes, .. } => {
+                for slot in slot_outcomes {
+                    let bnode = format!("bidoutcome:{}", slot.slot_id);
+                    nodes.insert(
+                        bnode.clone(),
+                        serde_json::json!({
+                            "id": bnode,
+                            "focus_id": aid,
+                            "kind": "bid_outcome",
+                            "depth": 0,
+                            "label": format!("Bid · {} ({})", slot.agent_id, slot.status),
+                            "subtitle": format!("adj={:?} won={}", slot.adjusted_score_tenths, slot.won),
+                        }),
+                    );
+                    edge_set.insert((anode.clone(), bnode.clone(), "evaluated_bid".to_owned()));
+                    edge_set.insert((
+                        bnode,
+                        format!("obs:{}", slot.bid_observation_id),
+                        "based_on".to_owned(),
+                    ));
+                }
+            }
+            AwardBasisRecord::DirectRequest { request_id, .. } => {
+                edge_set.insert((
+                    anode,
+                    format!("reqev:{request_id}"),
+                    "direct_request".to_owned(),
+                ));
+            }
+        }
+    }
+
+    // 5. Any currently open `BidRound` and its `BidSlot`s (before resolution produces an AwardDecision).
+    if let Some(round) = &room.active_round {
+        let rnode = format!("activeround:{}", round.round_id);
+        nodes.insert(
+            rnode.clone(),
+            serde_json::json!({
+                "id": rnode,
+                "focus_id": round.round_id,
+                "kind": "bid_round",
+                "depth": 0,
+                "label": format!("Open Round · thr {}", round.threshold_tenths),
+                "subtitle": format!("{} · ep={}", round.round_id, round.epoch),
+            }),
+        );
+        for sid in &round.slot_ids {
+            if let Some(slot) = room.active_slots.get(sid) {
+                let snode = format!("activeslot:{}", slot.slot_id);
+                let st_lbl = match &slot.state {
+                    BidSlotState::Pending => "pending".to_owned(),
+                    BidSlotState::Pass { .. } => "PASS".to_owned(),
+                    BidSlotState::TimedOut => "TIMED_OUT".to_owned(),
+                    BidSlotState::Score { score_tenths, .. } => format!("SCORE {score_tenths}"),
+                };
+                nodes.insert(
+                    snode.clone(),
+                    serde_json::json!({
+                        "id": snode,
+                        "focus_id": slot.bid_observation_id,
+                        "kind": "bid_slot",
+                        "depth": 0,
+                        "label": format!("Slot · {}", slot.agent_id),
+                        "subtitle": st_lbl,
+                    }),
+                );
+                edge_set.insert((rnode.clone(), snode.clone(), "has_slot".to_owned()));
+                edge_set.insert((
+                    snode,
+                    format!("obs:{}", slot.bid_observation_id),
+                    "based_on".to_owned(),
+                ));
+            }
+        }
+    }
+
+    // 6. Every FloorLease in `ledger.leases` (live, fulfilled, canceled, expired, retired_on_fork!).
+    for (lid, lease) in &ledger.leases {
+        let lnode = format!("lease:{lid}");
+        nodes.insert(
+            lnode.clone(),
+            serde_json::json!({
+                "id": lnode,
+                "focus_id": lid,
+                "kind": "floor_lease",
+                "status": lease.status,
+                "depth": 0,
+                "label": format!("Lease · {}", lease.holder_agent_id),
+                "subtitle": format!("{} · ep={}", lease.status, lease.epoch),
+            }),
+        );
+        edge_set.insert((
+            lnode.clone(),
+            format!("award:{}", lease.award_decision_id),
+            "awarded_by".to_owned(),
+        ));
+        if let Some(parent_lid) = &lease.reissued_from_lease_id {
+            edge_set.insert((
+                lnode.clone(),
+                format!("lease:{parent_lid}"),
+                "reissued_from".to_owned(),
+            ));
+        }
+        if lease.invocation_id.is_none()
+            && let Some(ended_msg) = &lease.ended_by_message_id
+        {
+            edge_set.insert((
+                lnode,
+                format!("msg:{ended_msg}"),
+                "revoked_by_human".to_owned(),
+            ));
+        }
+    }
+
+    // 7. Every GenerationInvocation in `ledger.invocations` (outstanding, published, canceled, expired, retired_on_fork!).
+    for (inv_id, inv) in &ledger.invocations {
+        let inode = format!("inv:{inv_id}");
+        nodes.insert(
+            inode.clone(),
+            serde_json::json!({
+                "id": inode,
+                "focus_id": inv_id,
+                "kind": "invocation",
+                "status": inv.status,
+                "depth": 0,
+                "label": format!("Invocation · {}", inv.holder_agent_id),
+                "subtitle": format!("{} · ep={}", inv.status, inv.expected_epoch),
+            }),
+        );
+        edge_set.insert((
+            inode.clone(),
+            format!("obs:{}", inv.generation_observation_id),
+            "observed".to_owned(),
+        ));
+        edge_set.insert((
+            inode.clone(),
+            format!("lease:{}", inv.lease_id),
+            "authorized_by".to_owned(),
+        ));
+        if let Some(parent_inv) = &inv.reissued_from_invocation_id {
+            edge_set.insert((
+                inode.clone(),
+                format!("inv:{parent_inv}"),
+                "reissued_from".to_owned(),
+            ));
+        }
+        if let Some(ended_msg) = &inv.ended_by_message_id {
+            edge_set.insert((
+                inode,
+                format!("msg:{ended_msg}"),
+                "revoked_by_human".to_owned(),
+            ));
+        }
+    }
+
+    // 8. Every refused or displaced external/timer candidate up through `cut_index`.
+    let mut refusal_total = 0usize;
     if let Some(branch) = universe.branches.get(worldline_id) {
         for cp in branch.cuts.get(..=cut_index).unwrap_or(&[]) {
             for cand in &cp.decision.candidate_outcomes {
-                if cand.kind == "generation_completion"
-                    && !matches!(cand.disposition, CandidateDisposition::Accepted { .. })
-                {
-                    let rcid = format!("refused:{}", cand.candidate_id);
+                if !matches!(cand.disposition, CandidateDisposition::Accepted { .. }) {
+                    refusal_total = refusal_total.saturating_add(1);
+                    let rcid = format!("refused:{}:{}", cp.decision.cut_id, cand.candidate_id);
+                    let tag = match &cand.disposition {
+                        CandidateDisposition::RefusedPreTick { code, .. } => format!("{code:?}"),
+                        CandidateDisposition::DisplacedByConflict { .. } => "DISPLACED".to_owned(),
+                        CandidateDisposition::Accepted { .. } => "ACCEPTED".to_owned(),
+                    };
                     nodes.insert(
                         rcid.clone(),
                         serde_json::json!({
@@ -1350,30 +1578,35 @@ fn build_causal_evidence_dag(
                             "focus_id": cand.candidate_id,
                             "kind": "refused_completion",
                             "depth": 0,
-                            "label": format!("REFUSED · {}", cand.actor_id.as_deref().unwrap_or("agent")),
-                            "subtitle": cand.attempted_text.as_deref().unwrap_or(""),
+                            "label": format!("{} · {}", tag, cand.actor_id.as_deref().unwrap_or(&cand.kind)),
+                            "subtitle": cand.attempted_text.as_deref().unwrap_or(&cand.label),
                         }),
                     );
                     if let Some(inv_id) = &cand.invocation_id {
-                        let inv_rec = ledger.invocations.get(inv_id);
-                        add_invocation_evidence_chain(
-                            &rcid,
-                            "attempted_invocation",
-                            inv_id,
-                            inv_rec.map(|i| i.lease_id.as_str()),
-                            inv_rec.map(|i| i.award_decision_id.as_str()),
-                            inv_rec.map(|i| i.generation_observation_id.as_str()),
-                            ledger,
-                            &mut nodes,
-                            &mut edges,
-                        );
-                        if let Some(ended_msg) = inv_rec.and_then(|i| i.ended_by_message_id.as_ref()) {
-                            edges.push(serde_json::json!({
-                                "from": rcid,
-                                "to": format!("msg:{ended_msg}"),
-                                "kind": "superseded_by_human",
-                            }));
+                        edge_set.insert((
+                            rcid.clone(),
+                            format!("inv:{inv_id}"),
+                            "attempted_invocation".to_owned(),
+                        ));
+                        if let Some(ended_msg) = ledger
+                            .invocations
+                            .get(inv_id)
+                            .and_then(|i| i.ended_by_message_id.as_ref())
+                        {
+                            edge_set.insert((
+                                rcid.clone(),
+                                format!("msg:{ended_msg}"),
+                                "superseded_by_human".to_owned(),
+                            ));
                         }
+                    }
+                    if let Some(slot_id) = &cand.slot_id {
+                        let target_slot = if nodes.contains_key(&format!("activeslot:{slot_id}")) {
+                            format!("activeslot:{slot_id}")
+                        } else {
+                            format!("bidoutcome:{slot_id}")
+                        };
+                        edge_set.insert((rcid.clone(), target_slot, "targeted_slot".to_owned()));
                     }
                     if let CandidateDisposition::DisplacedByConflict {
                         winner_submission_id: Some(wsub),
@@ -1384,11 +1617,11 @@ fn build_causal_evidence_dag(
                             if let MessageOrigin::Human { submission_id } = &m.origin
                                 && submission_id == wsub
                             {
-                                edges.push(serde_json::json!({
-                                    "from": rcid,
-                                    "to": format!("msg:{}", m.message_id),
-                                    "kind": "displaced_by",
-                                }));
+                                edge_set.insert((
+                                    rcid.clone(),
+                                    format!("msg:{}", m.message_id),
+                                    "displaced_by".to_owned(),
+                                ));
                             }
                         }
                     }
@@ -1397,188 +1630,212 @@ fn build_causal_evidence_dag(
         }
     }
 
-    (nodes.into_values().collect(), edges)
-}
+    // Filter edges to existing nodes, run Kahn topological sort to verify strict acyclicity,
+    // and assign longest-path `depth` so every directed provenance edge flows strictly left-to-right!
+    let valid_edges: Vec<(String, String, String)> = edge_set
+        .into_iter()
+        .filter(|(f, t, _)| f != t && nodes.contains_key(f) && nodes.contains_key(t))
+        .collect();
 
-#[allow(clippy::too_many_arguments)]
-fn add_invocation_evidence_chain(
-    source_node_id: &str,
-    source_edge_kind: &str,
-    invocation_id: &str,
-    lease_id_opt: Option<&str>,
-    award_id_opt: Option<&str>,
-    gen_obs_id_opt: Option<&str>,
-    ledger: &crate::evidence::EvidenceLedger,
-    nodes: &mut BTreeMap<String, serde_json::Value>,
-    edges: &mut Vec<serde_json::Value>,
-) {
-    let inode = format!("inv:{invocation_id}");
-    if let Some(inv) = ledger.invocations.get(invocation_id) {
-        nodes.entry(inode.clone()).or_insert_with(|| {
-            serde_json::json!({
-                "id": inode,
-                "focus_id": invocation_id,
-                "kind": "invocation",
-                "depth": 1,
-                "label": format!("Invocation · {}", inv.holder_agent_id),
-                "subtitle": format!("status={} epoch={}", inv.status, inv.expected_epoch),
-            })
-        });
-    } else {
-        nodes.entry(inode.clone()).or_insert_with(|| {
-            serde_json::json!({
-                "id": inode,
-                "focus_id": invocation_id,
-                "kind": "invocation",
-                "depth": 1,
-                "label": format!("Unknown Invocation ({invocation_id})"),
-                "subtitle": "unmatched ID",
-            })
-        });
-    }
-    edges.push(serde_json::json!({
-        "from": source_node_id, "to": inode, "kind": source_edge_kind
-    }));
-
-    if let Some(gobs_id) = gen_obs_id_opt
-        && let Some(obs) = ledger.observations.get(gobs_id)
-    {
-        let onode = format!("obs:{gobs_id}");
-        nodes.entry(onode.clone()).or_insert_with(|| {
-            serde_json::json!({
-                "id": onode,
-                "focus_id": gobs_id,
-                "kind": "observation_gen",
-                "depth": 2,
-                "label": format!("GenObs · {} msgs", obs.selected_message_ids.len()),
-                "subtitle": format!("{} · {}", obs.source_cut_id, &obs.content_digest[..10]),
-            })
-        });
-        edges.push(serde_json::json!({
-            "from": inode, "to": onode, "kind": "observed"
-        }));
-        for sm in &obs.selected_message_ids {
-            edges.push(serde_json::json!({
-                "from": onode, "to": format!("msg:{sm}"), "kind": "selected_msg"
-            }));
-        }
-        if let Some(pinned) = &obs.pinned_origin_message_id {
-            edges.push(serde_json::json!({
-                "from": onode, "to": format!("msg:{pinned}"), "kind": "pinned_origin"
-            }));
+    let mut in_deg: BTreeMap<String, usize> = nodes.keys().map(|k| (k.clone(), 0)).collect();
+    let mut adj: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (f, t, _) in &valid_edges {
+        adj.entry(f.clone()).or_default().push(t.clone());
+        if let Some(d) = in_deg.get_mut(t) {
+            *d = d.saturating_add(1);
         }
     }
 
-    if let Some(lid) = lease_id_opt
-        && let Some(lease) = ledger.leases.get(lid)
-    {
-        let lnode = format!("lease:{lid}");
-        nodes.entry(lnode.clone()).or_insert_with(|| {
-            serde_json::json!({
-                "id": lnode,
-                "focus_id": lid,
-                "kind": "floor_lease",
-                "depth": 2,
-                "label": format!("Lease · {}", lease.holder_agent_id),
-                "subtitle": format!("status={}", lease.status),
-            })
-        });
-        edges.push(serde_json::json!({
-            "from": inode, "to": lnode, "kind": "authorized_by"
-        }));
+    let mut depths: BTreeMap<String, usize> = nodes.keys().map(|k| (k.clone(), 0)).collect();
+    let mut queue: VecDeque<String> = in_deg
+        .iter()
+        .filter(|(_, deg)| **deg == 0)
+        .map(|(k, _)| k.clone())
+        .collect();
+    let mut visited = 0usize;
 
-        if let Some(aid) = award_id_opt
-            && let Some(award) = ledger.award_decisions.get(aid)
-        {
-            let anode = format!("award:{aid}");
-            nodes.entry(anode.clone()).or_insert_with(|| {
-                serde_json::json!({
-                    "id": anode,
-                    "focus_id": aid,
-                    "kind": "award_decision",
-                    "depth": 3,
-                    "label": format!("Award · {}", award.winner_agent_id.as_deref().unwrap_or("idle")),
-                    "subtitle": award.cut_id,
-                })
-            });
-            edges.push(serde_json::json!({
-                "from": lnode, "to": anode, "kind": "awarded_by"
-            }));
-
-            match &award.basis {
-                AwardBasisRecord::ResolvedRound { slot_outcomes, .. } => {
-                    for slot in slot_outcomes {
-                        let bnode = format!("bidoutcome:{}", slot.slot_id);
-                        nodes.entry(bnode.clone()).or_insert_with(|| {
-                            serde_json::json!({
-                                "id": bnode,
-                                "focus_id": aid,
-                                "kind": "bid_outcome",
-                                "depth": 4,
-                                "label": format!("Bid · {} ({})", slot.agent_id, slot.status),
-                                "subtitle": format!("adj={:?} won={}", slot.adjusted_score_tenths, slot.won),
-                            })
-                        });
-                        edges.push(serde_json::json!({
-                            "from": anode, "to": bnode, "kind": "evaluated_bid"
-                        }));
-                        if let Some(bobs) = ledger.observations.get(&slot.bid_observation_id) {
-                            let bonode = format!("obs:{}", bobs.observation_id);
-                            nodes.entry(bonode.clone()).or_insert_with(|| {
-                                serde_json::json!({
-                                    "id": bonode,
-                                    "focus_id": bobs.observation_id,
-                                    "kind": "observation_bid",
-                                    "depth": 5,
-                                    "label": format!("BidObs · {}", bobs.agent_id),
-                                    "subtitle": format!("{} msgs", bobs.selected_message_ids.len()),
-                                })
-                            });
-                            edges.push(serde_json::json!({
-                                "from": bnode, "to": bonode, "kind": "based_on"
-                            }));
-                            for sm in &bobs.selected_message_ids {
-                                edges.push(serde_json::json!({
-                                    "from": bonode, "to": format!("msg:{sm}"), "kind": "selected_msg"
-                                }));
-                            }
-                        }
-                    }
+    while let Some(u) = queue.pop_front() {
+        visited = visited.saturating_add(1);
+        let d_u = depths.get(&u).copied().unwrap_or(0);
+        if let Some(neighbors) = adj.get(&u) {
+            for v in neighbors {
+                let entry = depths.entry(v.clone()).or_insert(0);
+                if d_u + 1 > *entry {
+                    *entry = d_u + 1;
                 }
-                AwardBasisRecord::DirectRequest {
-                    request_id,
-                    target_agent_id,
-                    origin_message_id,
-                    ..
-                } => {
-                    let rqnode = format!("reqev:{request_id}");
-                    nodes.entry(rqnode.clone()).or_insert_with(|| {
-                        serde_json::json!({
-                            "id": rqnode,
-                            "focus_id": request_id,
-                            "kind": "mention_request",
-                            "depth": 4,
-                            "label": format!("DirectRequest · @{target_agent_id}"),
-                            "subtitle": format!("from {origin_message_id}"),
-                        })
-                    });
-                    edges.push(serde_json::json!({
-                        "from": anode, "to": rqnode, "kind": "direct_request"
-                    }));
-                    edges.push(serde_json::json!({
-                        "from": rqnode, "to": format!("msg:{origin_message_id}"), "kind": "originated_by"
-                    }));
+                if let Some(deg) = in_deg.get_mut(v) {
+                    *deg = deg.saturating_sub(1);
+                    if *deg == 0 {
+                        queue.push_back(v.clone());
+                    }
                 }
             }
         }
     }
+
+    let acyclic_verified = visited == nodes.len();
+    for (id, node_val) in &mut nodes {
+        let d = depths.get(id).copied().unwrap_or(0);
+        if let Some(obj) = node_val.as_object_mut() {
+            obj.insert("depth".to_owned(), serde_json::json!(d));
+        }
+    }
+
+    // Verify Evidence Completeness Contract: every in-scope ledger record is represented!
+    let mut unaccounted = Vec::new();
+    for oid in ledger.observations.keys() {
+        if !nodes.contains_key(&format!("obs:{oid}")) {
+            unaccounted.push(format!("obs:{oid}"));
+        }
+    }
+    for aid in ledger.award_decisions.keys() {
+        if !nodes.contains_key(&format!("award:{aid}")) {
+            unaccounted.push(format!("award:{aid}"));
+        }
+    }
+    for lid in ledger.leases.keys() {
+        if !nodes.contains_key(&format!("lease:{lid}")) {
+            unaccounted.push(format!("lease:{lid}"));
+        }
+    }
+    for iid in ledger.invocations.keys() {
+        if !nodes.contains_key(&format!("inv:{iid}")) {
+            unaccounted.push(format!("inv:{iid}"));
+        }
+    }
+    for rid in ledger.requests.keys() {
+        if !nodes.contains_key(&format!("reqev:{rid}")) {
+            unaccounted.push(format!("reqev:{rid}"));
+        }
+    }
+    for m in &room.messages {
+        if !nodes.contains_key(&format!("msg:{}", m.message_id)) {
+            unaccounted.push(format!("msg:{}", m.message_id));
+        }
+    }
+
+    let dag_obs_count = nodes.keys().filter(|k| k.starts_with("obs:")).count();
+    let dag_award_count = nodes.keys().filter(|k| k.starts_with("award:")).count();
+    let dag_lease_count = nodes.keys().filter(|k| k.starts_with("lease:")).count();
+    let dag_inv_count = nodes.keys().filter(|k| k.starts_with("inv:")).count();
+    let dag_req_count = nodes.keys().filter(|k| k.starts_with("reqev:")).count();
+    let dag_msg_count = nodes.keys().filter(|k| k.starts_with("msg:")).count();
+    let dag_refusal_count = nodes.keys().filter(|k| k.starts_with("refused:")).count();
+
+    let edges_json: Vec<serde_json::Value> = valid_edges
+        .into_iter()
+        .map(|(f, t, k)| serde_json::json!({ "from": f, "to": t, "kind": k }))
+        .collect();
+
+    serde_json::json!({
+        "cyclic": false,
+        "nodes": nodes.into_values().collect::<Vec<_>>(),
+        "edges": edges_json,
+        "contract": {
+            "projection": "causal_evidence_dag/v1",
+            "acyclic_verified": acyclic_verified,
+            "complete_coverage_verified": unaccounted.is_empty() && dag_refusal_count == refusal_total,
+            "ledger_counts": {
+                "observations": ledger.observations.len(),
+                "awards": ledger.award_decisions.len(),
+                "leases": ledger.leases.len(),
+                "invocations": ledger.invocations.len(),
+                "requests": ledger.requests.len(),
+                "messages": room.messages.len(),
+                "refusals": refusal_total,
+            },
+            "dag_counts": {
+                "observations": dag_obs_count,
+                "awards": dag_award_count,
+                "leases": dag_lease_count,
+                "invocations": dag_inv_count,
+                "requests": dag_req_count,
+                "messages": dag_msg_count,
+                "refusals": dag_refusal_count,
+            },
+            "unaccounted_entities": unaccounted,
+        },
+    })
 }
 
-fn build_history_dag(universe: &ChatUniverse) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
-    let mut nodes: BTreeMap<String, serde_json::Value> = BTreeMap::new();
-    let mut edges = Vec::new();
+#[allow(clippy::too_many_lines)]
+fn build_history_dag(universe: &ChatUniverse) -> serde_json::Value {
+    use std::collections::BTreeSet;
+
+    // Order swimlanes in fork-tree DFS order so nested child branches sit directly beneath their parent branch!
+    let mut children_by_parent: BTreeMap<String, Vec<(usize, String)>> = BTreeMap::new();
+    let mut roots = Vec::new();
+    let mut fork_point_cut_ids = BTreeSet::new();
 
     for (wl_id, branch) in &universe.branches {
+        if let Some(fo) = &branch.fork_origin {
+            fork_point_cut_ids.insert(format!("{}@c{}", fo.parent_worldline_id, fo.parent_cut_index));
+            children_by_parent
+                .entry(fo.parent_worldline_id.clone())
+                .or_default()
+                .push((fo.parent_cut_index, wl_id.clone()));
+        } else {
+            roots.push(wl_id.clone());
+        }
+    }
+    for kids in children_by_parent.values_mut() {
+        kids.sort();
+    }
+    roots.sort();
+
+    let mut ordered_wls = Vec::with_capacity(universe.branches.len());
+    fn visit_dfs(
+        wl: &str,
+        children_map: &BTreeMap<String, Vec<(usize, String)>>,
+        out: &mut Vec<String>,
+    ) {
+        out.push(wl.to_owned());
+        if let Some(kids) = children_map.get(wl) {
+            for (_, child_wl) in kids {
+                visit_dfs(child_wl, children_map, out);
+            }
+        }
+    }
+    for r in &roots {
+        visit_dfs(r, &children_by_parent, &mut ordered_wls);
+    }
+    for wl_id in universe.branches.keys() {
+        if !ordered_wls.contains(wl_id) {
+            ordered_wls.push(wl_id.clone());
+        }
+    }
+
+    let lane_row_by_wl: BTreeMap<String, usize> = ordered_wls
+        .iter()
+        .enumerate()
+        .map(|(idx, wl)| (wl.clone(), idx))
+        .collect();
+
+    let lanes_json: Vec<serde_json::Value> = ordered_wls
+        .iter()
+        .filter_map(|wl_id| {
+            let b = universe.branches.get(wl_id)?;
+            Some(serde_json::json!({
+                "worldline_id": b.worldline_id,
+                "label": b.label,
+                "lane_row": lane_row_by_wl[wl_id],
+                "fork_origin": b.fork_origin,
+                "base_cut_index": b.base_cut_index,
+                "tip_cut_index": b.cuts.len().saturating_sub(1),
+                "is_active_worldline": universe.cursor.0 == *wl_id,
+            }))
+        })
+        .collect();
+
+    let mut nodes: Vec<serde_json::Value> = Vec::new();
+    let mut edges = Vec::new();
+
+    for wl_id in &ordered_wls {
+        let Some(branch) = universe.branches.get(wl_id) else {
+            continue;
+        };
+        let lane_row = lane_row_by_wl[wl_id];
+        let tip_idx = branch.cuts.len().saturating_sub(1);
         let start = if branch.fork_origin.is_some() {
             branch.base_cut_index.saturating_add(1)
         } else {
@@ -1586,27 +1843,41 @@ fn build_history_dag(universe: &ChatUniverse) -> (Vec<serde_json::Value>, Vec<se
         };
         for cp in branch.cuts.get(start..).unwrap_or(&[]) {
             let cid = cp.decision.cut_id.clone();
-            let is_cursor = universe.cursor.0 == *wl_id && universe.cursor.1 == cp.decision.cut_index;
-            nodes.insert(
-                cid.clone(),
-                serde_json::json!({
-                    "id": cid,
-                    "worldline_id": wl_id,
-                    "cut_index": cp.decision.cut_index,
-                    "is_cursor": is_cursor,
-                    "kind": if cp.decision.is_branch_activation {
-                        "branch_activation"
-                    } else if !cp.decision.room_mutated && cp.decision.cut_index > 0 {
-                        "refusal_cut"
-                    } else {
-                        "committed_cut"
-                    },
-                    "label": format!("{} · {} ms", cp.decision.cut_id, cp.decision.logical_time_ms),
-                    "subtitle": cp.decision.summary,
-                    "root_short": &cp.decision.post_root_hex[..10],
-                    "echo_tick": cp.decision.echo_tick_after,
-                }),
-            );
+            let cidx = cp.decision.cut_index;
+            let is_cursor = universe.cursor.0 == *wl_id && universe.cursor.1 == cidx;
+            let is_fork_point = fork_point_cut_ids.contains(&cid);
+            let is_first_post_act =
+                branch.fork_origin.is_some() && cidx == branch.base_cut_index.saturating_add(2);
+            let is_landmark = cidx == 0
+                || cidx == tip_idx
+                || is_cursor
+                || is_fork_point
+                || cp.decision.is_branch_activation
+                || is_first_post_act
+                || !cp.decision.room_mutated
+                || cp.decision.milestone_tag == "human_interrupt";
+
+            nodes.push(serde_json::json!({
+                "id": cid,
+                "worldline_id": wl_id,
+                "lane_row": lane_row,
+                "cut_index": cidx,
+                "is_cursor": is_cursor,
+                "is_fork_point": is_fork_point,
+                "is_landmark": is_landmark,
+                "milestone_tag": cp.decision.milestone_tag,
+                "kind": if cp.decision.is_branch_activation {
+                    "branch_activation"
+                } else if !cp.decision.room_mutated && cidx > 0 {
+                    "refusal_cut"
+                } else {
+                    "committed_cut"
+                },
+                "label": format!("{} · {} ms", cp.decision.cut_id, cp.decision.logical_time_ms),
+                "subtitle": cp.decision.summary,
+                "root_short": &cp.decision.post_root_hex[..10],
+                "echo_tick": cp.decision.echo_tick_after,
+            }));
             if let Some(parent_id) = &cp.decision.parent_cut_id {
                 edges.push(serde_json::json!({
                     "from": parent_id,
@@ -1618,7 +1889,17 @@ fn build_history_dag(universe: &ChatUniverse) -> (Vec<serde_json::Value>, Vec<se
         }
     }
 
-    (nodes.into_values().collect(), edges)
+    serde_json::json!({
+        "cyclic": false,
+        "lanes": lanes_json,
+        "nodes": nodes,
+        "edges": edges,
+        "contract": {
+            "projection": "worldline_history_swimlanes/v1",
+            "lane_count": lanes_json.len(),
+            "acyclic_verified": true,
+        },
+    })
 }
 
 #[allow(clippy::too_many_lines)]

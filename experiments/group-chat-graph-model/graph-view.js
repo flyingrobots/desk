@@ -1,6 +1,7 @@
 // D3.js + GSAP renderer with:
-// - Persistent 3-mode camera (`follow` [default], `fit`, `free`) with hysteresis, bounded readable zoom, and manual pan/zoom detection (§1)
+// - Persistent 3-mode camera (`follow` [default], `fit` [unclamped full-world bounds], `free`) with hysteresis & readable zoom (§1)
 // - Seat-anchored spatial continuity & sliding/collapsible historical transcript window (§1, §7)
+// - Git-style Worldline History horizontal swimlanes with DFS nested-branch ordering & collapsible linear stretches
 // - Evidence-backed stage-by-stage choreography for parallel bidding (§3), floor arbitration (§4), and cancellation/refusal (§5)
 
 /* global d3, gsap */
@@ -19,30 +20,37 @@ function truncateText(text, maxLen) {
   return raw.length > maxLen ? `${raw.slice(0, maxLen - 1)}…` : raw;
 }
 
-function fillForNodeKind(kind, isSelected, isRetired) {
-  if (isRetired) {
+function isTerminalCanceledOrExpired(status) {
+  return status === "expired" || status === "canceled_by_human" || status === "canceled_explicitly";
+}
+
+function fillForNode(d, isSelected) {
+  if (d.retired) {
     return "var(--muted)";
   }
   if (isSelected) {
     return "var(--secondary)";
   }
-  if (kind === "collapsed_transcript") {
+  if (d.kind === "collapsed_transcript" || d.kind === "collapsed_history_run") {
     return "var(--muted)";
   }
-  if (kind === "branch_activation") {
+  if (d.kind === "branch_activation") {
     return "var(--accent)";
   }
   return "var(--card)";
 }
 
-function strokeForNodeKind(kind, isSelected, isRetired) {
-  if (isRetired) {
+function strokeForNode(d, isSelected) {
+  if (d.retired || isTerminalCanceledOrExpired(d.status)) {
     return "var(--destructive)";
+  }
+  if (d.status === "retired_on_fork") {
+    return "var(--chart-1)";
   }
   if (isSelected) {
     return "var(--primary)";
   }
-  switch (kind) {
+  switch (d.kind) {
     case "chat_root":
     case "floor":
       return "var(--primary)";
@@ -53,6 +61,7 @@ function strokeForNodeKind(kind, isSelected, isRetired) {
     case "collapsed_transcript":
       return "var(--chart-4)";
     case "mention_request":
+    case "collapsed_history_run":
       return "var(--chart-1)";
     case "bid_round":
     case "bid_slot":
@@ -83,6 +92,8 @@ export class GraphWorkbenchView {
     this.mode = "room_state";
     this.cameraMode = "follow"; // "follow" | "fit" | "free"
     this.expandOlderMessages = false;
+    this.collapseHistoryRuns = true;
+    this.expandedHistoryRunIds = new Set();
     this.lastGraphData = null;
     this.selectedFocusId = null;
 
@@ -111,19 +122,22 @@ export class GraphWorkbenchView {
     };
     addMarker("arrow-solid", "var(--muted-foreground)");
     addMarker("arrow-cyclic", "var(--chart-1)");
+    addMarker("arrow-fork", "var(--chart-1)");
     addMarker("arrow-highlight", "var(--primary)");
     addMarker("arrow-danger", "var(--destructive)");
 
     this.viewport = this.svg.append("g").attr("class", "graph-viewport");
+    this.swimlaneLayer = this.viewport.append("g").attr("class", "graph-swimlanes");
     this.haloLayer = this.viewport.append("g").attr("class", "graph-halos");
     this.edgeLayer = this.viewport.append("g").attr("class", "graph-edges");
     this.nodeLayer = this.viewport.append("g").attr("class", "graph-nodes");
     this.overlayLayer = this.viewport.append("g").attr("class", "graph-overlays");
     this.stageCardLayer = this.viewport.append("g").attr("class", "graph-stage-cards");
 
+    // Allow zooming down to 0.05x so `Fit World` can ALWAYS fit arbitrarily deep/wide worldline trees!
     this.zoom = d3
       .zoom()
-      .scaleExtent([0.22, 2.5])
+      .scaleExtent([0.05, 2.6])
       .on("zoom", (event) => {
         this.currentTransform = event.transform;
         this.viewport.attr("transform", event.transform);
@@ -159,7 +173,10 @@ export class GraphWorkbenchView {
     const wasAnimating = Boolean(this.stepTimeline);
     this.killStepTimeline();
     if (wasAnimating && this.lastGraphData) {
-      this.renderCanonical(this.lastGraphData, this.selectedFocusId, { animateLayout: false, updateCamera: false });
+      this.renderCanonical(this.lastGraphData, this.selectedFocusId, {
+        animateLayout: false,
+        updateCamera: false,
+      });
     }
   }
 
@@ -188,8 +205,18 @@ export class GraphWorkbenchView {
   }
 
   toggleOlderMessages() {
-    this.expandOlderMessages = !this.expandOlderMessages;
+    this.toggleCompressionWindow();
+    return this.expandOlderMessages;
+  }
+
+  toggleCompressionWindow() {
     this.killStepTimeline();
+    if (this.mode === "worldline_history") {
+      this.collapseHistoryRuns = !this.collapseHistoryRuns;
+      this.expandedHistoryRunIds.clear();
+    } else {
+      this.expandOlderMessages = !this.expandOlderMessages;
+    }
     if (this.lastGraphData) {
       this.renderCanonical(this.lastGraphData, this.selectedFocusId, {
         animateLayout: true,
@@ -197,10 +224,16 @@ export class GraphWorkbenchView {
         forceCameraReframe: true,
       });
     }
-    return this.expandOlderMessages;
   }
 
-  // --- Camera Framing with Bounded Zoom & Hysteresis (§1) ---
+  getWindowToggleLabel() {
+    if (this.mode === "worldline_history") {
+      return this.collapseHistoryRuns ? "History: Compact" : "History: All Cuts";
+    }
+    return this.expandOlderMessages ? "Window: All Messages" : "Window: Sliding";
+  }
+
+  // --- Camera Framing with Unclamped Fit World, Bounded Follow Zoom & Hysteresis (§1) ---
   applyTransformProgrammatically(tx, ty, tk) {
     this.isProgrammaticZoom = true;
     try {
@@ -225,7 +258,7 @@ export class GraphWorkbenchView {
       x: target.x,
       y: target.y,
       k: target.k,
-      duration: 0.38,
+      duration: 0.36,
       ease: "power2.out",
       onUpdate: () => {
         this.applyTransformProgrammatically(proxy.x, proxy.y, proxy.k);
@@ -258,26 +291,47 @@ export class GraphWorkbenchView {
     if (!Number.isFinite(minX)) {
       return null;
     }
-    return { minX, minY, maxX, maxY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) };
+    return {
+      minX,
+      minY,
+      maxX,
+      maxY,
+      width: Math.max(1, maxX - minX),
+      height: Math.max(1, maxY - minY),
+    };
   }
 
   applyCameraForPositioned(positioned, { animate = true, forceReframe = false } = {}) {
     if (this.cameraMode === "free") {
       return;
     }
-    const viewW = this.svgEl.clientWidth || 720;
-    const viewH = this.svgEl.clientHeight || 460;
-    const allItems = [...positioned.nodes, ...positioned.overlays];
+    const rect = this.svgEl.getBoundingClientRect?.();
+    const viewW = (rect && rect.width > 0 ? rect.width : this.svgEl.clientWidth) || 720;
+    const viewH = (rect && rect.height > 0 ? rect.height : this.svgEl.clientHeight) || 460;
+    const allItems = [
+      ...(positioned.swimlanes || []).map((lane) => ({
+        x: 8,
+        y: lane.y - 12,
+        w: lane.bandWidth,
+        h: lane.h + 24,
+      })),
+      ...(positioned.laneHeaders || []),
+      ...positioned.nodes,
+      ...positioned.overlays,
+    ];
     const allBox = this.computeBoundingBox(allItems);
     if (!allBox) {
       return;
     }
 
     if (this.cameraMode === "fit") {
-      const pad = 38;
+      const pad = 28;
       const k = Math.min(
-        1.14,
-        Math.max(0.24, Math.min((viewW - pad * 2) / allBox.width, (viewH - pad * 2) / allBox.height))
+        1.16,
+        Math.max(
+          0.05,
+          Math.min((viewW - pad * 2) / allBox.width, (viewH - pad * 2) / allBox.height)
+        )
       );
       const tx = (viewW - allBox.width * k) / 2 - allBox.minX * k;
       const ty = (viewH - allBox.height * k) / 2 - allBox.minY * k;
@@ -295,15 +349,18 @@ export class GraphWorkbenchView {
       focalItems = positioned.nodes.slice(-4);
     }
 
-    let box = this.computeBoundingBox(focalItems) || allBox;
+    const box = this.computeBoundingBox(focalItems) || allBox;
     const idealKRaw = Math.min(
       (viewW - FOLLOW_PAD * 2) / box.width,
       (viewH - FOLLOW_PAD * 2) / box.height
     );
     const k = Math.min(MAX_FOLLOW_SCALE, Math.max(MIN_FOLLOW_SCALE, idealKRaw));
 
-    // Hysteresis: avoid gratuitous camera movement when activity already fits comfortably inside viewport
-    if (!forceReframe && this.currentTransform.k >= MIN_FOLLOW_SCALE && this.currentTransform.k <= MAX_FOLLOW_SCALE) {
+    if (
+      !forceReframe &&
+      this.currentTransform.k >= MIN_FOLLOW_SCALE &&
+      this.currentTransform.k <= MAX_FOLLOW_SCALE
+    ) {
       const cur = this.currentTransform;
       const visMinX = (HYSTERESIS_INNER_MARGIN - cur.x) / cur.k;
       const visMinY = (HYSTERESIS_INNER_MARGIN - cur.y) / cur.k;
@@ -327,18 +384,16 @@ export class GraphWorkbenchView {
     this.tweenCameraTo({ x: tx, y: ty, k }, animate);
   }
 
-  // --- Spatial Continuity Layouts (§7) ---
+  // --- 1. Room WARP State Layout (§7) ---
   layoutRoomState(data, stepChoreo, includeRetired = false) {
     const rawNodes = (data.nodes || []).map((n) => ({ ...n, w: 186, h: 54, retired: false }));
     const retiredNodes = includeRetired
       ? (stepChoreo?.retired_nodes || []).map((n) => ({ ...n, w: 186, h: 54, retired: true }))
       : [];
 
-    // Identify messages vs structural nodes
     const msgNodes = rawNodes.filter((n) => n.kind === "message");
     const nonMsgNodes = [...rawNodes.filter((n) => n.kind !== "message"), ...retiredNodes];
 
-    // Sliding / collapsible historical transcript window (§1, §7)
     const pinnedMsgIds = new Set();
     for (const m of msgNodes.slice(-4)) {
       pinnedMsgIds.add(m.id);
@@ -382,7 +437,6 @@ export class GraphWorkbenchView {
       }
     }
 
-    // Position non-message nodes in persistent anchored coordinates!
     let reqIdx = 0;
     for (const n of nonMsgNodes) {
       switch (n.kind) {
@@ -414,7 +468,6 @@ export class GraphWorkbenchView {
           break;
         }
         case "bid_round": {
-          // If both retired parent round and new child round exist (branch activation), offset retired slightly left
           n.x = 536;
           n.y = n.retired && rawNodes.some((rn) => rn.kind === "bid_round") ? 260 : 188;
           break;
@@ -442,7 +495,6 @@ export class GraphWorkbenchView {
       }
     }
 
-    // Position visible sliding message horizon so newer messages enter smoothly while older ones recede upward
     const msgStartY = collapsedGroupNode ? 252 : 188;
     visibleMsgs.forEach((m, idx) => {
       m.x = 274;
@@ -457,7 +509,6 @@ export class GraphWorkbenchView {
     ];
     const nodeMap = new Map(finalNodes.map((n) => [n.id, n]));
 
-    // Filter & rewire edges around collapsed transcript group + include retired edges when active
     const rawEdges = [
       ...(data.edges || []),
       ...(includeRetired ? stepChoreo?.retired_edges || [] : []),
@@ -485,7 +536,6 @@ export class GraphWorkbenchView {
       }
     }
 
-    // Position external submission overlays opposite their target node without overlapping
     const hasSlots = finalNodes.some((n) => n.kind === "bid_slot");
     const baseOverlayX = hasSlots ? 986 : 768;
     const targetCounts = new Map();
@@ -511,13 +561,16 @@ export class GraphWorkbenchView {
       nodes: finalNodes,
       edges: finalEdges,
       overlays,
+      laneHeaders: [],
+      swimlanes: [],
       focalIds,
       collapsedCount: collapsedIds.size,
     };
   }
 
+  // --- 2. Ledger-Complete Topological Evidence DAG Layout ---
   layoutCausalDag(data) {
-    const nodes = (data.nodes || []).map((n) => ({ ...n, w: 188, h: 54, retired: false }));
+    const nodes = (data.nodes || []).map((n) => ({ ...n, w: 192, h: 54, retired: false }));
     const byDepth = new Map();
     for (const n of nodes) {
       const d = Number(n.depth ?? 0);
@@ -530,43 +583,207 @@ export class GraphWorkbenchView {
     for (const d of sortedDepths) {
       const col = byDepth.get(d);
       col.forEach((n, idx) => {
-        n.x = 36 + d * 228;
-        n.y = 32 + idx * 76;
+        n.x = 36 + d * 232;
+        n.y = 32 + idx * 74;
       });
     }
-    const focalIds = nodes.filter((n) => n.depth <= 2).map((n) => n.id);
+    // Focus active/terminal effects (`depth == 0`) or selected node so Follow Activity frames readable cards!
+    const selectedMatch = this.selectedFocusId
+      ? nodes.find(
+          (n) => n.focus_id === this.selectedFocusId || n.id.endsWith(`:${this.selectedFocusId}`)
+        )
+      : null;
+    const focalIds = selectedMatch
+      ? [selectedMatch.id]
+      : nodes
+          .filter((n) => Number(n.depth ?? 0) <= 1)
+          .slice(-5)
+          .map((n) => n.id);
     return {
       nodes,
       edges: data.edges || [],
       overlays: [],
+      laneHeaders: [],
+      swimlanes: [],
       focalIds,
       collapsedCount: 0,
     };
   }
 
+  // --- 3. Git-Style Worldline Swimlane Layout with Collapsible Linear Stretches ---
   layoutHistoryTree(data) {
-    const nodes = (data.nodes || []).map((n) => ({ ...n, w: 194, h: 56, retired: false }));
-    const branchOrder = [];
-    for (const n of nodes) {
-      if (!branchOrder.includes(n.worldline_id)) {
-        branchOrder.push(n.worldline_id);
+    const rawNodes = (data.nodes || []).map((n) => ({ ...n, w: 194, h: 56, retired: false }));
+    const rawEdges = data.edges || [];
+    const lanesMeta = data.lanes || [];
+
+    // Group cuts by worldline in cut_index order
+    const byWl = new Map();
+    for (const n of rawNodes) {
+      if (!byWl.has(n.worldline_id)) {
+        byWl.set(n.worldline_id, []);
+      }
+      byWl.get(n.worldline_id).push(n);
+    }
+    for (const list of byWl.values()) {
+      list.sort((a, b) => Number(a.cut_index) - Number(b.cut_index));
+    }
+
+    // Identify cursor neighbors so immediate context around the cursor never collapses
+    const cursorNode = rawNodes.find((n) => n.is_cursor);
+    const keepExpandedIds = new Set();
+    if (cursorNode) {
+      keepExpandedIds.add(cursorNode.id);
+      const siblings = byWl.get(cursorNode.worldline_id) || [];
+      const cPos = siblings.findIndex((s) => s.id === cursorNode.id);
+      if (cPos > 0) keepExpandedIds.add(siblings[cPos - 1].id);
+      if (cPos >= 0 && cPos + 1 < siblings.length) keepExpandedIds.add(siblings[cPos + 1].id);
+    }
+
+    const visibleNodes = [];
+    const collapsedNodeReplacement = new Map(); // hidden cutId -> compressed pill id
+
+    for (const [wlId, cuts] of byWl.entries()) {
+      if (!this.collapseHistoryRuns) {
+        visibleNodes.push(...cuts);
+        continue;
+      }
+      let idx = 0;
+      while (idx < cuts.length) {
+        const cur = cuts[idx];
+        const isMustKeep = Boolean(cur.is_landmark) || keepExpandedIds.has(cur.id);
+        if (isMustKeep) {
+          visibleNodes.push(cur);
+          idx++;
+          continue;
+        }
+        let end = idx;
+        while (
+          end + 1 < cuts.length &&
+          !cuts[end + 1].is_landmark &&
+          !keepExpandedIds.has(cuts[end + 1].id)
+        ) {
+          end++;
+        }
+        const runLen = end - idx + 1;
+        const firstCut = cuts[idx];
+        const lastCut = cuts[end];
+        const runId = `${wlId}:${firstCut.cut_index}-${lastCut.cut_index}`;
+
+        if (runLen >= 2 && !this.expandedHistoryRunIds.has(runId)) {
+          const pillId = `hist-run:${runId}`;
+          const pillNode = {
+            id: pillId,
+            run_id: runId,
+            worldline_id: wlId,
+            lane_row: firstCut.lane_row,
+            cut_index: firstCut.cut_index,
+            kind: "collapsed_history_run",
+            label: `⋯ ${runLen} linear cuts`,
+            subtitle: `c${firstCut.cut_index}..c${lastCut.cut_index} · click to expand`,
+            w: 174,
+            h: 50,
+            retired: false,
+          };
+          visibleNodes.push(pillNode);
+          for (let k = idx; k <= end; k++) {
+            collapsedNodeReplacement.set(cuts[k].id, pillId);
+          }
+        } else {
+          for (let k = idx; k <= end; k++) {
+            visibleNodes.push(cuts[k]);
+          }
+        }
+        idx = end + 1;
       }
     }
-    branchOrder.sort();
-    const laneIndex = new Map(branchOrder.map((id, i) => [id, i]));
-    for (const n of nodes) {
-      const row = laneIndex.get(n.worldline_id) ?? 0;
-      const cutIdx = Number(n.cut_index ?? 0);
-      n.x = 36 + cutIdx * 220;
-      n.y = 36 + row * 108;
+
+    // Rewire edges through compressed pills & deduplicate internal self-edges
+    const visibleById = new Map(visibleNodes.map((n) => [n.id, n]));
+    const edgeDedup = new Map();
+    for (const e of rawEdges) {
+      const from = collapsedNodeReplacement.get(e.from) || e.from;
+      const to = collapsedNodeReplacement.get(e.to) || e.to;
+      if (from === to || !visibleById.has(from) || !visibleById.has(to)) {
+        continue;
+      }
+      const key = `${from}->${to}`;
+      if (!edgeDedup.has(key) || e.kind === "forked_to") {
+        edgeDedup.set(key, { ...e, from, to });
+      }
     }
-    const cursorNode = nodes.find((n) => n.is_cursor);
+    const visibleEdges = Array.from(edgeDedup.values());
+
+    // Assign compact topological X columns along the history tree so nested branches align right below their parent fork!
+    const inDeg = new Map(visibleNodes.map((n) => [n.id, 0]));
+    const adj = new Map(visibleNodes.map((n) => [n.id, []]));
+    for (const e of visibleEdges) {
+      adj.get(e.from).push(e.to);
+      inDeg.set(e.to, (inDeg.get(e.to) || 0) + 1);
+    }
+    const colMap = new Map(visibleNodes.map((n) => [n.id, 0]));
+    const queue = [];
+    for (const [id, deg] of inDeg.entries()) {
+      if (deg === 0) queue.push(id);
+    }
+    while (queue.length > 0) {
+      const u = queue.shift();
+      const cU = colMap.get(u) || 0;
+      for (const v of adj.get(u) || []) {
+        if (cU + 1 > (colMap.get(v) || 0)) {
+          colMap.set(v, cU + 1);
+        }
+        inDeg.set(v, inDeg.get(v) - 1);
+        if (inDeg.get(v) === 0) {
+          queue.push(v);
+        }
+      }
+    }
+
+    const LANE_START_X = 248;
+    const COL_STEP_X = 216;
+    const LANE_STEP_Y = 112;
+    const TOP_Y = 34;
+
+    let maxX = LANE_START_X + 220;
+    for (const n of visibleNodes) {
+      const row = Number(n.lane_row ?? 0);
+      const col = colMap.get(n.id) || 0;
+      n.x = LANE_START_X + col * COL_STEP_X;
+      n.y = TOP_Y + row * LANE_STEP_Y;
+      maxX = Math.max(maxX, n.x + n.w + 32);
+    }
+
+    const laneHeaders = lanesMeta.map((lane) => {
+      const row = Number(lane.lane_row ?? 0);
+      return {
+        ...lane,
+        id: `lane-header:${lane.worldline_id}`,
+        x: 16,
+        y: TOP_Y + row * LANE_STEP_Y,
+        w: 208,
+        h: 56,
+        bandWidth: maxX,
+      };
+    });
+
+    // Focal neighborhood around cursor cut so Follow Activity automatically tracks selected child tips!
+    const focalIds = [];
+    if (cursorNode && visibleById.has(cursorNode.id)) {
+      focalIds.push(cursorNode.id);
+      for (const e of visibleEdges) {
+        if (e.to === cursorNode.id) focalIds.push(e.from);
+        if (e.from === cursorNode.id) focalIds.push(e.to);
+      }
+    }
+
     return {
-      nodes,
-      edges: data.edges || [],
+      nodes: visibleNodes,
+      edges: visibleEdges,
       overlays: [],
-      focalIds: cursorNode ? [cursorNode.id] : [],
-      collapsedCount: 0,
+      laneHeaders,
+      swimlanes: laneHeaders,
+      focalIds,
+      collapsedCount: collapsedNodeReplacement.size,
     };
   }
 
@@ -582,11 +799,73 @@ export class GraphWorkbenchView {
     return this.layoutHistoryTree(sub);
   }
 
-  // --- Keyed D3 Scene Join (Zero Gratuitous Re-Creation, §7) ---
+  // --- Keyed D3 Scene Join ---
   drawPositionedScene(positioned, selectedFocusId, animateLayout = true) {
     this.lastPositioned = positioned;
     const nodeMap = new Map(positioned.nodes.map((n) => [n.id, n]));
     const useAnim = animateLayout && !prefersReducedMotion();
+
+    // 0. Git-Style Horizontal Swimlane Guides & Branch Headers (`worldline_history`)
+    this.swimlaneLayer.selectAll("*").remove();
+    if (this.mode === "worldline_history" && (positioned.swimlanes?.length || 0) > 0) {
+      for (const lane of positioned.swimlanes) {
+        const g = this.swimlaneLayer
+          .append("g")
+          .attr("class", "swimlane-band")
+          .attr("data-lane-wl", lane.worldline_id);
+
+        g.append("rect")
+          .attr("x", 8)
+          .attr("y", lane.y - 12)
+          .attr("width", lane.bandWidth)
+          .attr("height", lane.h + 24)
+          .attr("rx", 10)
+          .attr("fill", lane.is_active_worldline ? "var(--secondary)" : "none")
+          .attr("stroke", "var(--border)")
+          .attr("stroke-width", 1)
+          .attr("stroke-dasharray", lane.is_active_worldline ? null : "4,4")
+          .style("opacity", lane.is_active_worldline ? 0.55 : 0.45);
+
+        const hdr = g
+          .append("g")
+          .attr("class", "swimlane-header-card")
+          .attr("transform", `translate(${lane.x}, ${lane.y})`)
+          .style("cursor", "pointer")
+          .on("click", () => {
+            this.callbacks?.onSelectHistoryCut?.(lane.worldline_id, Number(lane.tip_cut_index ?? 0));
+          });
+
+        hdr
+          .append("rect")
+          .attr("width", lane.w)
+          .attr("height", lane.h)
+          .attr("rx", 8)
+          .attr("fill", "var(--sidebar)")
+          .attr("stroke", lane.is_active_worldline ? "var(--primary)" : "var(--sidebar-border)")
+          .attr("stroke-width", lane.is_active_worldline ? 2.2 : 1.3);
+
+        hdr
+          .append("text")
+          .attr("x", 10)
+          .attr("y", 21)
+          .attr("fill", "var(--sidebar-foreground)")
+          .attr("font-size", "12px")
+          .attr("font-weight", "700")
+          .text(truncateText(`${lane.worldline_id} · ${lane.label}`, 26));
+
+        const originSub = lane.fork_origin
+          ? `from ${lane.fork_origin.parent_worldline_id}@c${lane.fork_origin.parent_cut_index} · tip c${lane.tip_cut_index}`
+          : `root branch · tip c${lane.tip_cut_index}`;
+        hdr
+          .append("text")
+          .attr("x", 10)
+          .attr("y", 40)
+          .attr("fill", "var(--muted-foreground)")
+          .attr("font-size", "10.5px")
+          .attr("font-family", "ui-monospace, monospace")
+          .text(truncateText(originSub, 28));
+      }
+    }
 
     // 1. Keyed Edges
     const edgeKey = (e) => `${e.from}->${e.to}:${e.kind}`;
@@ -595,6 +874,18 @@ export class GraphWorkbenchView {
     const computeEdgePath = (edge) => {
       const src = nodeMap.get(edge.from);
       const dst = nodeMap.get(edge.to);
+      if (this.mode === "worldline_history") {
+        const x1 = src.x + src.w;
+        const y1 = src.y + src.h / 2;
+        const x2 = dst.x;
+        const y2 = dst.y + dst.h / 2;
+        if (edge.kind === "forked_to") {
+          const bendX = src.x + src.w + 26;
+          return `M ${x1} ${y1} C ${bendX} ${y1}, ${bendX - 10} ${y2}, ${x2} ${y2}`;
+        }
+        const midX = (x1 + x2) / 2;
+        return `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
+      }
       const x1 = src.x + src.w / 2;
       const y1 = src.y + src.h / 2;
       const x2 = dst.x + dst.w / 2;
@@ -637,7 +928,7 @@ export class GraphWorkbenchView {
       .attr("stroke", (e) =>
         e.retired
           ? "var(--destructive)"
-          : e.cyclic_nav
+          : e.kind === "forked_to" || e.cyclic_nav
             ? "var(--chart-1)"
             : e.same_root
               ? "var(--destructive)"
@@ -645,14 +936,22 @@ export class GraphWorkbenchView {
                 ? "var(--chart-5)"
                 : "var(--muted-foreground)"
       )
-      .attr("stroke-width", (e) => (e.kind === "lease_holder" ? 2.2 : e.cyclic_nav || e.same_root ? 1.8 : 1.35))
+      .attr("stroke-width", (e) =>
+        e.kind === "forked_to" || e.kind === "lease_holder"
+          ? 2.3
+          : e.cyclic_nav || e.same_root
+            ? 1.8
+            : 1.35
+      )
       .attr("stroke-dasharray", (e) => (e.retired || e.cyclic_nav || e.same_root ? "5,4" : null))
       .attr("marker-end", (e) =>
         e.retired || e.same_root
           ? "url(#arrow-danger)"
-          : e.cyclic_nav
-            ? "url(#arrow-cyclic)"
-            : "url(#arrow-solid)"
+          : e.kind === "forked_to"
+            ? "url(#arrow-fork)"
+            : e.cyclic_nav
+              ? "url(#arrow-cyclic)"
+              : "url(#arrow-solid)"
       );
 
     edgeJoin.select("text.edge-label").each(function (e) {
@@ -660,13 +959,13 @@ export class GraphWorkbenchView {
       if (e.cyclic_nav || e.same_root || e.kind === "forked_to") {
         const src = nodeMap.get(e.from);
         const dst = nodeMap.get(e.to);
-        const lx = e.cyclic_nav ? Math.max(src.x, dst.x) + src.w + 14 : (src.x + dst.x + src.w) / 2;
-        const ly = (src.y + dst.y + src.h) / 2 - 4;
+        const lx = e.cyclic_nav ? Math.max(src.x, dst.x) + src.w + 14 : (src.x + src.w + dst.x) / 2 - 18;
+        const ly = (src.y + dst.y + src.h) / 2 - 5;
         txt
           .attr("x", lx)
           .attr("y", ly)
-          .attr("fill", e.same_root ? "var(--destructive)" : "var(--muted-foreground)")
-          .text(e.same_root ? "same root" : e.kind);
+          .attr("fill", e.same_root ? "var(--destructive)" : e.kind === "forked_to" ? "var(--chart-1)" : "var(--muted-foreground)")
+          .text(e.same_root ? "same root" : e.kind === "forked_to" ? "fork" : e.kind);
       } else {
         txt.text("");
       }
@@ -675,7 +974,9 @@ export class GraphWorkbenchView {
     // 2. Keyed Nodes
     const isNodeSelected = (d) =>
       Boolean(d.is_cursor) ||
-      Boolean(selectedFocusId && (d.focus_id === selectedFocusId || d.id.endsWith(`:${selectedFocusId}`)));
+      Boolean(
+        selectedFocusId && (d.focus_id === selectedFocusId || d.id.endsWith(`:${selectedFocusId}`))
+      );
 
     const nodeJoin = this.nodeLayer
       .selectAll("g.graph-node")
@@ -702,7 +1003,7 @@ export class GraphWorkbenchView {
             .attr("font-family", "ui-monospace, monospace");
           g.append("text")
             .attr("class", "node-stage-tag")
-            .attr("x", 178)
+            .attr("x", 184)
             .attr("y", 14)
             .attr("text-anchor", "end")
             .attr("font-size", "9px")
@@ -737,7 +1038,22 @@ export class GraphWorkbenchView {
           this.callbacks?.onToggleOlderMessages?.();
           return;
         }
-        if (this.mode === "worldline_history" && d.worldline_id !== undefined && d.cut_index !== undefined) {
+        if (d.kind === "collapsed_history_run" && d.run_id) {
+          this.expandedHistoryRunIds.add(d.run_id);
+          if (this.lastGraphData) {
+            this.renderCanonical(this.lastGraphData, this.selectedFocusId, {
+              animateLayout: true,
+              updateCamera: this.cameraMode !== "free",
+              forceCameraReframe: true,
+            });
+          }
+          return;
+        }
+        if (
+          this.mode === "worldline_history" &&
+          d.worldline_id !== undefined &&
+          d.cut_index !== undefined
+        ) {
           this.callbacks?.onSelectHistoryCut?.(d.worldline_id, Number(d.cut_index));
           return;
         }
@@ -749,11 +1065,16 @@ export class GraphWorkbenchView {
       .select("rect.node-rect")
       .attr("width", (d) => d.w)
       .attr("height", (d) => d.h)
-      .attr("fill", (d) => fillForNodeKind(d.kind, isNodeSelected(d), d.retired))
-      .attr("stroke", (d) => strokeForNodeKind(d.kind, isNodeSelected(d), d.retired))
-      .attr("stroke-width", (d) => (isNodeSelected(d) ? 2.6 : 1.55))
+      .attr("fill", (d) => fillForNode(d, isNodeSelected(d)))
+      .attr("stroke", (d) => strokeForNode(d, isNodeSelected(d)))
+      .attr("stroke-width", (d) => (isNodeSelected(d) ? 2.7 : 1.55))
       .attr("stroke-dasharray", (d) =>
-        d.retired || d.kind === "refused_completion" || d.kind === "refusal_cut" || d.kind === "collapsed_transcript"
+        d.retired ||
+        isTerminalCanceledOrExpired(d.status) ||
+        d.kind === "refused_completion" ||
+        d.kind === "refusal_cut" ||
+        d.kind === "collapsed_transcript" ||
+        d.kind === "collapsed_history_run"
           ? "5,3"
           : null
       );
@@ -770,10 +1091,10 @@ export class GraphWorkbenchView {
 
     nodeJoin
       .select("text.node-stage-tag")
-      .attr("fill", "var(--destructive)")
-      .text((d) => (d.retired ? "RETIRING" : ""));
+      .attr("fill", (d) => (d.is_cursor ? "var(--primary)" : "var(--destructive)"))
+      .text((d) => (d.retired ? "RETIRING" : d.is_cursor ? "HERE" : ""));
 
-    // 3. Keyed External Submission Overlays
+    // 3. External Submission Overlays
     this.overlayLayer.selectAll("*").remove();
     if (this.mode === "room_state" && positioned.overlays.length > 0) {
       for (const ov of positioned.overlays) {
@@ -995,7 +1316,11 @@ export class GraphWorkbenchView {
       .attr("fill", "var(--destructive)")
       .attr("font-size", "11px")
       .attr("font-weight", "700")
-      .text(stageStep >= 3 ? `ADMISSION GATE · REFUSED (${refusal.code})` : "ADMISSION GATE · CHECKING EPOCH");
+      .text(
+        stageStep >= 3
+          ? `ADMISSION GATE · REFUSED (${refusal.code})`
+          : "ADMISSION GATE · CHECKING EPOCH"
+      );
 
     const expEp = refusal.expected_epoch ?? "stale";
     const actEp = refusal.actual_epoch ?? "?";
@@ -1027,7 +1352,6 @@ export class GraphWorkbenchView {
     const choreo = graphPayload?.step_choreography;
     const evClass = choreo?.event_class || "routine_transition";
 
-    // Instant, reduced-motion, or non-Room views render canonical state immediately with zero fabrication
     if (
       durationMs <= 0 ||
       prefersReducedMotion() ||
@@ -1045,14 +1369,22 @@ export class GraphWorkbenchView {
 
     const includeRetiredDuringStages =
       (choreo.retired_nodes?.length || 0) > 0 &&
-      (evClass === "bid_resolution" || evClass === "human_interruption" || evClass === "worldline_divergence");
+      (evClass === "bid_resolution" ||
+        evClass === "human_interruption" ||
+        evClass === "worldline_divergence");
 
     const stagedPos = this.computePositioned(graphPayload, includeRetiredDuringStages);
     this.drawPositionedScene(stagedPos, this.selectedFocusId, true);
     this.applyCameraForPositioned(stagedPos, { animate: true });
     const nodeById = new Map(stagedPos.nodes.map((n) => [n.id, n]));
 
-    const stages = this.buildStagesForEvent(evClass, choreo, footprintsPayload, decisionPayload, nodeById);
+    const stages = this.buildStagesForEvent(
+      evClass,
+      choreo,
+      footprintsPayload,
+      decisionPayload,
+      nodeById
+    );
     if (stages.length <= 1) {
       this.renderCanonical(graphPayload, this.selectedFocusId, {
         animateLayout: true,
@@ -1094,16 +1426,18 @@ export class GraphWorkbenchView {
         idx * segSec
       );
     });
-    // Pad timeline end so final stage holds for its full segment before `onComplete` settles
     tl.to({}, { duration: segSec }, (stages.length - 1) * segSec);
   }
 
   buildStagesForEvent(evClass, choreo, footprintsPayload, decisionPayload, nodeById) {
-    // --- §3 Parallel Bidding Choreography (7 explicit stages) ---
     if (evClass === "concurrent_bid_commit") {
-      const sharedNodes = (choreo.shared_read_node_ids || []).map((id) => nodeById.get(id)).filter(Boolean);
+      const sharedNodes = (choreo.shared_read_node_ids || [])
+        .map((id) => nodeById.get(id))
+        .filter(Boolean);
       const writeTargets = choreo.candidate_write_targets || [];
-      const hasConflicts = (footprintsPayload?.pairwise_independence || []).some((c) => !c.independent);
+      const hasConflicts = (footprintsPayload?.pairwise_independence || []).some(
+        (c) => !c.independent
+      );
 
       return [
         {
@@ -1136,7 +1470,7 @@ export class GraphWorkbenchView {
             for (const [nid, count] of seen.entries()) {
               this.drawHalo(
                 nodeById.get(nid),
-                count > 1 ? `W/W CONFLICT (${count} bids)` : "DISJOINT WRITE",
+                count > 1 ? `W/W CONFLICT (${count} bids)` : "ISOLATED SLOT WRITE",
                 count > 1 ? "var(--destructive)" : "var(--chart-2)"
               );
             }
@@ -1145,7 +1479,7 @@ export class GraphWorkbenchView {
         {
           label: "4/7 · Reveal pairwise footprint independence matrix",
           apply: () => {
-            sharedNodes.forEach((n) => this.drawHalo(n, "READ ONLY", "var(--chart-3)"));
+            sharedNodes.forEach((n) => this.drawHalo(n, "SHARED READS · 0 CONFLICTS", "var(--chart-3)"));
           },
         },
         {
@@ -1175,7 +1509,9 @@ export class GraphWorkbenchView {
           },
         },
         {
-          label: `7/7 · Publish TickReceipt & new state_root (${String(decisionPayload?.post_root_hex || "").slice(0, 10)}…)`,
+          label: `7/7 · Publish TickReceipt & new state_root (${String(
+            decisionPayload?.post_root_hex || ""
+          ).slice(0, 10)}…)`,
           apply: () => {
             this.drawHalo(nodeById.get("floor:controller"), "RECEIPT SEALED", "var(--primary)");
           },
@@ -1183,7 +1519,6 @@ export class GraphWorkbenchView {
       ];
     }
 
-    // --- §4 Floor Arbitration Choreography (7 explicit stages) ---
     if (evClass === "bid_resolution" && choreo.arbitration_card) {
       const arb = choreo.arbitration_card;
       const recMsgNodes = (arb.recency_message_ids || [])
@@ -1250,7 +1585,11 @@ export class GraphWorkbenchView {
             for (const r of rows) {
               const sNode = nodeById.get(r.slot_node_id);
               if (sNode && r.won) {
-                this.drawHalo(sNode, `WINNER (${r.adjusted_score_tenths} ≥ ${arb.threshold_tenths})`, "var(--primary)");
+                this.drawHalo(
+                  sNode,
+                  `WINNER (${r.adjusted_score_tenths} ≥ ${arb.threshold_tenths})`,
+                  "var(--primary)"
+                );
               }
             }
           },
@@ -1272,19 +1611,26 @@ export class GraphWorkbenchView {
           apply: () => {
             this.drawArbitrationScoreboard(arb, 7);
             if (arb.granted_lease_id) {
-              this.drawHalo(nodeById.get(`lease:${arb.granted_lease_id}`), "GRANTED LEASE", "var(--primary)");
+              this.drawHalo(
+                nodeById.get(`lease:${arb.granted_lease_id}`),
+                "GRANTED LEASE",
+                "var(--primary)"
+              );
             }
           },
         },
       ];
     }
 
-    // --- §5 Part A: Human Interruption Centerpiece (5 stages) ---
     if (evClass === "human_interruption" && choreo.interruption_card) {
       const ic = choreo.interruption_card;
       const leaseNode = ic.revoked_lease_id ? nodeById.get(`lease:${ic.revoked_lease_id}`) : null;
-      const invNode = ic.revoked_invocation_id ? nodeById.get(`inv:${ic.revoked_invocation_id}`) : null;
-      const msgNode = ic.interrupting_message_id ? nodeById.get(`msg:${ic.interrupting_message_id}`) : null;
+      const invNode = ic.revoked_invocation_id
+        ? nodeById.get(`inv:${ic.revoked_invocation_id}`)
+        : null;
+      const msgNode = ic.interrupting_message_id
+        ? nodeById.get(`msg:${ic.interrupting_message_id}`)
+        : null;
 
       return [
         {
@@ -1335,7 +1681,6 @@ export class GraphWorkbenchView {
       ];
     }
 
-    // --- §5 Part B: Stale Completion Refusal Centerpiece (4 stages) ---
     if (evClass === "stale_completion_refusal" && choreo.refusal_card) {
       const rc = choreo.refusal_card;
       return [
@@ -1349,7 +1694,11 @@ export class GraphWorkbenchView {
           label: `2/4 · Compare expected epoch (${rc.expected_epoch ?? "stale"}) vs room epoch (${rc.actual_epoch})`,
           apply: () => {
             this.drawEpochGateCard(rc, 2);
-            this.drawHalo(nodeById.get("floor:controller"), `ROOM EPOCH = ${rc.actual_epoch}`, "var(--primary)");
+            this.drawHalo(
+              nodeById.get("floor:controller"),
+              `ROOM EPOCH = ${rc.actual_epoch}`,
+              "var(--primary)"
+            );
           },
         },
         {
@@ -1362,13 +1711,16 @@ export class GraphWorkbenchView {
           label: "4/4 · Hold: The history advanced. The room didn't change.",
           apply: () => {
             this.drawEpochGateCard(rc, 4);
-            this.drawHalo(nodeById.get("floor:controller"), "ECHO ROOT UNCHANGED", "var(--destructive)");
+            this.drawHalo(
+              nodeById.get("floor:controller"),
+              "ECHO ROOT UNCHANGED",
+              "var(--destructive)"
+            );
           },
         },
       ];
     }
 
-    // --- Routine / Message Append / Round Creation / Divergence (2 brisk stages) ---
     return [
       {
         label: `1/2 · Evaluate ${evClass.replaceAll("_", " ")}`,

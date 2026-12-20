@@ -1,4 +1,4 @@
-// Causal Provenance, Interactive 5-Class Footprint Matrix, Native Receipt Inspector, and Worldline Comparator (§2, §3, §4, §5, §6).
+// Causal Provenance, 3-Property Footprint Matrix, Native Receipt Inspector, and Multi-Coordinate Worldline Comparator.
 
 function esc(value) {
   return String(value ?? "")
@@ -13,19 +13,34 @@ function shortHex(hexStr, len = 14) {
   return s.length > len ? `${s.slice(0, len)}…` : s;
 }
 
-function classifyBadgeLabel(cls) {
-  switch (cls) {
-    case "shared_reads":
-      return "Shared Reads (R/R)";
-    case "read_write_conflict":
-      return "R/W Conflict";
-    case "write_write_conflict":
-      return "W/W Conflict";
-    case "independent":
-      return "Independent";
-    default:
-      return "Unavailable";
+function summarizeThreeProperties(cell) {
+  const hasSharedReads = (cell.shared_reads || []).length > 0;
+  const conflictCount = (cell.ww_conflicts || []).length + (cell.rw_conflicts || []).length;
+  const isUnavailable = cell.classification === "unavailable_evidence";
+  if (isUnavailable) {
+    return {
+      sharedReadsText: "Unknown",
+      conflictsText: "Unknown",
+      independentText: "Unavailable",
+      cellHeadline: "Unavailable",
+      cellSubline: "Missing footprint",
+    };
   }
+  const hasWW = (cell.ww_conflicts || []).length > 0;
+  const hasRW = (cell.rw_conflicts || []).length > 0;
+  const conflictKind = hasWW && hasRW ? "W/W + R/W" : hasWW ? "W/W" : hasRW ? "R/W" : "None";
+
+  return {
+    sharedReadsText: hasSharedReads ? `Yes (${cell.shared_reads.length})` : "No",
+    conflictsText: conflictCount > 0 ? `${conflictKind} (${conflictCount})` : "None",
+    independentText: cell.independent ? "Yes" : "No",
+    cellHeadline: cell.independent ? "Independent" : `Conflict (${conflictKind})`,
+    cellSubline: cell.independent
+      ? hasSharedReads
+        ? "Shared reads · 0 conflicts"
+        : "No shared resources"
+      : `${conflictCount} conflicting access${conflictCount === 1 ? "" : "es"}`,
+  };
 }
 
 function renderObservationBlock(obs, heading, testIdPrefix) {
@@ -83,10 +98,7 @@ function renderAwardAndLeaseBlock(chain) {
                 ? "Timed out"
                 : String(s.raw_score_tenths ?? "—");
           const pen = s.status !== "score" ? "—" : s.recency_penalized ? `−${s.penalty_tenths}` : "0";
-          const adj =
-            s.status !== "score"
-              ? "—"
-              : String(s.adjusted_score_tenths ?? "—");
+          const adj = s.status !== "score" ? "—" : String(s.adjusted_score_tenths ?? "—");
           const resultText = s.won
             ? `<span class="badge badge-primary">Winner</span>`
             : s.status === "pass"
@@ -295,6 +307,8 @@ export function renderProvenanceTab(container, provenance, room, callbacks) {
             <tr><th>Status</th><td class="mono"><strong>${esc(inv.status)}</strong></td></tr>
             <tr><th>Holder &amp; Epoch</th><td class="mono">${esc(inv.holder_agent_id)} · expected epoch ${esc(inv.expected_epoch)}</td></tr>
             <tr><th>Window</th><td class="mono">${esc(inv.issued_at_ms)} ms → deadline ${esc(inv.generation_deadline_ms)} ms</td></tr>
+            ${inv.reissued_from_invocation_id ? `<tr><th>Reissued On Fork</th><td class="mono">from parent ${esc(inv.reissued_from_invocation_id)}</td></tr>` : ""}
+            ${inv.ended_at_cut_id ? `<tr><th>Ended At Cut</th><td class="mono">${esc(inv.ended_at_cut_id)}</td></tr>` : ""}
           </tbody>
         </table>
       </div>
@@ -409,7 +423,8 @@ export function renderFootprintsTab(container, decision, footprints, selectedMat
   const observedMap = new Map(observedList.map((a) => [a.candidate_id, a]));
   const pairs = footprints?.pairwise_independence || [];
 
-  // Build N×N interactive Footprint Independence Matrix (§3)
+  // Build N×N interactive Footprint Independence Matrix with explicit 3-property representation
+  // (`Shared reads`, `Conflicting accesses`, `Independent` — never conflating Independent with Disjoint!)
   let matrixSectionHtml = "";
   if (pairs.length > 0) {
     const involvedIds = [];
@@ -456,6 +471,7 @@ export function renderFootprintsTab(container, decision, footprints, selectedMat
             const canonicalKey = `${cell.candidate_a}::${cell.candidate_b}`;
             const isSel = canonicalKey === activePairKey;
             const cls = cell.classification || (cell.independent ? "independent" : "write_write_conflict");
+            const props = summarizeThreeProperties(cell);
             return `
               <td>
                 <button
@@ -464,7 +480,8 @@ export function renderFootprintsTab(container, decision, footprints, selectedMat
                   data-testid="matrix-cell-${rIdx}-${cIdx}"
                   data-matrix-pair="${esc(canonicalKey)}"
                 >
-                  ${esc(classifyBadgeLabel(cls))}
+                  <div>${esc(props.cellHeadline)}</div>
+                  <div style="font-size:0.67rem;font-weight:500;opacity:0.88;">${esc(props.cellSubline)}</div>
                 </button>
               </td>
             `;
@@ -474,27 +491,37 @@ export function renderFootprintsTab(container, decision, footprints, selectedMat
       })
       .join("");
 
-    const cellDetailHtml = activeCell
-      ? `
+    let cellDetailHtml = "";
+    if (activeCell) {
+      const props = summarizeThreeProperties(activeCell);
+      cellDetailHtml = `
         <div class="inspector-box" data-testid="matrix-cell-detail">
           <h4 class="inspector-box-title">
             <span>Selected Pair: <code>${esc(shortLabel(activeCell.candidate_a))} × ${esc(shortLabel(activeCell.candidate_b))}</code></span>
-            <span class="badge ${activeCell.independent ? "badge-primary" : "badge-destructive"}">
-              ${esc(classifyBadgeLabel(activeCell.classification))} · ${esc(activeCell.evidence_posture || "declared")}
-            </span>
+            <span class="badge mono">${esc(activeCell.evidence_posture || "declared")}</span>
           </h4>
-          <table class="kv-table">
+          <table class="kv-table" data-testid="matrix-three-properties">
             <tbody>
-              <tr><th>Shared Reads (R/R)</th><td class="mono">${esc((activeCell.shared_reads || []).join(", ") || "∅")}</td></tr>
-              <tr><th>Read/Write Conflicts</th><td class="mono">${esc((activeCell.rw_conflicts || []).join(", ") || "∅")}</td></tr>
-              <tr><th>Write/Write Conflicts</th><td class="mono">${esc((activeCell.ww_conflicts || []).join(", ") || "∅")}</td></tr>
+              <tr><th>Shared reads</th><td class="mono"><strong>${esc(props.sharedReadsText)}</strong>${
+                (activeCell.shared_reads || []).length > 0
+                  ? ` — ${esc(activeCell.shared_reads.join(", "))}`
+                  : ""
+              }</td></tr>
+              <tr><th>Conflicting accesses</th><td class="mono"><strong>${esc(props.conflictsText)}</strong>${
+                (activeCell.ww_conflicts || []).length + (activeCell.rw_conflicts || []).length > 0
+                  ? ` — ${esc([...(activeCell.ww_conflicts || []), ...(activeCell.rw_conflicts || [])].join(", "))}`
+                  : ""
+              }</td></tr>
+              <tr><th>Independent</th><td class="mono"><span class="badge ${
+                activeCell.independent ? "badge-primary" : "badge-destructive"
+              }">${esc(props.independentText)}</span></td></tr>
             </tbody>
           </table>
           ${renderCandidateAccessDetail(activeCell.candidate_a, candMap, observedMap)}
           ${renderCandidateAccessDetail(activeCell.candidate_b, candMap, observedMap)}
         </div>
-      `
-      : "";
+      `;
+    }
 
     matrixSectionHtml = `
       <div class="inspector-box" data-testid="footprint-matrix-box">
@@ -503,7 +530,7 @@ export function renderFootprintsTab(container, decision, footprints, selectedMat
           <span class="badge">Click cell to inspect</span>
         </h3>
         <div class="brand-subtitle">
-          Distinguishes Shared Reads (R/R), Read/Write Conflicts, Write/Write Conflicts, Independent, and Unavailable evidence.
+          Two operations can share read footprints (<code>R/R</code>) and remain completely independent when their writes do not conflict.
         </div>
         <div style="overflow-x:auto;">
           <table class="matrix-grid" data-testid="footprint-matrix-grid">
@@ -639,7 +666,17 @@ export function renderCompareTab(container, comparison, branches, leftId, rightI
     return;
   }
 
-  const fmtTuple = (tuple, isRoot = false) => {
+  const fmtPointOrTuple = (point, tuple, isRoot = false) => {
+    if (point) {
+      const lStr = isRoot
+        ? `${point.left_cut_id || "—"} (${shortHex(point.left_detail, 14)})`
+        : point.left_detail;
+      const rStr = isRoot
+        ? `${point.right_cut_id || "—"} (${shortHex(point.right_detail, 14)})`
+        : point.right_detail;
+      const tag = point.post_fork_ordinal > 0 ? `Event +${point.post_fork_ordinal}` : "Activation";
+      return `${tag} — Left: ${lStr} vs Right: ${rStr}`;
+    }
     if (!tuple) {
       return "None (identical)";
     }
@@ -655,9 +692,10 @@ export function renderCompareTab(container, comparison, branches, leftId, rightI
     .map((row) => {
       const l = row.left;
       const r = row.right;
+      const rowLabel = row.row_label || `#${row.cut_index}`;
       return `
         <tr>
-          <td class="mono">#${esc(row.cut_index)}</td>
+          <td class="mono">${esc(rowLabel)}</td>
           <td>
             ${
               l
@@ -695,17 +733,23 @@ export function renderCompareTab(container, comparison, branches, leftId, rightI
         <tbody>
           <tr><th>Common Ancestor Cut</th><td class="mono" data-testid="cmp-common-cut">${esc(comparison.common_cut_id)} (${esc(shortHex(comparison.common_root_hex, 18))})</td></tr>
           <tr><th>Branch Activation Step</th><td class="mono" data-testid="cmp-branch-activation">${esc(activationText)}</td></tr>
-          <tr><th>First Changed Input</th><td data-testid="cmp-first-input">${esc(fmtTuple(comparison.first_changed_input))}</td></tr>
-          <tr><th>First Changed Decision</th><td data-testid="cmp-first-decision">${esc(fmtTuple(comparison.first_changed_decision))}</td></tr>
-          <tr><th>First Changed State Root</th><td class="mono" data-testid="cmp-first-root">${esc(fmtTuple(comparison.first_changed_root, true))}</td></tr>
+          <tr><th>First Changed Input</th><td data-testid="cmp-first-input">${esc(
+            fmtPointOrTuple(comparison.first_changed_input_point, comparison.first_changed_input)
+          )}</td></tr>
+          <tr><th>First Changed Decision</th><td data-testid="cmp-first-decision">${esc(
+            fmtPointOrTuple(comparison.first_changed_decision_point, comparison.first_changed_decision)
+          )}</td></tr>
+          <tr><th>First Changed State Root</th><td class="mono" data-testid="cmp-first-root">${esc(
+            fmtPointOrTuple(comparison.first_changed_root_point, comparison.first_changed_root, true)
+          )}</td></tr>
         </tbody>
       </table>
     </div>
     <div class="inspector-box">
-      <h3 class="inspector-box-title"><span>Aligned History Cuts (from ${esc(comparison.common_cut_id)})</span></h3>
+      <h3 class="inspector-box-title"><span>Post-Ancestor Event Alignment (from ${esc(comparison.common_cut_id)})</span></h3>
       <table class="data-table" data-testid="cmp-aligned-table">
         <thead>
-          <tr><th>Idx</th><th>${esc(comparison.left_worldline_id)}</th><th>${esc(comparison.right_worldline_id)}</th><th>Root</th></tr>
+          <tr><th>Stage</th><th>${esc(comparison.left_worldline_id)}</th><th>${esc(comparison.right_worldline_id)}</th><th>Root</th></tr>
         </thead>
         <tbody>${alignedRowsHtml}</tbody>
       </table>
