@@ -77,13 +77,47 @@ function renderObservationBlock(obs, heading, testIdPrefix) {
   `;
 }
 
-function renderAwardAndLeaseBlock(chain) {
+function renderCommittedEvidenceDisclosure(fullHtml, stageProgress, expanded, onToggle) {
+  if (!stageProgress || stageProgress.stageIndex >= stageProgress.totalStages) {
+    return "";
+  }
+  return `
+    <details
+      class="inspector-box committed-disclosure"
+      data-testid="committed-evidence-accessible"
+      ${expanded ? "open" : ""}
+    >
+      <summary class="mono" style="cursor:pointer;font-size:0.78rem;font-weight:700;">
+        Committed Echo evidence (accessible anytime · Stage ${esc(stageProgress.stageIndex)}/${esc(stageProgress.totalStages)} playing)
+      </summary>
+      <div style="display:flex;flex-direction:column;gap:0.55rem;margin-top:0.45rem;">
+        ${fullHtml}
+      </div>
+    </details>
+  `;
+}
+
+function wireCommittedDisclosure(container, callbacks) {
+  const det = container.querySelector('[data-testid="committed-evidence-accessible"]');
+  if (det && callbacks?.onToggleCommittedEvidence) {
+    det.addEventListener("toggle", () => {
+      callbacks.onToggleCommittedEvidence(det.open);
+    });
+  }
+}
+
+function renderAwardAndLeaseBlock(chain, stageProgress = null) {
   if (!chain) {
     return "";
   }
   const lease = chain.lease;
   const award = chain.award_decision;
   const bidObsMap = chain.bid_observations || {};
+  const isResolvingMidStage =
+    stageProgress &&
+    stageProgress.eventClass === "bid_resolution" &&
+    stageProgress.stageIndex < stageProgress.totalStages;
+  const stageIdx = isResolvingMidStage ? stageProgress.stageIndex : 99;
   let awardBody = "";
 
   if (award && award.basis) {
@@ -97,24 +131,49 @@ function renderAwardAndLeaseBlock(chain) {
               : s.status === "timed_out"
                 ? "Timed out"
                 : String(s.raw_score_tenths ?? "—");
-          const pen = s.status !== "score" ? "—" : s.recency_penalized ? `−${s.penalty_tenths}` : "0";
-          const adj = s.status !== "score" ? "—" : String(s.adjusted_score_tenths ?? "—");
-          const resultText = s.won
-            ? `<span class="badge badge-primary">Winner</span>`
-            : s.status === "pass"
-              ? `<span class="badge">Abstained</span>`
-              : s.status === "timed_out"
-                ? `<span class="badge badge-destructive">Timed out</span>`
-                : !s.qualified
-                  ? `<span class="badge badge-destructive">Below threshold</span>`
-                  : `<span class="badge">Outscored</span>`;
+          const showPenalty = stageIdx >= 3;
+          const showThreshold = stageIdx >= 4;
+          const showResult = stageIdx >= 5;
+
+          const pen = !showPenalty
+            ? "…"
+            : s.status !== "score"
+              ? "—"
+              : s.recency_penalized
+                ? `−${s.penalty_tenths}`
+                : "0";
+          const adj =
+            s.status !== "score"
+              ? "—"
+              : showPenalty
+                ? String(s.adjusted_score_tenths ?? "—")
+                : String(s.raw_score_tenths ?? "—");
+          const thrCell = showThreshold ? String(b.threshold_tenths) : "…";
+
+          let resultText;
+          if (!showResult) {
+            resultText =
+              s.status === "pass"
+                ? `<span class="badge">Abstained</span>`
+                : `<span class="badge mono">${stageIdx < 3 ? "Checking recency…" : stageIdx < 4 ? "Penalized" : "Comparing…"}</span>`;
+          } else {
+            resultText = s.won
+              ? `<span class="badge badge-primary">Winner</span>`
+              : s.status === "pass"
+                ? `<span class="badge">Abstained</span>`
+                : s.status === "timed_out"
+                  ? `<span class="badge badge-destructive">Timed out</span>`
+                  : !s.qualified
+                    ? `<span class="badge badge-destructive">Below threshold</span>`
+                    : `<span class="badge">Outscored</span>`;
+          }
           return `
             <tr>
               <td class="mono">${esc(s.agent_id)}</td>
               <td class="mono">${esc(raw)}</td>
               <td class="mono">${esc(pen)}</td>
               <td class="mono"><strong>${esc(adj)}</strong></td>
-              <td class="mono">${esc(b.threshold_tenths)}</td>
+              <td class="mono">${esc(thrCell)}</td>
               <td>${resultText}</td>
             </tr>
           `;
@@ -134,10 +193,12 @@ function renderAwardAndLeaseBlock(chain) {
         )
         .join("");
 
+      const recentLabel =
+        stageIdx >= 2 ? `[${(b.recent_two_authors || []).join(", ")}]` : "[tracing…]";
       awardBody = `
         <div class="brand-subtitle">
           Score Breakdown · Round <code>${esc(b.round_id)}</code> · Consecutive bots = ${esc(b.consecutive_bots)},
-          recent two speakers = [${esc((b.recent_two_authors || []).join(", "))}]
+          recent two speakers = ${esc(recentLabel)}
         </div>
         <table class="data-table" data-testid="award-bid-table">
           <thead>
@@ -159,8 +220,14 @@ function renderAwardAndLeaseBlock(chain) {
     }
   }
 
-  const endedHtml = chain.grant_ended_by_human_message
-    ? `
+  const endedHtml =
+    chain.grant_ended_by_human_message &&
+    !(
+      stageProgress &&
+      stageProgress.eventClass === "human_interruption" &&
+      stageProgress.stageIndex < 4
+    )
+      ? `
       <div class="inspector-box" data-testid="grant-ended-by-box">
         <h3 class="inspector-box-title">
           <span>Grant Ended By Human Interruption</span>
@@ -172,27 +239,40 @@ function renderAwardAndLeaseBlock(chain) {
         </div>
       </div>
     `
-    : "";
+      : "";
 
-  const leaseHtml = lease
-    ? `
-      <table class="kv-table">
-        <tbody>
-          <tr><th>Lease ID &amp; Status</th><td class="mono">${esc(lease.lease_id)} · <strong>${esc(lease.status)}</strong></td></tr>
-          <tr><th>Holder &amp; Epoch</th><td class="mono">${esc(lease.holder_agent_id)} · epoch ${esc(lease.epoch)}</td></tr>
-          <tr><th>Typing Jitter</th><td class="mono">${esc(lease.jitter_ms)} ms (granted ${esc(lease.granted_at_ms)} ms → typing due ${esc(lease.typing_deadline_ms)} ms)</td></tr>
-          ${lease.reissued_from_lease_id ? `<tr><th>Rebound On Fork</th><td class="mono">from parent ${esc(lease.reissued_from_lease_id)}</td></tr>` : ""}
-          ${lease.ended_at_cut_id ? `<tr><th>Ended At Cut</th><td class="mono">${esc(lease.ended_at_cut_id)}</td></tr>` : ""}
-        </tbody>
-      </table>
-    `
-    : "";
+  let leaseHtml = "";
+  if (lease) {
+    if (isResolvingMidStage) {
+      leaseHtml = `
+        <div class="brand-subtitle mono" data-testid="progressive-lease-pending">
+          ${
+            stageIdx < 5
+              ? `Arbitrating floor round (Stage ${esc(stageIdx)}/${esc(stageProgress.totalStages)}) — winning lease not yet granted.`
+              : `Retiring completed round before materializing FloorLease (Stage ${esc(stageIdx)}/${esc(stageProgress.totalStages)})…`
+          }
+        </div>
+      `;
+    } else {
+      leaseHtml = `
+        <table class="kv-table">
+          <tbody>
+            <tr><th>Lease ID &amp; Status</th><td class="mono">${esc(lease.lease_id)} · <strong>${esc(lease.status)}</strong></td></tr>
+            <tr><th>Holder &amp; Epoch</th><td class="mono">${esc(lease.holder_agent_id)} · epoch ${esc(lease.epoch)}</td></tr>
+            <tr><th>Typing Jitter</th><td class="mono">${esc(lease.jitter_ms)} ms (granted ${esc(lease.granted_at_ms)} ms → typing due ${esc(lease.typing_deadline_ms)} ms)</td></tr>
+            ${lease.reissued_from_lease_id ? `<tr><th>Rebound On Fork</th><td class="mono">from parent ${esc(lease.reissued_from_lease_id)}</td></tr>` : ""}
+            ${lease.ended_at_cut_id ? `<tr><th>Ended At Cut</th><td class="mono">${esc(lease.ended_at_cut_id)}</td></tr>` : ""}
+          </tbody>
+        </table>
+      `;
+    }
+  }
 
   return `
     ${endedHtml}
     <div class="inspector-box" data-testid="award-lease-box">
       <h3 class="inspector-box-title">
-        <span>Floor Grant &amp; Score Breakdown</span>
+        <span>${isResolvingMidStage ? "Floor Arbitration In Progress" : "Floor Grant &amp; Score Breakdown"}</span>
         ${award ? `<span class="badge mono">${esc(award.award_decision_id)}</span>` : ""}
       </h3>
       ${leaseHtml}
@@ -201,29 +281,32 @@ function renderAwardAndLeaseBlock(chain) {
   `;
 }
 
-export function renderProvenanceTab(container, provenance, room, callbacks) {
-  if (!provenance) {
-    container.innerHTML = `<div class="inspector-box">Select any transcript message, refused reply, or graph node to inspect its causal chain.</div>`;
-    return;
-  }
-
+function buildProvenanceInnerHtml(provenance, room, stageProgress = null) {
   const kind = provenance.focus_kind;
 
   if (kind === "refused_candidate") {
     const cand = provenance.candidate || {};
     const disp = cand.disposition || {};
-    const reasonBadge =
-      disp.outcome === "refused_pre_tick"
+    const isRefusalMidStage =
+      stageProgress &&
+      stageProgress.eventClass === "stale_completion_refusal" &&
+      stageProgress.stageIndex < 3;
+    const stIdx = isRefusalMidStage ? stageProgress.stageIndex : 99;
+    const reasonBadge = isRefusalMidStage
+      ? stIdx === 1
+        ? "Arrival · Admission Gate"
+        : "Checking Epoch Gate…"
+      : disp.outcome === "refused_pre_tick"
         ? `RefusedPreTick · ${disp.code}`
         : `DisplacedByConflict · beat by ${disp.winner_candidate_id}`;
     const reasonDetail = disp.detail || "";
     const invEpoch = provenance.chain?.invocation?.expected_epoch;
 
-    container.innerHTML = `
+    return `
       <div class="inspector-box" data-testid="refused-candidate-summary">
         <h3 class="inspector-box-title">
-          <span>Admission Boundary Refusal</span>
-          <span class="badge badge-destructive">${esc(reasonBadge)}</span>
+          <span>${isRefusalMidStage ? "Evaluating Late Submission at Admission Gate" : "Admission Boundary Refusal"}</span>
+          <span class="badge ${isRefusalMidStage ? "mono" : "badge-destructive"}">${esc(reasonBadge)}</span>
         </h3>
         <div class="brand-subtitle">
           Evaluated at <code>${esc(provenance.refused_at_cut_id)}</code> (${esc(provenance.refused_at_time_ms)} ms) ·
@@ -231,32 +314,38 @@ export function renderProvenanceTab(container, provenance, room, callbacks) {
           ${cand.fixture_label ? `· <span role="img" aria-label="AI fixture">🤖</span> <code>[AI · Fixture: ${esc(cand.fixture_label)}]</code>` : ""}
         </div>
         ${
-          invEpoch !== undefined
-            ? `<div class="mono" style="font-size:0.8rem;">Expected epoch: <strong>${esc(invEpoch)}</strong> · Room epoch at arrival: <strong>${esc(room?.floor?.epoch)}</strong> · Echo tick: <strong>${esc(room?.echo_tick)} (${room?.room_mutated ? "mutated" : "unchanged"})</strong></div>`
+          invEpoch !== undefined && stIdx >= 2
+            ? `<div class="mono" style="font-size:0.8rem;">Expected epoch: <strong>${esc(invEpoch)}</strong> · Room epoch at arrival: <strong>${esc(room?.floor?.epoch)}</strong>${
+                stIdx >= 3
+                  ? ` · Echo tick: <strong>${esc(room?.echo_tick)} (${room?.room_mutated ? "mutated" : "unchanged"})</strong>`
+                  : ""
+              }</div>`
             : ""
         }
         ${
           cand.attempted_text
-            ? `<blockquote style="margin:0.25rem 0;padding:0.45rem 0.65rem;border-left:3px solid var(--destructive);background:var(--muted);">“${esc(cand.attempted_text)}”</blockquote>`
+            ? `<blockquote style="margin:0.25rem 0;padding:0.45rem 0.65rem;border-left:3px solid ${
+                isRefusalMidStage ? "var(--primary)" : "var(--destructive)"
+              };background:var(--muted);">“${esc(cand.attempted_text)}”</blockquote>`
             : ""
         }
-        <div><strong>Why it stayed out of the transcript:</strong> ${esc(reasonDetail)}</div>
-        <div class="live-actions">
-          <button type="button" class="btn" data-action="compare-w0-w1">Compare w0 vs w1</button>
-        </div>
+        ${
+          isRefusalMidStage
+            ? `<div class="brand-subtitle mono">Verifying invocation lease &amp; epoch authority before engine ingress…</div>`
+            : `<div><strong>Why it stayed out of the transcript:</strong> ${esc(reasonDetail)}</div>
+               <div class="live-actions">
+                 <button type="button" class="btn" data-action="compare-w0-w1">Compare w0 vs w1</button>
+               </div>`
+        }
       </div>
-      ${renderAwardAndLeaseBlock(provenance.chain)}
+      ${renderAwardAndLeaseBlock(provenance.chain, stageProgress)}
       ${renderObservationBlock(provenance.chain?.generation_observation, "Generation Context Received Before Cancellation", "gen")}
     `;
-    container.querySelector('[data-action="compare-w0-w1"]')?.addEventListener("click", () => {
-      callbacks?.onOpenCompare?.("w0", "w1");
-    });
-    return;
   }
 
   if (kind === "agent_message") {
     const msg = provenance.message || {};
-    container.innerHTML = `
+    return `
       <div class="inspector-box" data-testid="agent-message-summary">
         <h3 class="inspector-box-title">
           <span>Published Agent Reply · ${esc(msg.message_id?.toUpperCase())}</span>
@@ -266,15 +355,14 @@ export function renderProvenanceTab(container, provenance, room, callbacks) {
         <div>“${esc(msg.text)}”</div>
         <div class="brand-subtitle">Fixture provenance: <code>${esc(provenance.fixture_label)}</code></div>
       </div>
-      ${renderAwardAndLeaseBlock(provenance.chain)}
+      ${renderAwardAndLeaseBlock(provenance.chain, stageProgress)}
       ${renderObservationBlock(provenance.chain?.generation_observation, "Exact Generation Context (ObservationRecord)", "gen")}
     `;
-    return;
   }
 
   if (kind === "human_message") {
     const msg = provenance.message || {};
-    container.innerHTML = `
+    return `
       <div class="inspector-box" data-testid="human-message-summary">
         <h3 class="inspector-box-title">
           <span>Human Message · ${esc(msg.message_id?.toUpperCase())}</span>
@@ -291,12 +379,18 @@ export function renderProvenanceTab(container, provenance, room, callbacks) {
         </table>
       </div>
     `;
-    return;
   }
 
   if (kind === "invocation") {
     const inv = provenance.chain?.invocation || {};
-    container.innerHTML = `
+    const isInterruptMidStage =
+      stageProgress &&
+      stageProgress.eventClass === "human_interruption" &&
+      stageProgress.stageIndex < 4;
+    const statusLabel = isInterruptMidStage
+      ? `active (interrupt arriving · Stage ${stageProgress.stageIndex}/${stageProgress.totalStages})`
+      : inv.status;
+    return `
       <div class="inspector-box">
         <h3 class="inspector-box-title">
           <span>Generation Invocation</span>
@@ -304,47 +398,49 @@ export function renderProvenanceTab(container, provenance, room, callbacks) {
         </h3>
         <table class="kv-table">
           <tbody>
-            <tr><th>Status</th><td class="mono"><strong>${esc(inv.status)}</strong></td></tr>
+            <tr><th>Status</th><td class="mono"><strong>${esc(statusLabel)}</strong></td></tr>
             <tr><th>Holder &amp; Epoch</th><td class="mono">${esc(inv.holder_agent_id)} · expected epoch ${esc(inv.expected_epoch)}</td></tr>
             <tr><th>Window</th><td class="mono">${esc(inv.issued_at_ms)} ms → deadline ${esc(inv.generation_deadline_ms)} ms</td></tr>
             ${inv.reissued_from_invocation_id ? `<tr><th>Reissued On Fork</th><td class="mono">from parent ${esc(inv.reissued_from_invocation_id)}</td></tr>` : ""}
-            ${inv.ended_at_cut_id ? `<tr><th>Ended At Cut</th><td class="mono">${esc(inv.ended_at_cut_id)}</td></tr>` : ""}
+            ${!isInterruptMidStage && inv.ended_at_cut_id ? `<tr><th>Ended At Cut</th><td class="mono">${esc(inv.ended_at_cut_id)}</td></tr>` : ""}
           </tbody>
         </table>
       </div>
-      ${renderAwardAndLeaseBlock(provenance.chain)}
+      ${renderAwardAndLeaseBlock(provenance.chain, stageProgress)}
       ${renderObservationBlock(provenance.chain?.generation_observation, "Exact Generation Context", "gen")}
     `;
-    return;
   }
 
   if (kind === "observation") {
-    container.innerHTML = renderObservationBlock(provenance.observation, "Inspecting ObservationRecord", "obs");
-    return;
+    return renderObservationBlock(provenance.observation, "Inspecting ObservationRecord", "obs");
   }
 
   if (kind === "floor_lease") {
-    container.innerHTML = renderAwardAndLeaseBlock({
-      lease: provenance.lease,
-      award_decision: provenance.award,
-      bid_observations: provenance.bid_observations,
-    });
-    return;
+    return renderAwardAndLeaseBlock(
+      {
+        lease: provenance.lease,
+        award_decision: provenance.award,
+        bid_observations: provenance.bid_observations,
+      },
+      stageProgress
+    );
   }
 
   if (kind === "award_decision") {
     const aw = provenance.award_decision;
-    container.innerHTML = renderAwardAndLeaseBlock({
-      lease: null,
-      award_decision: aw,
-      bid_observations: {},
-    });
-    return;
+    return renderAwardAndLeaseBlock(
+      {
+        lease: null,
+        award_decision: aw,
+        bid_observations: {},
+      },
+      stageProgress
+    );
   }
 
   if (kind === "mention_request") {
     const r = provenance.mention_request || {};
-    container.innerHTML = `
+    return `
       <div class="inspector-box">
         <h3 class="inspector-box-title">
           <span>Direct @Mention Request</span>
@@ -360,10 +456,9 @@ export function renderProvenanceTab(container, provenance, room, callbacks) {
         </table>
       </div>
     `;
-    return;
   }
 
-  container.innerHTML = `
+  return `
     <div class="inspector-box">
       <h3 class="inspector-box-title"><span>Room Causal Ledger Overview</span></h3>
       <div class="brand-subtitle">
@@ -373,6 +468,38 @@ export function renderProvenanceTab(container, provenance, room, callbacks) {
       <div>Click any published message, refused attempt in the Activity Rail, or graph node to inspect its full provenance chain.</div>
     </div>
   `;
+}
+
+export function renderProvenanceTab(container, provenance, room, callbacks, stageContext = null) {
+  if (!provenance) {
+    container.innerHTML = `<div class="inspector-box">Select any transcript message, refused reply, or graph node to inspect its causal chain.</div>`;
+    return;
+  }
+
+  const stageProgress = stageContext?.stageProgress || null;
+  const committedExpanded = Boolean(stageContext?.committedExpanded);
+  const progressiveHtml = buildProvenanceInnerHtml(provenance, room, stageProgress);
+  const needsDisclosure =
+    stageProgress &&
+    stageProgress.stageIndex < stageProgress.totalStages &&
+    (stageProgress.eventClass === "bid_resolution" ||
+      stageProgress.eventClass === "human_interruption" ||
+      stageProgress.eventClass === "stale_completion_refusal");
+  const disclosureHtml = needsDisclosure
+    ? renderCommittedEvidenceDisclosure(
+        buildProvenanceInnerHtml(provenance, room, null),
+        stageProgress,
+        committedExpanded
+      )
+    : "";
+
+  container.innerHTML = `${progressiveHtml}${disclosureHtml}`;
+  container.querySelectorAll('[data-action="compare-w0-w1"]').forEach((btn) => {
+    btn.addEventListener("click", () => {
+      callbacks?.onOpenCompare?.("w0", "w1");
+    });
+  });
+  wireCommittedDisclosure(container, callbacks);
 }
 
 function renderCandidateAccessDetail(candId, candMap, observedMap) {
@@ -411,147 +538,175 @@ function renderCandidateAccessDetail(candId, candMap, observedMap) {
   return "";
 }
 
-export function renderFootprintsTab(container, decision, footprints, selectedMatrixPair, callbacks) {
-  if (!decision) {
-    container.innerHTML = `<div class="inspector-box">No step decision loaded.</div>`;
-    return;
-  }
-
+function buildFootprintsInnerHtml(decision, footprints, selectedMatrixPair, stageProgress = null) {
   const candidates = decision.candidate_outcomes || [];
   const candMap = new Map(candidates.map((c) => [c.candidate_id, c]));
   const observedList = footprints?.observed_accesses || [];
   const observedMap = new Map(observedList.map((a) => [a.candidate_id, a]));
   const pairs = footprints?.pairwise_independence || [];
 
+  const isBidCommitMidStage =
+    stageProgress &&
+    stageProgress.eventClass === "concurrent_bid_commit" &&
+    stageProgress.stageIndex < stageProgress.totalStages;
+  const stIdx = isBidCommitMidStage ? stageProgress.stageIndex : 99;
+
   // Build N×N interactive Footprint Independence Matrix with explicit 3-property representation
   // (`Shared reads`, `Conflicting accesses`, `Independent` — never conflating Independent with Disjoint!)
   let matrixSectionHtml = "";
   if (pairs.length > 0) {
-    const involvedIds = [];
-    for (const p of pairs) {
-      if (!involvedIds.includes(p.candidate_a)) {
-        involvedIds.push(p.candidate_a);
-      }
-      if (!involvedIds.includes(p.candidate_b)) {
-        involvedIds.push(p.candidate_b);
-      }
-    }
-    const pairLookup = new Map();
-    for (const p of pairs) {
-      pairLookup.set(`${p.candidate_a}::${p.candidate_b}`, p);
-      pairLookup.set(`${p.candidate_b}::${p.candidate_a}`, p);
-    }
-
-    const activePairKey =
-      selectedMatrixPair && pairLookup.has(selectedMatrixPair)
-        ? selectedMatrixPair
-        : `${pairs[0].candidate_a}::${pairs[0].candidate_b}`;
-    const activeCell = pairLookup.get(activePairKey);
-
-    const shortLabel = (cid) => {
-      const c = candMap.get(cid);
-      if (!c) {
-        return cid.replace("cand-sub-", "");
-      }
-      return c.actor_id ? `${c.actor_id} (${c.ingress_ordinal ?? "t"})` : c.kind;
-    };
-
-    const headerCols = involvedIds.map((id) => `<th class="mono">${esc(shortLabel(id))}</th>`).join("");
-    const gridRows = involvedIds
-      .map((rowId, rIdx) => {
-        const cols = involvedIds
-          .map((colId, cIdx) => {
-            if (rowId === colId) {
-              return `<td class="mono" style="text-align:center;color:var(--muted-foreground);">self</td>`;
+    if (stIdx < 4) {
+      matrixSectionHtml = `
+        <div class="inspector-box" data-testid="progressive-matrix-pending">
+          <h3 class="inspector-box-title">
+            <span>Pairwise Footprint Analysis In Progress</span>
+            <span class="badge mono">Stage ${esc(stIdx)}/${esc(stageProgress.totalStages)}</span>
+          </h3>
+          <div class="brand-subtitle">
+            ${
+              stIdx === 1
+                ? "Collecting incoming candidate bid envelopes…"
+                : stIdx === 2
+                  ? "Inspecting shared read dependencies (Floor &amp; BidRound)…"
+                  : "Inspecting candidate slot write targets before pairwise conflict check…"
             }
-            const cell = pairLookup.get(`${rowId}::${colId}`);
-            if (!cell) {
-              return `<td>—</td>`;
-            }
-            const canonicalKey = `${cell.candidate_a}::${cell.candidate_b}`;
-            const isSel = canonicalKey === activePairKey;
-            const cls = cell.classification || (cell.independent ? "independent" : "write_write_conflict");
-            const props = summarizeThreeProperties(cell);
-            return `
-              <td>
-                <button
-                  type="button"
-                  class="matrix-cell-btn cls-${esc(cls)} ${isSel ? "is-selected" : ""}"
-                  data-testid="matrix-cell-${rIdx}-${cIdx}"
-                  data-matrix-pair="${esc(canonicalKey)}"
-                >
-                  <div>${esc(props.cellHeadline)}</div>
-                  <div style="font-size:0.67rem;font-weight:500;opacity:0.88;">${esc(props.cellSubline)}</div>
-                </button>
-              </td>
-            `;
-          })
-          .join("");
-        return `<tr><th class="mono">${esc(shortLabel(rowId))}</th>${cols}</tr>`;
-      })
-      .join("");
+          </div>
+        </div>
+      `;
+    } else {
+      const involvedIds = [];
+      for (const p of pairs) {
+        if (!involvedIds.includes(p.candidate_a)) {
+          involvedIds.push(p.candidate_a);
+        }
+        if (!involvedIds.includes(p.candidate_b)) {
+          involvedIds.push(p.candidate_b);
+        }
+      }
+      const pairLookup = new Map();
+      for (const p of pairs) {
+        pairLookup.set(`${p.candidate_a}::${p.candidate_b}`, p);
+        pairLookup.set(`${p.candidate_b}::${p.candidate_a}`, p);
+      }
 
-    let cellDetailHtml = "";
-    if (activeCell) {
-      const props = summarizeThreeProperties(activeCell);
-      cellDetailHtml = `
-        <div class="inspector-box" data-testid="matrix-cell-detail">
-          <h4 class="inspector-box-title">
-            <span>Selected Pair: <code>${esc(shortLabel(activeCell.candidate_a))} × ${esc(shortLabel(activeCell.candidate_b))}</code></span>
-            <span class="badge mono">${esc(activeCell.evidence_posture || "declared")}</span>
-          </h4>
-          <table class="kv-table" data-testid="matrix-three-properties">
-            <tbody>
-              <tr><th>Shared reads</th><td class="mono"><strong>${esc(props.sharedReadsText)}</strong>${
-                (activeCell.shared_reads || []).length > 0
-                  ? ` — ${esc(activeCell.shared_reads.join(", "))}`
-                  : ""
-              }</td></tr>
-              <tr><th>Conflicting accesses</th><td class="mono"><strong>${esc(props.conflictsText)}</strong>${
-                (activeCell.ww_conflicts || []).length + (activeCell.rw_conflicts || []).length > 0
-                  ? ` — ${esc([...(activeCell.ww_conflicts || []), ...(activeCell.rw_conflicts || [])].join(", "))}`
-                  : ""
-              }</td></tr>
-              <tr><th>Independent</th><td class="mono"><span class="badge ${
-                activeCell.independent ? "badge-primary" : "badge-destructive"
-              }">${esc(props.independentText)}</span></td></tr>
-            </tbody>
-          </table>
-          ${renderCandidateAccessDetail(activeCell.candidate_a, candMap, observedMap)}
-          ${renderCandidateAccessDetail(activeCell.candidate_b, candMap, observedMap)}
+      const activePairKey =
+        selectedMatrixPair && pairLookup.has(selectedMatrixPair)
+          ? selectedMatrixPair
+          : `${pairs[0].candidate_a}::${pairs[0].candidate_b}`;
+      const activeCell = pairLookup.get(activePairKey);
+
+      const shortLabel = (cid) => {
+        const c = candMap.get(cid);
+        if (!c) {
+          return cid.replace("cand-sub-", "");
+        }
+        return c.actor_id ? `${c.actor_id} (${c.ingress_ordinal ?? "t"})` : c.kind;
+      };
+
+      const headerCols = involvedIds.map((id) => `<th class="mono">${esc(shortLabel(id))}</th>`).join("");
+      const gridRows = involvedIds
+        .map((rowId, rIdx) => {
+          const cols = involvedIds
+            .map((colId, cIdx) => {
+              if (rowId === colId) {
+                return `<td class="mono" style="text-align:center;color:var(--muted-foreground);">self</td>`;
+              }
+              const cell = pairLookup.get(`${rowId}::${colId}`);
+              if (!cell) {
+                return `<td>—</td>`;
+              }
+              const canonicalKey = `${cell.candidate_a}::${cell.candidate_b}`;
+              const isSel = canonicalKey === activePairKey;
+              const cls = cell.classification || (cell.independent ? "independent" : "write_write_conflict");
+              const props = summarizeThreeProperties(cell);
+              return `
+                <td>
+                  <button
+                    type="button"
+                    class="matrix-cell-btn cls-${esc(cls)} ${isSel ? "is-selected" : ""}"
+                    data-testid="matrix-cell-${rIdx}-${cIdx}"
+                    data-matrix-pair="${esc(canonicalKey)}"
+                  >
+                    <div>${esc(props.cellHeadline)}</div>
+                    <div style="font-size:0.67rem;font-weight:500;opacity:0.88;">${esc(props.cellSubline)}</div>
+                  </button>
+                </td>
+              `;
+            })
+            .join("");
+          return `<tr><th class="mono">${esc(shortLabel(rowId))}</th>${cols}</tr>`;
+        })
+        .join("");
+
+      let cellDetailHtml = "";
+      if (activeCell) {
+        const props = summarizeThreeProperties(activeCell);
+        cellDetailHtml = `
+          <div class="inspector-box" data-testid="matrix-cell-detail">
+            <h4 class="inspector-box-title">
+              <span>Selected Pair: <code>${esc(shortLabel(activeCell.candidate_a))} × ${esc(shortLabel(activeCell.candidate_b))}</code></span>
+              <span class="badge mono">${esc(activeCell.evidence_posture || "declared")}</span>
+            </h4>
+            <table class="kv-table" data-testid="matrix-three-properties">
+              <tbody>
+                <tr><th>Shared reads</th><td class="mono"><strong>${esc(props.sharedReadsText)}</strong>${
+                  (activeCell.shared_reads || []).length > 0
+                    ? ` — ${esc(activeCell.shared_reads.join(", "))}`
+                    : ""
+                }</td></tr>
+                <tr><th>Conflicting accesses</th><td class="mono"><strong>${esc(props.conflictsText)}</strong>${
+                  (activeCell.ww_conflicts || []).length + (activeCell.rw_conflicts || []).length > 0
+                    ? ` — ${esc([...(activeCell.ww_conflicts || []), ...(activeCell.rw_conflicts || [])].join(", "))}`
+                    : ""
+                }</td></tr>
+                <tr><th>Independent</th><td class="mono"><span class="badge ${
+                  activeCell.independent ? "badge-primary" : "badge-destructive"
+                }">${esc(props.independentText)}</span></td></tr>
+              </tbody>
+            </table>
+            ${renderCandidateAccessDetail(activeCell.candidate_a, candMap, observedMap)}
+            ${renderCandidateAccessDetail(activeCell.candidate_b, candMap, observedMap)}
+          </div>
+        `;
+      }
+
+      matrixSectionHtml = `
+        <div class="inspector-box" data-testid="footprint-matrix-box">
+          <h3 class="inspector-box-title">
+            <span>Pairwise Footprint Independence Matrix</span>
+            <span class="badge">Click cell to inspect</span>
+          </h3>
+          <div class="brand-subtitle">
+            Two operations can share read footprints (<code>R/R</code>) and remain completely independent when their writes do not conflict.
+          </div>
+          <div style="overflow-x:auto;">
+            <table class="matrix-grid" data-testid="footprint-matrix-grid">
+              <thead><tr><th>Candidate</th>${headerCols}</tr></thead>
+              <tbody>${gridRows}</tbody>
+            </table>
+          </div>
+          ${cellDetailHtml}
         </div>
       `;
     }
-
-    matrixSectionHtml = `
-      <div class="inspector-box" data-testid="footprint-matrix-box">
-        <h3 class="inspector-box-title">
-          <span>Pairwise Footprint Independence Matrix</span>
-          <span class="badge">Click cell to inspect</span>
-        </h3>
-        <div class="brand-subtitle">
-          Two operations can share read footprints (<code>R/R</code>) and remain completely independent when their writes do not conflict.
-        </div>
-        <div style="overflow-x:auto;">
-          <table class="matrix-grid" data-testid="footprint-matrix-grid">
-            <thead><tr><th>Candidate</th>${headerCols}</tr></thead>
-            <tbody>${gridRows}</tbody>
-          </table>
-        </div>
-        ${cellDetailHtml}
-      </div>
-    `;
   }
 
   const candRows = candidates
     .map((c) => {
       const d = c.disposition || {};
-      const status =
-        d.outcome === "accepted"
-          ? `<span class="badge badge-primary">ACCEPTED</span> ${esc(d.effect_summary)}`
-          : d.outcome === "refused_pre_tick"
-            ? `<span class="badge badge-destructive">REFUSED (${esc(d.code)})</span> ${esc(d.detail)}`
-            : `<span class="badge badge-destructive">DISPLACED</span> ${esc(d.detail)}`;
+      let status;
+      if (stIdx < 5) {
+        const rdCount = (c.declared_reads || []).length;
+        const wrCount = (c.declared_writes || []).length;
+        status = `<span class="badge mono">EVALUATING</span> <span class="mono">${esc(rdCount)} reads · ${esc(wrCount)} writes</span>`;
+      } else {
+        status =
+          d.outcome === "accepted"
+            ? `<span class="badge badge-primary">ACCEPTED</span> ${esc(d.effect_summary)}`
+            : d.outcome === "refused_pre_tick"
+              ? `<span class="badge badge-destructive">REFUSED (${esc(d.code)})</span> ${esc(d.detail)}`
+              : `<span class="badge badge-destructive">DISPLACED</span> ${esc(d.detail)}`;
+      }
       return `
         <tr>
           <td class="mono">R${esc(c.rank)}</td>
@@ -564,76 +719,111 @@ export function renderFootprintsTab(container, decision, footprints, selectedMat
     .join("");
 
   const native = decision.native_echo;
-  const nativeHtml = native
-    ? `
-      <div class="inspector-box" data-testid="native-commit-box">
+  let nativeHtml;
+  if (stIdx < 6 && native) {
+    nativeHtml = `
+      <div class="inspector-box" data-testid="progressive-commit-pending">
         <h3 class="inspector-box-title">
-          <span>Native Echo <code>CommitOutcome</code></span>
-          <span class="badge badge-primary mono">tx ${esc(native.tx_id)}</span>
+          <span>Transaction Commit Pending</span>
+          <span class="badge mono">Seals at Stage 6–7</span>
         </h3>
-        <table class="kv-table">
-          <tbody>
-            <tr><th>Echo Tick</th><td class="mono">${esc(decision.echo_tick_before)} → ${esc(decision.echo_tick_after)}</td></tr>
-            <tr><th>Commit Hash</th><td class="mono" title="${esc(native.commit_hash_hex)}">${esc(shortHex(native.commit_hash_hex, 22))}</td></tr>
-            <tr><th>State Root</th><td class="mono" title="${esc(native.state_root_hex)}">${esc(shortHex(native.state_root_hex, 22))}</td></tr>
-            <tr><th>Patch Digest</th><td class="mono" title="${esc(native.patch_digest_hex)}">${esc(shortHex(native.patch_digest_hex, 22))} (${esc(native.patch_op_count)} WarpOps)</td></tr>
-            <tr><th>Receipt Entries</th><td class="mono">${esc(
-              (native.receipt_entries || [])
-                .map((e) => `#${e.entry_index} ${e.rule_name} [${e.disposition}]`)
-                .join(" · ")
-            )}</td></tr>
-          </tbody>
-        </table>
-        <details>
-          <summary class="mono" style="cursor:pointer;font-size:0.78rem;">Inspect ${esc(native.patch_op_count)} canonical WarpTickPatchV1 ops</summary>
-          <pre class="prompt-pre">${esc((native.patch_ops || []).join("\n"))}</pre>
-        </details>
-      </div>
-    `
-    : `
-      <div class="inspector-box" data-testid="zero-commit-box">
-        <h3 class="inspector-box-title">
-          <span>Zero-Mutation Refusal Step</span>
-          <span class="badge badge-destructive">Echo Root Unchanged</span>
-        </h3>
-        <div>
-          Experiment cut advanced to <code>${esc(decision.cut_id)}</code>, while Echo committed tick remained
-          <code>${esc(decision.echo_tick_after)}</code> and <code>state_root</code> stayed
-          <code title="${esc(decision.post_root_hex)}">${esc(shortHex(decision.post_root_hex, 20))}</code>.
+        <div class="brand-subtitle">
+          Awaiting pairwise footprint admission before sealing <code>CommitOutcome</code> &amp; <code>TickReceipt</code>.
         </div>
       </div>
     `;
-
-  const accessBlocks = observedList
-    .map(
-      (a) => `
-        <div class="inspector-box" data-testid="footprint-rule-card">
+  } else {
+    nativeHtml = native
+      ? `
+        <div class="inspector-box" data-testid="native-commit-box">
           <h3 class="inspector-box-title">
-            <span class="mono">${esc(a.rule_name)}</span>
-            <span class="badge badge-primary">${esc(a.sound ? "Sound · Enforced" : "Unsound")}</span>
+            <span>Native Echo <code>CommitOutcome</code></span>
+            <span class="badge badge-primary mono">tx ${esc(native.tx_id)}</span>
           </h3>
-          <div class="brand-subtitle mono">Posture: ${esc(a.posture)} · Undeclared: ${esc(a.undeclared_accesses?.length || 0)}</div>
           <table class="kv-table">
             <tbody>
-              <tr><th>Declared Reads (${esc(a.declared_reads.length)})</th><td class="mono">${esc(a.declared_reads.join(", "))}</td></tr>
-              <tr><th>Declared Writes (${esc(a.declared_writes.length)})</th><td class="mono">${esc(a.declared_writes.join(", "))}</td></tr>
-              <tr><th>Observed Exec Reads (${esc(a.observed_exec_reads.length)})</th><td class="mono">${esc(a.observed_exec_reads.join(", "))}</td></tr>
-              <tr><th>Observed Exec Writes (${esc(a.observed_exec_writes.length)})</th><td class="mono">${esc(a.observed_exec_writes.join(", "))}</td></tr>
+              <tr><th>Echo Tick</th><td class="mono">${esc(decision.echo_tick_before)} → ${esc(decision.echo_tick_after)}</td></tr>
+              <tr><th>Commit Hash</th><td class="mono" title="${esc(native.commit_hash_hex)}">${esc(shortHex(native.commit_hash_hex, 22))}</td></tr>
+              <tr><th>State Root</th><td class="mono" title="${esc(native.state_root_hex)}">${esc(shortHex(native.state_root_hex, 22))}</td></tr>
+              <tr><th>Patch Digest</th><td class="mono" title="${esc(native.patch_digest_hex)}">${esc(shortHex(native.patch_digest_hex, 22))} (${esc(native.patch_op_count)} WarpOps)</td></tr>
+              <tr><th>Receipt Entries</th><td class="mono">${esc(
+                (native.receipt_entries || [])
+                  .map((e) => `#${e.entry_index} ${e.rule_name} [${e.disposition}]`)
+                  .join(" · ")
+              )}</td></tr>
             </tbody>
           </table>
+          <details>
+            <summary class="mono" style="cursor:pointer;font-size:0.78rem;">Inspect ${esc(native.patch_op_count)} canonical WarpTickPatchV1 ops</summary>
+            <pre class="prompt-pre">${esc((native.patch_ops || []).join("\n"))}</pre>
+          </details>
         </div>
       `
-    )
-    .join("");
+      : `
+        <div class="inspector-box" data-testid="zero-commit-box">
+          <h3 class="inspector-box-title">
+            <span>Zero-Mutation Refusal Step</span>
+            <span class="badge badge-destructive">Echo Root Unchanged</span>
+          </h3>
+          <div>
+            Experiment cut advanced to <code>${esc(decision.cut_id)}</code>, while Echo committed tick remained
+            <code>${esc(decision.echo_tick_after)}</code> and <code>state_root</code> stayed
+            <code title="${esc(decision.post_root_hex)}">${esc(shortHex(decision.post_root_hex, 20))}</code>.
+          </div>
+        </div>
+      `;
+  }
 
-  container.innerHTML = `
+  const accessBlocks =
+    stIdx < 6
+      ? candidates
+          .map(
+            (c) => `
+              <div class="inspector-box">
+                <h3 class="inspector-box-title">
+                  <span class="mono">${esc(c.label)}</span>
+                  <span class="badge mono">Declared Footprint</span>
+                </h3>
+                <table class="kv-table">
+                  <tbody>
+                    <tr><th>Declared Reads (${esc((c.declared_reads || []).length)})</th><td class="mono">${esc((c.declared_reads || []).join(", ") || "∅")}</td></tr>
+                    <tr><th>Declared Writes (${esc((c.declared_writes || []).length)})</th><td class="mono">${esc((c.declared_writes || []).join(", ") || "∅")}</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            `
+          )
+          .join("")
+      : observedList
+          .map(
+            (a) => `
+              <div class="inspector-box" data-testid="footprint-rule-card">
+                <h3 class="inspector-box-title">
+                  <span class="mono">${esc(a.rule_name)}</span>
+                  <span class="badge badge-primary">${esc(a.sound ? "Sound · Enforced" : "Unsound")}</span>
+                </h3>
+                <div class="brand-subtitle mono">Posture: ${esc(a.posture)} · Undeclared: ${esc(a.undeclared_accesses?.length || 0)}</div>
+                <table class="kv-table">
+                  <tbody>
+                    <tr><th>Declared Reads (${esc(a.declared_reads.length)})</th><td class="mono">${esc(a.declared_reads.join(", "))}</td></tr>
+                    <tr><th>Declared Writes (${esc(a.declared_writes.length)})</th><td class="mono">${esc(a.declared_writes.join(", "))}</td></tr>
+                    <tr><th>Observed Exec Reads (${esc(a.observed_exec_reads.length)})</th><td class="mono">${esc(a.observed_exec_reads.join(", "))}</td></tr>
+                    <tr><th>Observed Exec Writes (${esc(a.observed_exec_writes.length)})</th><td class="mono">${esc(a.observed_exec_writes.join(", "))}</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            `
+          )
+          .join("");
+
+  return `
     ${matrixSectionHtml}
     <div class="inspector-box">
       <h3 class="inspector-box-title">
         <span>Step Admission &amp; Arbitration (${esc(decision.cut_id)})</span>
         <span class="badge mono">${esc(decision.logical_time_ms)} ms</span>
       </h3>
-      <div>${esc(decision.summary)}</div>
+      <div>${esc(stIdx < 6 ? "Evaluating candidate footprint independence…" : decision.summary)}</div>
       <table class="data-table">
         <thead>
           <tr><th>Rank</th><th>Ord</th><th>Candidate</th><th>Disposition</th></tr>
@@ -644,12 +834,48 @@ export function renderFootprintsTab(container, decision, footprints, selectedMat
     ${nativeHtml}
     ${accessBlocks}
   `;
+}
 
+export function renderFootprintsTab(
+  container,
+  decision,
+  footprints,
+  selectedMatrixPair,
+  callbacks,
+  stageContext = null
+) {
+  if (!decision) {
+    container.innerHTML = `<div class="inspector-box">No step decision loaded.</div>`;
+    return;
+  }
+
+  const stageProgress = stageContext?.stageProgress || null;
+  const committedExpanded = Boolean(stageContext?.committedExpanded);
+  const progressiveHtml = buildFootprintsInnerHtml(
+    decision,
+    footprints,
+    selectedMatrixPair,
+    stageProgress
+  );
+  const needsDisclosure =
+    stageProgress &&
+    stageProgress.eventClass === "concurrent_bid_commit" &&
+    stageProgress.stageIndex < stageProgress.totalStages;
+  const disclosureHtml = needsDisclosure
+    ? renderCommittedEvidenceDisclosure(
+        buildFootprintsInnerHtml(decision, footprints, selectedMatrixPair, null),
+        stageProgress,
+        committedExpanded
+      )
+    : "";
+
+  container.innerHTML = `${progressiveHtml}${disclosureHtml}`;
   container.querySelectorAll("[data-matrix-pair]").forEach((btn) => {
     btn.addEventListener("click", () => {
       callbacks?.onSelectMatrixCell?.(btn.getAttribute("data-matrix-pair"));
     });
   });
+  wireCommittedDisclosure(container, callbacks);
 }
 
 export function renderCompareTab(container, comparison, branches, leftId, rightId, callbacks) {
