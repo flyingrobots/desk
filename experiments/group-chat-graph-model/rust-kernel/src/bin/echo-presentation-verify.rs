@@ -32,22 +32,60 @@ const RAW_SCHEMA_ERROR: &str =
     include_str!("../../../schemas/presentation-verify-error.schema.json");
 const RAW_SCHEMA_HELP: &str = include_str!("../../../schemas/presentation-verify-help.schema.json");
 
-fn resolve_human_flag(args: &[String]) -> bool {
+fn write_stdout_line(out: &mut impl Write, text: &str) -> Result<bool, io::Error> {
+    match writeln!(out, "{text}") {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+fn finish_stdout(out: &mut impl Write) -> Result<(), io::Error> {
+    match out.flush() {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+fn split_output_mode_flags(args: &[String]) -> (bool, Vec<String>) {
     let mut human = false;
+    let mut rest = Vec::with_capacity(args.len());
     for arg in args {
         match arg.as_str() {
             "--human" | "--humanize" => human = true,
             "--json" => human = false,
-            _ => {}
+            _ => rest.push(arg.clone()),
         }
     }
-    human
+    (human, rest)
+}
+
+fn next_value_arg<'a>(
+    args: &'a [String],
+    index: usize,
+    flag: &str,
+    value_hint: &str,
+) -> Result<&'a str, String> {
+    let Some(val) = args.get(index.saturating_add(1)) else {
+        return Err(format!("missing {value_hint} after {flag}"));
+    };
+    if val.starts_with('-') {
+        return Err(format!(
+            "missing {value_hint} after {flag} (found flag '{val}')"
+        ));
+    }
+    Ok(val.as_str())
 }
 
 fn parse_hex32(hex_s: &str, label: &str) -> Result<[u8; 32], String> {
     let bytes = hex::decode(hex_s).map_err(|e| format!("invalid hex in {label}: {e}"))?;
-    <[u8; 32]>::try_from(bytes.as_slice())
-        .map_err(|_| format!("{label} must be 32 bytes (64 hex chars), got {}", hex_s.len()))
+    <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| {
+        format!(
+            "{label} must be 32 bytes (64 hex chars), got {}",
+            hex_s.len()
+        )
+    })
 }
 
 fn parse_external_anchor_spec(
@@ -74,30 +112,60 @@ fn parse_external_anchor_spec(
     })
 }
 
-fn main() -> ExitCode {
-    let args: Vec<String> = env::args().skip(1).collect();
-    let human = resolve_human_flag(&args);
-
-    if args.iter().any(|a| a == "--schema") {
-        emit_schemas();
-        return ExitCode::from(0);
-    }
-    if args.is_empty() {
-        emit_help(human, None);
-        return ExitCode::from(0);
-    }
-    if args[0] == "--help" || args[0] == "-h" {
-        emit_help(human, None);
-        return ExitCode::from(0);
-    }
-    if args.len() >= 2 && args[1..].iter().any(|a| a == "--help" || a == "-h") {
-        match args[0].as_str() {
-            "mint-policy" | "verify" => {
-                emit_help(human, Some(args[0].as_str()));
-                return ExitCode::from(0);
-            }
-            _ => {}
+fn parse_director_clock_steps(spec: &str) -> Result<Vec<u64>, String> {
+    let mut steps = Vec::new();
+    for raw in spec.split(',') {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err("empty entry in --director-clock-ms".to_owned());
         }
+        let ms: u64 = trimmed
+            .parse()
+            .map_err(|e| format!("invalid millisecond integer '{trimmed}': {e}"))?;
+        if let Some(&prev) = steps.last()
+            && ms <= prev
+        {
+            return Err(format!(
+                "--director-clock-ms steps must be strictly increasing ({prev} -> {ms})"
+            ));
+        }
+        steps.push(ms);
+    }
+    if steps.is_empty() {
+        return Err("--director-clock-ms requires at least one millisecond value".to_owned());
+    }
+    Ok(steps)
+}
+
+fn main() -> ExitCode {
+    let raw_args: Vec<String> = env::args().skip(1).collect();
+    let (human, args) = split_output_mode_flags(&raw_args);
+
+    if args.is_empty() {
+        emit_error(
+            human,
+            "usage.missing_subcommand",
+            "missing subcommand (expected 'mint-policy' or 'verify'; pass --help for usage)",
+        );
+        return ExitCode::from(2);
+    }
+    if args.len() == 1 && args[0] == "--schema" {
+        return match emit_schemas() {
+            Ok(()) => ExitCode::from(0),
+            Err(err) => {
+                emit_error(human, "io.stdout_failed", &err.to_string());
+                ExitCode::from(1)
+            }
+        };
+    }
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+        return match emit_help(human, None) {
+            Ok(()) => ExitCode::from(0),
+            Err(err) => {
+                emit_error(human, "io.stdout_failed", &err.to_string());
+                ExitCode::from(1)
+            }
+        };
     }
 
     match args[0].as_str() {
@@ -116,11 +184,13 @@ fn main() -> ExitCode {
 
 #[expect(
     clippy::too_many_lines,
-    reason = "parses mint-policy CLI flags including arrival-order, subject-only, and external historical commitment anchors"
+    reason = "parses mint-policy CLI flags including request_id, clock trajectory, arrival-order, subject-only, and external historical commitment anchors"
 )]
 fn run_mint_policy(args: &[String], human: bool) -> ExitCode {
     let mut out_path: Option<PathBuf> = None;
     let mut session_id = DEFAULT_VERIFY_SESSION_ID.to_owned();
+    let mut request_id = "req-scene-04-verify".to_owned();
+    let mut director_clock_steps = vec![23_600_u64];
     let mut include_anchors = true;
     let mut subject_only = false;
     let mut arrival_order = PrerequisiteOrder::EvidenceFirst;
@@ -130,36 +200,83 @@ fn run_mint_policy(args: &[String], human: bool) -> ExitCode {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--help" | "-h" => {
+                return match emit_help(human, Some("mint-policy")) {
+                    Ok(()) => ExitCode::from(0),
+                    Err(err) => {
+                        emit_error(human, "io.stdout_failed", &err.to_string());
+                        ExitCode::from(1)
+                    }
+                };
+            }
+            "--schema" => {
+                return match emit_schemas() {
+                    Ok(()) => ExitCode::from(0),
+                    Err(err) => {
+                        emit_error(human, "io.stdout_failed", &err.to_string());
+                        ExitCode::from(1)
+                    }
+                };
+            }
             "--out" => {
-                let Some(val) = args.get(i + 1) else {
-                    emit_error(human, "usage.missing_arg", "missing path after --out");
-                    return ExitCode::from(2);
+                let val = match next_value_arg(args, i, "--out", "path") {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        emit_error(human, "usage.missing_arg", &msg);
+                        return ExitCode::from(2);
+                    }
                 };
                 out_path = Some(PathBuf::from(val));
-                i += 2;
+                i = i.saturating_add(2);
             }
             "--session-id" => {
-                let Some(val) = args.get(i + 1) else {
-                    emit_error(
-                        human,
-                        "usage.missing_arg",
-                        "missing value after --session-id",
-                    );
-                    return ExitCode::from(2);
+                let val = match next_value_arg(args, i, "--session-id", "value") {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        emit_error(human, "usage.missing_arg", &msg);
+                        return ExitCode::from(2);
+                    }
                 };
-                session_id.clone_from(val);
-                i += 2;
+                val.clone_into(&mut session_id);
+                i = i.saturating_add(2);
+            }
+            "--request-id" => {
+                let val = match next_value_arg(args, i, "--request-id", "value") {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        emit_error(human, "usage.missing_arg", &msg);
+                        return ExitCode::from(2);
+                    }
+                };
+                val.clone_into(&mut request_id);
+                i = i.saturating_add(2);
+            }
+            "--director-clock-ms" => {
+                let val = match next_value_arg(args, i, "--director-clock-ms", "ms[,ms...]") {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        emit_error(human, "usage.missing_arg", &msg);
+                        return ExitCode::from(2);
+                    }
+                };
+                match parse_director_clock_steps(val) {
+                    Ok(steps) => director_clock_steps = steps,
+                    Err(msg) => {
+                        emit_error(human, "usage.invalid_director_clock", &msg);
+                        return ExitCode::from(2);
+                    }
+                }
+                i = i.saturating_add(2);
             }
             "--arrival-order" => {
-                let Some(val) = args.get(i + 1) else {
-                    emit_error(
-                        human,
-                        "usage.missing_arg",
-                        "missing value after --arrival-order",
-                    );
-                    return ExitCode::from(2);
+                let val = match next_value_arg(args, i, "--arrival-order", "value") {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        emit_error(human, "usage.missing_arg", &msg);
+                        return ExitCode::from(2);
+                    }
                 };
-                match val.as_str() {
+                match val {
                     "evidence-first" | "evidence_first" => {
                         arrival_order = PrerequisiteOrder::EvidenceFirst;
                     }
@@ -177,24 +294,28 @@ fn run_mint_policy(args: &[String], human: bool) -> ExitCode {
                         return ExitCode::from(2);
                     }
                 }
-                i += 2;
+                i = i.saturating_add(2);
             }
             "--without-historical-anchors" => {
                 include_anchors = false;
-                i += 1;
+                i = i.saturating_add(1);
             }
             "--subject-anchor-only" => {
                 subject_only = true;
-                i += 1;
+                i = i.saturating_add(1);
             }
             "--external-chat-anchor" => {
-                let Some(val) = args.get(i + 1) else {
-                    emit_error(
-                        human,
-                        "usage.missing_arg",
-                        "missing <tick>:<root_hex>:<commit_hex> after --external-chat-anchor",
-                    );
-                    return ExitCode::from(2);
+                let val = match next_value_arg(
+                    args,
+                    i,
+                    "--external-chat-anchor",
+                    "<tick>:<root_hex>:<commit_hex>",
+                ) {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        emit_error(human, "usage.missing_arg", &msg);
+                        return ExitCode::from(2);
+                    }
                 };
                 match parse_external_anchor_spec(val, "w_chat") {
                     Ok(a) => external_chat_anchor = Some(a),
@@ -203,16 +324,20 @@ fn run_mint_policy(args: &[String], human: bool) -> ExitCode {
                         return ExitCode::from(2);
                     }
                 }
-                i += 2;
+                i = i.saturating_add(2);
             }
             "--external-director-anchor" => {
-                let Some(val) = args.get(i + 1) else {
-                    emit_error(
-                        human,
-                        "usage.missing_arg",
-                        "missing <tick>:<root_hex>:<commit_hex> after --external-director-anchor",
-                    );
-                    return ExitCode::from(2);
+                let val = match next_value_arg(
+                    args,
+                    i,
+                    "--external-director-anchor",
+                    "<tick>:<root_hex>:<commit_hex>",
+                ) {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        emit_error(human, "usage.missing_arg", &msg);
+                        return ExitCode::from(2);
+                    }
                 };
                 match parse_external_anchor_spec(val, "w_director") {
                     Ok(a) => external_director_anchor = Some(a),
@@ -221,10 +346,7 @@ fn run_mint_policy(args: &[String], human: bool) -> ExitCode {
                         return ExitCode::from(2);
                     }
                 }
-                i += 2;
-            }
-            "--json" | "--human" | "--humanize" => {
-                i += 1;
+                i = i.saturating_add(2);
             }
             unknown => {
                 emit_error(
@@ -257,14 +379,18 @@ fn run_mint_policy(args: &[String], human: bool) -> ExitCode {
         AnchorPolicy::AnchoredWithOrder(arrival_order)
     };
 
-    let mut policy =
-        match TrustedVerificationPolicyV1::mint_scene_04_out_of_band(&session_id, anchor_mode) {
-            Ok(p) => p,
-            Err(msg) => {
-                emit_error(human, "policy.mint_failed", &msg);
-                return ExitCode::from(1);
-            }
-        };
+    let mut policy = match TrustedVerificationPolicyV1::mint_scene_04_with_trajectory(
+        &session_id,
+        anchor_mode,
+        &request_id,
+        &director_clock_steps,
+    ) {
+        Ok(p) => p,
+        Err(msg) => {
+            emit_error(human, "policy.mint_failed", &msg);
+            return ExitCode::from(1);
+        }
+    };
     if has_external {
         policy.expected_subject_tip_anchor = external_chat_anchor;
         policy.expected_director_tip_anchor = external_director_anchor;
@@ -296,18 +422,17 @@ fn run_mint_policy(args: &[String], human: bool) -> ExitCode {
 
     let digest_hex = blake3::hash(&bytes).to_hex().to_string();
     let mut out = io::stdout().lock();
-    if human {
-        let _ = writeln!(
-            out,
+    let text = if human {
+        format!(
             "Minted {} ({} bytes, dual_anchors={}, blake3={}) -> {}",
             VERIFICATION_POLICY_SCHEMA_V1,
             bytes.len(),
             dual_anchors_included,
             &digest_hex[..16],
             dest.display()
-        );
+        )
     } else {
-        let line = serde_json::json!({
+        serde_json::json!({
             "_schema": { "id": SCHEMA_CLI_MINTED, "version": SCHEMA_VERSION },
             "kind": "policy_minted",
             "policy_schema": VERIFICATION_POLICY_SCHEMA_V1,
@@ -317,8 +442,12 @@ fn run_mint_policy(args: &[String], human: bool) -> ExitCode {
             "byte_len": bytes.len(),
             "policy_digest_hex": digest_hex,
             "out_path": dest.to_string_lossy(),
-        });
-        let _ = writeln!(out, "{line}");
+        })
+        .to_string()
+    };
+    if let Err(err) = write_stdout_line(&mut out, &text).and_then(|_| finish_stdout(&mut out)) {
+        emit_error(human, "io.stdout_failed", &err.to_string());
+        return ExitCode::from(1);
     }
     ExitCode::from(0)
 }
@@ -346,6 +475,10 @@ fn resolve_bundle_file(path: &Path) -> Result<PathBuf, String> {
     Err(format!("bundle path '{}' not found", path.display()))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "parses verify subcommand flags, runs 9-check verification, and handles stdout errors"
+)]
 fn run_verify(args: &[String], human: bool) -> ExitCode {
     let mut policy_path: Option<PathBuf> = None;
     let mut bundle_path: Option<PathBuf> = None;
@@ -353,24 +486,45 @@ fn run_verify(args: &[String], human: bool) -> ExitCode {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--help" | "-h" => {
+                return match emit_help(human, Some("verify")) {
+                    Ok(()) => ExitCode::from(0),
+                    Err(err) => {
+                        emit_error(human, "io.stdout_failed", &err.to_string());
+                        ExitCode::from(1)
+                    }
+                };
+            }
+            "--schema" => {
+                return match emit_schemas() {
+                    Ok(()) => ExitCode::from(0),
+                    Err(err) => {
+                        emit_error(human, "io.stdout_failed", &err.to_string());
+                        ExitCode::from(1)
+                    }
+                };
+            }
             "--policy" => {
-                let Some(val) = args.get(i + 1) else {
-                    emit_error(human, "usage.missing_arg", "missing path after --policy");
-                    return ExitCode::from(2);
+                let val = match next_value_arg(args, i, "--policy", "path") {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        emit_error(human, "usage.missing_arg", &msg);
+                        return ExitCode::from(2);
+                    }
                 };
                 policy_path = Some(PathBuf::from(val));
-                i += 2;
+                i = i.saturating_add(2);
             }
             "--bundle" => {
-                let Some(val) = args.get(i + 1) else {
-                    emit_error(human, "usage.missing_arg", "missing path after --bundle");
-                    return ExitCode::from(2);
+                let val = match next_value_arg(args, i, "--bundle", "path") {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        emit_error(human, "usage.missing_arg", &msg);
+                        return ExitCode::from(2);
+                    }
                 };
                 bundle_path = Some(PathBuf::from(val));
-                i += 2;
-            }
-            "--json" | "--human" | "--humanize" => {
-                i += 1;
+                i = i.saturating_add(2);
             }
             unknown => {
                 emit_error(
@@ -435,38 +589,59 @@ fn run_verify(args: &[String], human: bool) -> ExitCode {
 
     let report = verify_bundle_against_policy(&policy_bytes, &bundle_bytes);
     let mut out = io::stdout().lock();
-    if human {
-        let _ = writeln!(
-            out,
-            "Verdict: {} (wal_recovery={}, replay_self_consistent={}, causal_protocol={}, historical_anchors={})",
-            report.verdict.as_str(),
-            report.original_wal_recovery_passed,
-            report.replay_self_consistent,
-            report.causal_protocol_verified,
-            report.historical_anchor_verified
-        );
-        for c in &report.checks {
-            let _ = writeln!(
-                out,
-                "  [{}] {} :: {} — {}",
-                c.ordinal, c.check_id, c.status, c.summary
-            );
+    let write_res: Result<(), io::Error> = (|| {
+        if human {
+            let scope = report.verified_claim_scope.as_deref().unwrap_or("none");
+            if !write_stdout_line(
+                &mut out,
+                &format!(
+                    "Verdict: {} (wal_recovery={}, replay_self_consistent={}, causal_protocol={}, historical_anchors={}, claim_scope={}, authenticated_historical_performance={})",
+                    report.verdict.as_str(),
+                    report.original_wal_recovery_passed,
+                    report.replay_self_consistent,
+                    report.causal_protocol_verified,
+                    report.historical_anchor_verified,
+                    scope,
+                    report.authenticated_historical_performance
+                ),
+            )? {
+                return Ok(());
+            }
+            for c in &report.checks {
+                if !write_stdout_line(
+                    &mut out,
+                    &format!(
+                        "  [{}] {} :: {} — {}",
+                        c.ordinal, c.check_id, c.status, c.summary
+                    ),
+                )? {
+                    return Ok(());
+                }
+            }
+            if let Some(fail) = &report.first_failure {
+                let _ = write_stdout_line(
+                    &mut out,
+                    &format!(
+                        "  First failure: {} ({}) expected={} observed={} :: {}",
+                        fail.check_id, fail.field, fail.expected, fail.observed, fail.detail
+                    ),
+                )?;
+            }
+        } else {
+            let line = serde_json::json!({
+                "_schema": { "id": SCHEMA_CLI_REPORT, "version": SCHEMA_VERSION },
+                "kind": "verification_report",
+                "verdict": report.verdict,
+                "report": report,
+            });
+            let _ = write_stdout_line(&mut out, &line.to_string())?;
         }
-        if let Some(fail) = &report.first_failure {
-            let _ = writeln!(
-                out,
-                "  First failure: {} ({}) expected={} observed={} :: {}",
-                fail.check_id, fail.field, fail.expected, fail.observed, fail.detail
-            );
-        }
-    } else {
-        let line = serde_json::json!({
-            "_schema": { "id": SCHEMA_CLI_REPORT, "version": SCHEMA_VERSION },
-            "kind": "verification_report",
-            "verdict": report.verdict,
-            "report": report,
-        });
-        let _ = writeln!(out, "{line}");
+        finish_stdout(&mut out)
+    })();
+
+    if let Err(err) = write_res {
+        emit_error(human, "io.stdout_failed", &err.to_string());
+        return ExitCode::from(1);
     }
 
     if report.verdict == VerificationVerdict::Verified {
@@ -476,94 +651,123 @@ fn run_verify(args: &[String], human: bool) -> ExitCode {
     }
 }
 
-fn emit_compact_schema_line(out: &mut impl Write, raw_json: &str) {
+fn emit_compact_schema_line(out: &mut impl Write, raw_json: &str) -> Result<bool, io::Error> {
     if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw_json) {
-        let _ = writeln!(out, "{parsed}");
+        write_stdout_line(out, &parsed.to_string())
+    } else {
+        Ok(true)
     }
 }
 
-fn emit_help(human: bool, subcommand: Option<&str>) {
+fn emit_help(human: bool, subcommand: Option<&str>) -> Result<(), io::Error> {
     let mut out = io::stdout().lock();
     if human {
-        match subcommand {
-            Some("mint-policy") => {
-                let _ = writeln!(
-                    out,
-                    "echo-presentation-verify mint-policy --out <policy.cbor> [--session-id <id>] [--arrival-order <evidence-first|time-first>] [--subject-anchor-only] [--without-historical-anchors] [--external-chat-anchor <tick>:<root>:<commit>] [--external-director-anchor <tick>:<root>:<commit>] [--json] [--human]\n\
-                     Default --session-id: {DEFAULT_VERIFY_SESSION_ID}"
-                );
-            }
-            Some("verify") => {
-                let _ = writeln!(
-                    out,
-                    "echo-presentation-verify verify --policy <policy.cbor> --bundle <bundle-file-or-dir> [--json] [--human]"
-                );
-            }
-            _ => {
-                let _ = writeln!(
-                    out,
-                    "echo-presentation-verify — standalone 9-check offline verifier for Echo Gate A.1 bundles\n\n\
-                     Subcommands:\n  \
-                     mint-policy --out <policy.cbor> [--session-id <id>] [--arrival-order <evidence-first|time-first>] [--subject-anchor-only] [--without-historical-anchors]\n  \
-                     verify --policy <policy.cbor> --bundle <bundle-file-or-dir> [--json] [--human]"
-                );
-            }
-        }
-    } else {
-        let flags = [
-            "--policy",
-            "--bundle",
-            "--out",
-            "--session-id",
-            "--arrival-order",
-            "--subject-anchor-only",
-            "--without-historical-anchors",
-            "--external-chat-anchor",
-            "--external-director-anchor",
-            "--json",
-            "--human",
-            "--schema",
-            "--help",
-        ];
-        let line = match subcommand {
-            Some(sub) => serde_json::json!({
-                "_schema": { "id": SCHEMA_CLI_HELP, "version": SCHEMA_VERSION },
-                "kind": "help",
-                "program": "echo-presentation-verify",
-                "subcommand": sub,
-                "default_session_id": DEFAULT_VERIFY_SESSION_ID,
-                "report_schema": VERIFICATION_REPORT_SCHEMA_V1,
-                "subcommands": ["mint-policy", "verify"],
-                "flags": flags,
-                "exit_codes": { "0": "VERIFIED (or mint-policy/help/schema ok)", "1": "REJECTED / INCOMPLETE / UNSUPPORTED / IO error", "2": "usage error" },
-            }),
-            None => serde_json::json!({
-                "_schema": { "id": SCHEMA_CLI_HELP, "version": SCHEMA_VERSION },
-                "kind": "help",
-                "program": "echo-presentation-verify",
-                "default_session_id": DEFAULT_VERIFY_SESSION_ID,
-                "report_schema": VERIFICATION_REPORT_SCHEMA_V1,
-                "subcommands": ["mint-policy", "verify"],
-                "flags": flags,
-                "exit_codes": { "0": "VERIFIED (or mint-policy/help/schema ok)", "1": "REJECTED / INCOMPLETE / UNSUPPORTED / IO error", "2": "usage error" },
-            }),
+        let text = match subcommand {
+            Some("mint-policy") => format!(
+                "echo-presentation-verify mint-policy — mint an out-of-band Gate A.1 verification policy\n\
+                 Usage: echo-presentation-verify mint-policy --out <policy.cbor> [--session-id <id>] [--request-id <id>] [--director-clock-ms <ms[,ms...]>] [--arrival-order <evidence-first|time-first>] [--subject-anchor-only] [--without-historical-anchors] [--external-chat-anchor <tick>:<root>:<commit>] [--external-director-anchor <tick>:<root>:<commit>] [--json] [--human]\n\
+                 Default --session-id: {DEFAULT_VERIFY_SESSION_ID}"
+            ),
+            Some("verify") => "echo-presentation-verify verify — run all 9 non-suppressing cross-worldline checks on a WAL bundle\n\
+                 Usage: echo-presentation-verify verify --policy <policy.cbor> --bundle <bundle-file-or-dir> [--json] [--human]".to_owned(),
+            _ => "echo-presentation-verify — standalone 9-check offline verifier for Echo Gate A.1 bundles\n\n\
+                 Subcommands:\n  \
+                 mint-policy --out <policy.cbor> [--session-id <id>] [--request-id <id>] [--director-clock-ms <ms[,ms...]>] [--arrival-order <evidence-first|time-first>] [--subject-anchor-only] [--without-historical-anchors]\n  \
+                 verify --policy <policy.cbor> --bundle <bundle-file-or-dir> [--json] [--human]".to_owned(),
         };
-        let _ = writeln!(out, "{line}");
-        match subcommand {
-            Some("mint-policy") => {
-                emit_compact_schema_line(&mut out, RAW_SCHEMA_MINTED);
-                emit_compact_schema_line(&mut out, RAW_SCHEMA_ERROR);
-            }
-            Some("verify") => {
-                emit_compact_schema_line(&mut out, RAW_SCHEMA_REPORT);
-                emit_compact_schema_line(&mut out, RAW_SCHEMA_ERROR);
-            }
-            _ => {}
+        let _ = write_stdout_line(&mut out, &text)?;
+        return finish_stdout(&mut out);
+    }
+
+    let (description, flags): (&str, &[&str]) = match subcommand {
+        Some("mint-policy") => (
+            "Mint an out-of-band TrustedVerificationPolicyV1 canonical CBOR file without reading an untrusted bundle.",
+            &[
+                "--out",
+                "--session-id",
+                "--request-id",
+                "--director-clock-ms",
+                "--arrival-order",
+                "--subject-anchor-only",
+                "--without-historical-anchors",
+                "--external-chat-anchor",
+                "--external-director-anchor",
+                "--json",
+                "--human",
+                "--humanize",
+                "--schema",
+                "--help",
+                "-h",
+            ],
+        ),
+        Some("verify") => (
+            "Execute all 9 non-suppressing cross-worldline Gate A.1 verification checks on a portable WAL evidence bundle.",
+            &[
+                "--policy",
+                "--bundle",
+                "--json",
+                "--human",
+                "--humanize",
+                "--schema",
+                "--help",
+                "-h",
+            ],
+        ),
+        _ => (
+            "Standalone 9-check offline verifier and out-of-band policy minter for Echo Gate A.1 WAL evidence bundles.",
+            &[
+                "--json",
+                "--human",
+                "--humanize",
+                "--schema",
+                "--help",
+                "-h",
+            ],
+        ),
+    };
+
+    let line = match subcommand {
+        Some(sub) => serde_json::json!({
+            "_schema": { "id": SCHEMA_CLI_HELP, "version": SCHEMA_VERSION },
+            "kind": "help",
+            "program": "echo-presentation-verify",
+            "description": description,
+            "subcommand": sub,
+            "default_session_id": DEFAULT_VERIFY_SESSION_ID,
+            "report_schema": VERIFICATION_REPORT_SCHEMA_V1,
+            "subcommands": ["mint-policy", "verify"],
+            "flags": flags,
+            "exit_codes": { "0": "VERIFIED (or mint-policy/help/schema ok)", "1": "REJECTED / INCOMPLETE / UNSUPPORTED / IO error", "2": "usage error" },
+        }),
+        None => serde_json::json!({
+            "_schema": { "id": SCHEMA_CLI_HELP, "version": SCHEMA_VERSION },
+            "kind": "help",
+            "program": "echo-presentation-verify",
+            "description": description,
+            "default_session_id": DEFAULT_VERIFY_SESSION_ID,
+            "report_schema": VERIFICATION_REPORT_SCHEMA_V1,
+            "subcommands": ["mint-policy", "verify"],
+            "flags": flags,
+            "exit_codes": { "0": "VERIFIED (or mint-policy/help/schema ok)", "1": "REJECTED / INCOMPLETE / UNSUPPORTED / IO error", "2": "usage error" },
+        }),
+    };
+    if !write_stdout_line(&mut out, &line.to_string())? {
+        return Ok(());
+    }
+    let schemas_to_emit: &[&str] = match subcommand {
+        Some("mint-policy") => &[RAW_SCHEMA_MINTED, RAW_SCHEMA_ERROR],
+        Some("verify") => &[RAW_SCHEMA_REPORT, RAW_SCHEMA_ERROR],
+        _ => &[RAW_SCHEMA_REPORT, RAW_SCHEMA_MINTED, RAW_SCHEMA_ERROR],
+    };
+    for raw in schemas_to_emit {
+        if !emit_compact_schema_line(&mut out, raw)? {
+            return Ok(());
         }
     }
+    finish_stdout(&mut out)
 }
 
-fn emit_schemas() {
+fn emit_schemas() -> Result<(), io::Error> {
     let mut out = io::stdout().lock();
     for raw in [
         RAW_SCHEMA_REPORT,
@@ -571,8 +775,11 @@ fn emit_schemas() {
         RAW_SCHEMA_ERROR,
         RAW_SCHEMA_HELP,
     ] {
-        emit_compact_schema_line(&mut out, raw);
+        if !emit_compact_schema_line(&mut out, raw)? {
+            return Ok(());
+        }
     }
+    finish_stdout(&mut out)
 }
 
 fn emit_error(human: bool, code: &str, message: &str) {

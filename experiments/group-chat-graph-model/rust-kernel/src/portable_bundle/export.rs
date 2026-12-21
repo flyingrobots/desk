@@ -45,12 +45,26 @@ pub(super) fn tip_commit_hash_for(
     Ok(summary.commit.commit_hash)
 }
 
-pub(super) fn is_applied_resolve_bids(receipt: &warp_core::TickReceipt) -> bool {
+pub(super) fn is_applied_resolve_bids_with_floor_mutation(
+    receipt: &warp_core::TickReceipt,
+    ops: &[warp_core::WarpOp],
+) -> bool {
     let resolve_a = rule_id_for_name(CMD_RESOLVE_BIDS);
     let resolve_b = rule_id_for_name(CONTRACT_CMD_RESOLVE_BIDS);
-    receipt.entries().iter().any(|entry| {
+    let rule_applied = receipt.entries().iter().any(|entry| {
         entry.disposition == TickReceiptDisposition::Applied
             && (entry.rule_id == resolve_a || entry.rule_id == resolve_b)
+    });
+    if !rule_applied {
+        return false;
+    }
+    let fl_node = crate::schema::floor_node_id();
+    ops.iter().any(|op| {
+        matches!(
+            op,
+            warp_core::WarpOp::SetAttachment { key, value: Some(_) }
+                if matches!(key.owner, warp_core::AttachmentOwner::Node(nk) if nk.local_id == fl_node)
+        )
     })
 }
 

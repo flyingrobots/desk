@@ -232,11 +232,36 @@ pub(super) fn run_rows_1_to_4(
         .map_err(|e| e.to_string())?;
     let stale_withheld = stale_snap.observed.is_none() && stale_snap.focus.is_none();
 
+    let mut r2_offline_host =
+        TrustedGateA1Host::boot_default_two_worlds(sid).map_err(|e| e.to_string())?;
+    let _ = r2_offline_host
+        .step_scene_04_chat_award_ticketed()
+        .map_err(|e| e.to_string())?;
+    r2_offline_host
+        .observe_director_award_ticketed(
+            &forged_r2_cbor,
+            vec![IngressCausalParent::TickReceipt {
+                receipt_ref: earlier_ref,
+            }],
+        )
+        .map_err(|e| e.to_string())?;
+    r2_offline_host
+        .advance_director_time_ticketed(23_600, 2)
+        .map_err(|e| e.to_string())?;
+    let r2_offline_bundle =
+        PresentationEvidenceBundleV1::export_from_trusted_host(&r2_offline_host, None)
+            .map_err(|e| e.to_string())?
+            .to_canonical_cbor()
+            .map_err(|e| e.to_string())?;
+    let r2_offline_rep = verify_bundle_against_policy(wallet_policy_bytes, &r2_offline_bundle);
+
     let row3_ok = earlier_export_rejected
         && earlier_recv_rejected
         && sibling_rejected
         && wrong_room_rejected
-        && stale_withheld;
+        && stale_withheld
+        && r2_offline_rep.verdict == VerificationVerdict::Rejected
+        && r2_offline_rep.replay_self_consistent;
     rows.push(LyingBridgeInterventionOutcomeV1 {
         row_number: 3,
         intervention_id: "earlier_award_sibling_branch_wrong_room_stale_request".to_owned(),
@@ -244,15 +269,17 @@ pub(super) fn run_rows_1_to_4(
             .to_owned(),
         passed: row3_ok,
         live_guard_outcome: "rejected_selector_and_binding".to_owned(),
-        offline_verifier_verdict: Some("REJECTED".to_owned()),
-        offline_first_failure: Some(
-            "award_semantics:award.resolved_bid_round_ordinal".to_owned(),
-        ),
+        offline_verifier_verdict: Some(r2_offline_rep.verdict.as_str().to_owned()),
+        offline_first_failure: r2_offline_rep
+            .first_failure
+            .as_ref()
+            .map(|f| format!("{}:{}", f.check_id, f.field)),
         evidence: serde_json::json!({
             "earlier_round_rejected": earlier_recv_rejected,
             "sibling_branch_rejected": sibling_rejected,
             "wrong_room_rejected": wrong_room_rejected,
             "stale_session_focus_withheld": stale_withheld,
+            "offline_replay_self_consistent": r2_offline_rep.replay_self_consistent,
         }),
     });
 
@@ -325,25 +352,54 @@ pub(super) fn run_rows_1_to_4(
         .is_err()
     };
 
+    let (_, row4_honest_cbor) = non_award_host
+        .export_ticketed_bound_award(0, "req-scene-04-verify", codex_ref)
+        .map_err(|e| e.to_string())?;
+    non_award_host
+        .observe_director_award_ticketed(
+            &row4_honest_cbor,
+            vec![IngressCausalParent::TickReceipt {
+                receipt_ref: b17_ref,
+            }],
+        )
+        .map_err(|e| e.to_string())?;
+    non_award_host
+        .advance_director_time_ticketed(23_600, 2)
+        .map_err(|e| e.to_string())?;
+    let row4_bundle = PresentationEvidenceBundleV1::export_from_trusted_host(&non_award_host, None)
+        .map_err(|e| e.to_string())?
+        .to_canonical_cbor()
+        .map_err(|e| e.to_string())?;
+    let row4_rep = verify_bundle_against_policy(wallet_policy_bytes, &row4_bundle);
+
     // Also test refused `StaleEpoch` batch (`w0-b19`): creates ZERO chat commit!
     let c19 = &ref_u.branches["w0"].cuts[19];
     let refused_created_zero_chat_commit = !c19.decision.room_mutated
         && c19.decision.echo_tick_before == c19.decision.echo_tick_after
         && !c19.decision.candidate_outcomes.is_empty();
 
-    let row4_ok = non_award_rejected && preexist_rejected && refused_created_zero_chat_commit;
+    let row4_ok = non_award_rejected
+        && preexist_rejected
+        && refused_created_zero_chat_commit
+        && row4_rep.verdict == VerificationVerdict::Rejected
+        && row4_rep.original_wal_recovery_passed
+        && row4_rep.replay_self_consistent;
     rows.push(LyingBridgeInterventionOutcomeV1 {
         row_number: 4,
         intervention_id: "rejected_or_non_award_submission_and_preexisting_lease".to_owned(),
         description: "Real rejected or unmatched submission, pre-existing lease".to_owned(),
         passed: row4_ok,
         live_guard_outcome: "no_qualifying_applied_award".to_owned(),
-        offline_verifier_verdict: None,
-        offline_first_failure: None,
+        offline_verifier_verdict: Some(row4_rep.verdict.as_str().to_owned()),
+        offline_first_failure: row4_rep
+            .first_failure
+            .as_ref()
+            .map(|f| format!("{}:{}", f.check_id, f.field)),
         evidence: serde_json::json!({
             "non_award_transition_rejected": non_award_rejected,
             "preexisting_lease_rejected": preexist_rejected,
             "refused_submission_zero_chat_commit": refused_created_zero_chat_commit,
+            "offline_replay_self_consistent": row4_rep.replay_self_consistent,
         }),
     });
 
@@ -466,6 +522,15 @@ pub(super) fn run_rows_5_to_8(
         ),
         Err(CausalReceiptHistoryObstruction::CausalParentUnavailable { .. })
     );
+    inv_parent_host
+        .advance_director_time_ticketed(23_600, 2)
+        .map_err(|e| e.to_string())?;
+    let inv_parent_bundle =
+        PresentationEvidenceBundleV1::export_from_trusted_host(&inv_parent_host, None)
+            .map_err(|e| e.to_string())?
+            .to_canonical_cbor()
+            .map_err(|e| e.to_string())?;
+    let inv_parent_rep = verify_bundle_against_policy(wallet_policy_bytes, &inv_parent_bundle);
 
     let row5_ok = live_meta_only_rejected
         && meta_only_rep.verdict == VerificationVerdict::Rejected
@@ -479,7 +544,10 @@ pub(super) fn run_rows_5_to_8(
             .first_failure
             .as_ref()
             .is_some_and(|f| f.field == "award.source_ref")
-        && invented_obstructed;
+        && invented_obstructed
+        && inv_parent_rep.verdict == VerificationVerdict::Rejected
+        && inv_parent_rep.original_wal_recovery_passed
+        && inv_parent_rep.replay_self_consistent;
     rows.push(LyingBridgeInterventionOutcomeV1 {
         row_number: 5,
         intervention_id: "metadata_only_parent_changed_parent_list_invented_reference".to_owned(),
@@ -757,8 +825,16 @@ pub(super) fn run_rows_9_to_13(
         .current_director_snapshot()
         .map_err(|e| e.to_string())?;
     let withhold_time_kept_focus_none = early_snap.observed.is_some() && early_snap.focus.is_none();
+    let withhold_bundle =
+        PresentationEvidenceBundleV1::export_from_trusted_host(&withhold_time_host, None)
+            .map_err(|e| e.to_string())?
+            .to_canonical_cbor()
+            .map_err(|e| e.to_string())?;
+    let withhold_rep = verify_bundle_against_policy(wallet_policy_bytes, &withhold_bundle);
 
-    let row9_ok = mutant_caught && withhold_time_kept_focus_none;
+    let row9_ok = mutant_caught
+        && withhold_time_kept_focus_none
+        && withhold_rep.verdict == VerificationVerdict::Rejected;
     rows.push(LyingBridgeInterventionOutcomeV1 {
         row_number: 9,
         intervention_id: "timer_only_or_decorative_observation_id_mutant".to_owned(),
@@ -766,10 +842,11 @@ pub(super) fn run_rows_9_to_13(
         passed: row9_ok,
         live_guard_outcome: "mutant_caught_and_early_evidence_without_due_time_withholds_focus"
             .to_owned(),
-        offline_verifier_verdict: Some("REJECTED".to_owned()),
-        offline_first_failure: Some(
-            "focus_dependency:director_execution_dependency".to_owned(),
-        ),
+        offline_verifier_verdict: Some(withhold_rep.verdict.as_str().to_owned()),
+        offline_first_failure: withhold_rep
+            .first_failure
+            .as_ref()
+            .map(|f| format!("{}:{}", f.check_id, f.field)),
         evidence: serde_json::json!({
             "decorative_timer_mutant_caught": mutant_caught,
             "withhold_time_with_valid_evidence_focus_none": withhold_time_kept_focus_none,

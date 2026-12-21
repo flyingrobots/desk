@@ -70,6 +70,35 @@ pub enum BridgeActionStatus {
     },
 }
 
+/// Explicit subject-cut binding supplied to [`GateABridge::deliver_bound_award_to_director`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubjectCutBinding {
+    /// No subject cut index attached (e.g. raw malformed/untrusted delivery test).
+    Unspecified,
+    /// Concrete 0-based `W_chat` cut index discovered by the round selector.
+    Resolved(usize),
+}
+
+impl SubjectCutBinding {
+    /// Converts into `Option<usize>` for serialized journal entries.
+    #[must_use]
+    pub const fn as_option(self) -> Option<usize> {
+        match self {
+            Self::Unspecified => None,
+            Self::Resolved(idx) => Some(idx),
+        }
+    }
+}
+
+/// Acknowledgment recording mode for [`GateABridge::deliver_bound_award_to_director`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AckDeliveryMode {
+    /// Record `Acknowledged` immediately after `W_director` commits.
+    AcknowledgeOnCommit,
+    /// Simulate courier crash/interruption after `W_director` commits (`PendingAck`), requiring reconciliation.
+    InterruptBeforeAck,
+}
+
 /// One immutable record in [`GateABridge`]'s delivery journal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BridgeJournalEntryV1 {
@@ -278,12 +307,21 @@ impl GateABridge {
             }
             let (snap, receipt, patch) =
                 &branch.frontier_state.tick_history()[cur_cp.echo_tick_count - 1];
+            let fl_node = crate::schema::floor_node_id();
+            let mutated_floor = patch.ops().iter().any(|op| {
+                matches!(
+                    op,
+                    warp_core::WarpOp::SetAttachment { key, value: Some(_) }
+                        if matches!(key.owner, warp_core::AttachmentOwner::Node(nk) if nk.local_id == fl_node)
+                )
+            });
             let is_applied_resolve = receipt.entries().len() == 1
                 && receipt.entries()[0].rule_id == resolve_rule_id
                 && matches!(
                     receipt.entries()[0].disposition,
                     warp_core::TickReceiptDisposition::Applied
-                );
+                )
+                && mutated_floor;
             if !is_applied_resolve {
                 continue;
             }
@@ -381,11 +419,11 @@ impl GateABridge {
     }
 
     /// Delivers `response_bytes` (`BoundFloorAwardEnvelopeV1` canonical CBOR) into `director` with
-    /// retry idempotence, session/basis checks, and optional simulated interruption before acknowledgment!
+    /// retry idempotence, session/basis checks, and explicit [`AckDeliveryMode`]!
     ///
     /// - If `action_id` is already `Acknowledged` with the same `response_digest_hex`, returns
     ///   idempotently without submitting a duplicate rewrite to `W_director`.
-    /// - If `interrupt_before_ack` is `true`, commits on `W_director` and records `PendingAck` in
+    /// - Under [`AckDeliveryMode::InterruptBeforeAck`], commits on `W_director` and records `PendingAck` in
     ///   the journal so [`Self::reconcile_interrupted_action`] must reconcile before further delivery!
     ///
     /// # Errors
@@ -395,10 +433,12 @@ impl GateABridge {
     pub fn deliver_bound_award_to_director(
         &mut self,
         director: &mut DirectorUniverse,
-        resolved_subject_cut_index: Option<usize>,
+        subject_cut: SubjectCutBinding,
         response_bytes: &[u8],
-        interrupt_before_ack: bool,
+        ack_mode: AckDeliveryMode,
     ) -> Result<BridgeJournalEntryV1, BridgeError> {
+        let resolved_subject_cut_index = subject_cut.as_option();
+        let interrupt_before_ack = matches!(ack_mode, AckDeliveryMode::InterruptBeforeAck);
         self.require_read_and_camera_grants()?;
 
         let decoded = match BoundFloorAwardEnvelopeV1::from_canonical_cbor(response_bytes) {

@@ -174,6 +174,13 @@ pub(crate) struct StructuralWalRecoveryOutcome {
     pub(crate) ack_issue: Option<PortableBundleError>,
 }
 
+pub(crate) struct VerifierWalRecoveryOutcome {
+    pub(crate) restored_host: TrustedRuntimeHost,
+    pub(crate) structural_report: WalStructuralValidityReportV1,
+    pub(crate) ack_report: AcknowledgmentCoverageReportV1,
+    pub(crate) ack_issue: Option<PortableBundleError>,
+}
+
 impl PresentationEvidenceBundleV1 {
     /// Decodes `bytes`, verifies all 4 cross-instance WAL portability properties, and fails closed
     /// on missing ACK testimony or if recovered `W_director` state contradicts `derive_floor_award`.
@@ -201,9 +208,40 @@ impl PresentationEvidenceBundleV1 {
         Ok((outcome.restored_host, outcome.portability_report))
     }
 
-    /// Internal WAL recovery entry point used by `verifier` so WAL structural recovery (Check 2)
-    /// and acknowledgment evidence (Check 3) remain cleanly separated without suppressing downstream
-    /// replay when only ACK testimony is absent (`P08`).
+    /// Pure structural WAL + manifest-tip recovery entry point used by `verifier` Check 2 (`R2-1`, `F-1`).
+    ///
+    /// Strictly omits cross-worldline parent lookup and `derive_floor_award` so semantic contradictions
+    /// (non-award `W_chat` ticks, invented parent refs, or `W_director` self-parents on a `Clean` WAL)
+    /// never fail Check 2 or suppress Check 4/5 replay (`INV-09`, `INV-10`, `INV-16`).
+    pub(crate) fn decode_and_recover_structural_for_verifier(
+        bytes: &[u8],
+    ) -> Result<VerifierWalRecoveryOutcome, PortableBundleError> {
+        let bundle = Self::from_canonical_cbor(bytes)?;
+        if bundle.schema_version != PRESENTATION_BUNDLE_SCHEMA_V1 {
+            return Err(PortableBundleError::UnsupportedSchemaVersion(
+                bundle.schema_version,
+            ));
+        }
+        if bundle.echo_revision != PINNED_ECHO_REVISION_HEX {
+            return Err(PortableBundleError::UnsupportedSchemaVersion(format!(
+                "echo_revision {}",
+                bundle.echo_revision
+            )));
+        }
+        let (scan, submissions_idx, structural_report, ack_report, ack_issue) =
+            recover_structural::verify_structural_and_ack(&bundle)?;
+        let restored = restore_host::restore_fresh_host_from_wal(&bundle, &scan, &submissions_idx)?;
+        recover_chain::verify_manifest_tips_against_restored_host(&bundle, &restored)?;
+        Ok(VerifierWalRecoveryOutcome {
+            restored_host: restored.restored_host,
+            structural_report,
+            ack_report,
+            ack_issue,
+        })
+    }
+
+    /// Internal WAL recovery entry point assembling all 4 portability properties while keeping
+    /// acknowledgment evidence non-fatal until inspected (`P08`).
     pub(crate) fn decode_and_recover_split_ack(
         bytes: &[u8],
     ) -> Result<StructuralWalRecoveryOutcome, PortableBundleError> {
@@ -221,8 +259,7 @@ impl PresentationEvidenceBundleV1 {
         }
         let (scan, submissions_idx, structural_report, ack_report, ack_issue) =
             recover_structural::verify_structural_and_ack(&bundle)?;
-        let restored =
-            restore_host::restore_fresh_host_from_wal(&bundle, &scan, &submissions_idx)?;
+        let restored = restore_host::restore_fresh_host_from_wal(&bundle, &scan, &submissions_idx)?;
         let (restored_host, portability_report) = recover_chain::assemble_four_property_report(
             &bundle,
             bytes,

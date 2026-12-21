@@ -185,11 +185,8 @@ fn clean_tail_posture_with_unacknowledged_commit_marker_fails_ack_coverage_disti
 
     // Keep all frames and all commit markers intact (so `RecoveryTailPosture::Clean` holds 100%!),
     // populate producer-reported commit digests with all but the final commit marker to simulate a deferred/failed sync.
-    bundle.acknowledgment_boundary.acknowledged_commit_digests = bundle
-        .wal_commits
-        .iter()
-        .map(|c| c.commit_digest)
-        .collect();
+    bundle.acknowledgment_boundary.acknowledged_commit_digests =
+        bundle.wal_commits.iter().map(|c| c.commit_digest).collect();
     let unacked_digest = bundle
         .acknowledgment_boundary
         .acknowledged_commit_digests

@@ -370,9 +370,7 @@ pub(super) fn run_checks_5_and_8(
                 return None;
             }
         };
-        let expected_commit_hash = match restored_host
-            .provenance()
-            .commit_summary(dir_wl, tick_raw)
+        let expected_commit_hash = match restored_host.provenance().commit_summary(dir_wl, tick_raw)
         {
             Ok(s) => s.commit.commit_hash,
             Err(err) => {
@@ -470,6 +468,8 @@ pub(super) fn run_checks_5_and_8(
             eint_op_ids.push(op_id);
             if let Some((op, vars_slice)) = unpacked
                 && op == OP_DIRECTOR_OBSERVE_AWARD
+                && decode_eint_vars::<DirectorObserveAwardVars>(vars_slice)
+                    .is_some_and(|v| v.cue_id == *cue_id)
             {
                 tick_observe_vars_bytes = Some(vars_slice.to_vec());
             } else {

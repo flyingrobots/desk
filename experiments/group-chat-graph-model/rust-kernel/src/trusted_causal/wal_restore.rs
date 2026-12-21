@@ -1,15 +1,23 @@
 //! Read-only in-memory WAL recovery into a fresh `TrustedRuntimeHost` and verified causal chain projection.
 
 use warp_core::{
-    CausalReceiptHistoryDirection, CausalReceiptHistoryRequest, InboxPolicy, PlaybackMode,
-    ProvenanceStore, TrustedRuntimeHost, TrustedRuntimeWalRecovery, WorldlineRuntime,
-    WorldlineState, WriterHead, WriterHeadKey, causal_wal::RecoveryTailPosture, make_head_id,
+    AttachmentOwner, CausalReceiptHistoryDirection, CausalReceiptHistoryEntry,
+    CausalReceiptHistoryRequest, InboxPolicy, IngressPayload, PlaybackMode, ProvenanceStore,
+    TickReceiptDisposition, TrustedRuntimeHost, TrustedRuntimeWalRecovery, WarpOp,
+    WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey, causal_wal::RecoveryTailPosture,
+    make_head_id,
 };
 
 use crate::bootstrap::{bootstrap_room_engine, default_room_participants};
-use crate::director::{build_director_genesis_store, director_root_node_id};
+use crate::director::{
+    DirectorObserveAwardVars, OP_DIRECTOR_OBSERVE_AWARD, build_director_genesis_store,
+    director_obs_node_id, director_root_node_id,
+};
+use crate::protocol::decode_eint_vars;
+use crate::rules::rule_id_for_name;
 use crate::trusted_host::{
-    TrustedGateA1Host, build_fresh_host_engine, chat_contract_package, director_contract_package,
+    CONTRACT_CMD_DIRECTOR_OBSERVE_AWARD, TrustedGateA1Host, build_fresh_host_engine,
+    chat_contract_package, director_contract_package,
 };
 
 use super::{TrustedCausalError, VerifiedCausalFocusChainV1, project_history_entry};
@@ -282,21 +290,86 @@ impl TrustedGateA1Host {
                 TrustedCausalError::DirectorUnavailable("W_director frontier missing".to_owned())
             })?
             .frontier_tick();
-        let dir_page = self
-            .query_causal_receipt_history(
-                dir_wl,
-                dir_basis,
-                CausalReceiptHistoryDirection::OldestFirst,
-                32,
-                None,
-            )
-            .map_err(|e| TrustedCausalError::ReceiptHistoryObstructed(e.to_string()))?;
+        let expected_cue_id = self
+            .director_config()
+            .map(|c| c.cue_id.clone())
+            .ok_or_else(|| {
+                TrustedCausalError::DirectorUnavailable("director_config missing".to_owned())
+            })?;
+        let obs_rule_a = rule_id_for_name("cmd/director/observe_award");
+        let obs_rule_b = rule_id_for_name(CONTRACT_CMD_DIRECTOR_OBSERVE_AWARD);
+        let obs_node = director_obs_node_id(&expected_cue_id);
 
-        let completeness_label = format!("{:?}", dir_page.completeness);
-        let consumer_entry = dir_page
-            .entries
-            .iter()
-            .find(|e| !e.causal_parent_receipts.is_empty());
+        let mut dir_entries: Vec<CausalReceiptHistoryEntry> = Vec::new();
+        let mut cursor = None;
+        let mut completeness_label: String;
+        loop {
+            let dir_page = self
+                .query_causal_receipt_history(
+                    dir_wl,
+                    dir_basis,
+                    CausalReceiptHistoryDirection::OldestFirst,
+                    32,
+                    cursor.clone(),
+                )
+                .map_err(|e| TrustedCausalError::ReceiptHistoryObstructed(e.to_string()))?;
+            completeness_label = format!("{:?}", dir_page.completeness);
+            dir_entries.extend(dir_page.entries);
+            match dir_page.next_cursor {
+                Some(next) if cursor.as_ref() != Some(&next) => {
+                    cursor = Some(next);
+                }
+                _ => break,
+            }
+        }
+
+        let consumer_entry = dir_entries.iter().find(|e| {
+            if e.causal_parent_receipts.is_empty() {
+                return false;
+            }
+            let Some(env) = self
+                .inner_host()
+                .runtime()
+                .witnessed_submission_envelope(&e.submission_id)
+            else {
+                return false;
+            };
+            let IngressPayload::LocalIntent { intent_bytes, .. } = env.payload();
+            let Ok((op_id, vars_bytes)) = echo_wasm_abi::unpack_intent_v1(intent_bytes) else {
+                return false;
+            };
+            if op_id != OP_DIRECTOR_OBSERVE_AWARD {
+                return false;
+            }
+            let Some(vars) = decode_eint_vars::<DirectorObserveAwardVars>(vars_bytes) else {
+                return false;
+            };
+            if vars.cue_id != expected_cue_id {
+                return false;
+            }
+            e.receipt_ref
+                .worldline_tick_after
+                .checked_sub(1)
+                .and_then(|pt| self.inner_host().provenance().entry(dir_wl, pt).ok())
+                .is_some_and(|pe| {
+                    let applied = pe.tick_receipt.as_ref().is_some_and(|tr| {
+                        tr.entries().iter().any(|re| {
+                            re.disposition == TickReceiptDisposition::Applied
+                                && (re.rule_id == obs_rule_a || re.rule_id == obs_rule_b)
+                        })
+                    });
+                    let mutated = pe.patch.as_ref().is_some_and(|p| {
+                        p.ops.iter().any(|op| {
+                            matches!(
+                                op,
+                                WarpOp::SetAttachment { key, value: Some(_) }
+                                    if matches!(key.owner, AttachmentOwner::Node(nk) if nk.local_id == obs_node)
+                            )
+                        })
+                    });
+                    applied && mutated
+                })
+        });
 
         let (
             projected_consumer,
@@ -309,30 +382,42 @@ impl TrustedGateA1Host {
         ) = if let Some(ce) = consumer_entry {
             let parent_ref = ce.causal_parent_receipts[0];
             let chat_wl = self.chat_worldline_id();
-            let chat_page = self
-                .query_causal_receipt_history(
-                    chat_wl,
-                    parent_ref.worldline_tick_after,
-                    CausalReceiptHistoryDirection::NewestFirst,
-                    16,
-                    None,
-                )
-                .map_err(|e| TrustedCausalError::ReceiptHistoryObstructed(e.to_string()))?;
-            let prod = chat_page
-                .entries
-                .iter()
-                .find(|e| e.receipt_ref == parent_ref)
-                .ok_or_else(|| {
-                    TrustedCausalError::InvalidCausalParent(
-                        "cited W_chat parent absent in history".to_owned(),
+            let mut chat_cursor = None;
+            let mut found_prod = None;
+            while found_prod.is_none() {
+                let chat_page = self
+                    .query_causal_receipt_history(
+                        chat_wl,
+                        parent_ref.worldline_tick_after,
+                        CausalReceiptHistoryDirection::NewestFirst,
+                        32,
+                        chat_cursor.clone(),
                     )
-                })?;
+                    .map_err(|e| TrustedCausalError::ReceiptHistoryObstructed(e.to_string()))?;
+                if let Some(p) = chat_page
+                    .entries
+                    .into_iter()
+                    .find(|e| e.receipt_ref == parent_ref)
+                {
+                    found_prod = Some(p);
+                    break;
+                }
+                match chat_page.next_cursor {
+                    Some(next) if chat_cursor.as_ref() != Some(&next) => chat_cursor = Some(next),
+                    _ => break,
+                }
+            }
+            let prod = found_prod.ok_or_else(|| {
+                TrustedCausalError::InvalidCausalParent(
+                    "cited W_chat parent absent in history".to_owned(),
+                )
+            })?;
             let (award, ord, consec, scores) =
                 self.derive_ticketed_floor_award_at_ref(parent_ref)?;
             (
                 Some(project_history_entry(ce)),
                 Some(hex::encode(parent_ref.to_canonical_bytes())),
-                Some(project_history_entry(prod)),
+                Some(project_history_entry(&prod)),
                 Some(award),
                 Some(ord),
                 Some(consec),

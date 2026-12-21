@@ -17,7 +17,8 @@ use super::check_director_reexec::DirectorReexecVerified;
 use super::check_parent_entry::ResolvedParentObservation;
 use super::trusted_policy::TrustedVerificationPolicyV1;
 use super::verification_report::{
-    VerificationReportV1, is_applied_resolve_bids, push_check_pass, record_check_issue,
+    VerificationReportV1, is_applied_resolve_bids_with_floor_mutation, push_check_pass,
+    record_check_issue,
 };
 
 const CHECK_7: &str = "award_semantics";
@@ -159,7 +160,8 @@ pub(super) fn run_check_7(
         if let Ok(e) = restored_host
             .provenance()
             .entry(chat_wl, WorldlineTick::from_raw(scan_t))
-            && e.tick_receipt.as_ref().is_some_and(is_applied_resolve_bids)
+            && let (Some(tr), Some(patch)) = (e.tick_receipt.as_ref(), e.patch.as_ref())
+            && is_applied_resolve_bids_with_floor_mutation(tr, &patch.ops)
         {
             actual_ordinal = actual_ordinal.saturating_add(1);
         }

@@ -299,8 +299,7 @@ pub(super) fn verify_structural_and_ack(
             ack_refs.len()
         },
         private_sync_watermark_seam:
-            "TrustedRuntimeWal::last_synced_commit_digest (private in warp-core 845b531)"
-                .to_owned(),
+            "TrustedRuntimeWal::last_synced_commit_digest (private in warp-core 845b531)".to_owned(),
     };
 
     Ok((

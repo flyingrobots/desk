@@ -49,7 +49,12 @@ fn gate_a_both_arrival_orders_omission_freeze_resume_and_disconnected_cold_repla
     );
 
     bridge_a
-        .deliver_bound_award_to_director(&mut dir_a, Some(resolved_cut), &bytes_a, false)
+        .deliver_bound_award_to_director(
+            &mut dir_a,
+            group_chat_kernel::bridge::SubjectCutBinding::Resolved(resolved_cut),
+            &bytes_a,
+            group_chat_kernel::bridge::AckDeliveryMode::AcknowledgeOnCommit,
+        )
         .unwrap();
 
     // Early award BEFORE due time: `observed` is recorded, `focus` is `None`, and spoilers stay MASKED!
@@ -136,7 +141,12 @@ fn gate_a_both_arrival_orders_omission_freeze_resume_and_disconnected_cold_repla
 
     // Now deliver valid evidence -> freeze clears and `cmd/director/observe_award` commits `FocusLeaseV1` once!
     bridge_b
-        .deliver_bound_award_to_director(&mut dir_b, Some(resolved_cut), &bytes_a, false)
+        .deliver_bound_award_to_director(
+            &mut dir_b,
+            group_chat_kernel::bridge::SubjectCutBinding::Resolved(resolved_cut),
+            &bytes_a,
+            group_chat_kernel::bridge::AckDeliveryMode::AcknowledgeOnCommit,
+        )
         .unwrap();
     let resumed_cut = dir_b.tip_cut();
     assert!(resumed_cut.snapshot.obstruction.is_none());
@@ -200,7 +210,12 @@ fn gate_a_duplicate_idempotence_wrong_basis_interrupted_ack_reconcile_and_chat_i
 
     // Interrupt right after `W_director` commits, before bridge records acknowledgment!
     let pending = bridge
-        .deliver_bound_award_to_director(&mut dir, Some(cut_idx), &bytes, true)
+        .deliver_bound_award_to_director(
+            &mut dir,
+            group_chat_kernel::bridge::SubjectCutBinding::Resolved(cut_idx),
+            &bytes,
+            group_chat_kernel::bridge::AckDeliveryMode::InterruptBeforeAck,
+        )
         .unwrap();
     assert!(matches!(
         pending.status,
@@ -210,7 +225,12 @@ fn gate_a_duplicate_idempotence_wrong_basis_interrupted_ack_reconcile_and_chat_i
 
     // Blind retry before reconciliation is blocked fail-closed!
     assert!(matches!(
-        bridge.deliver_bound_award_to_director(&mut dir, Some(cut_idx), &bytes, false),
+        bridge.deliver_bound_award_to_director(
+            &mut dir,
+            group_chat_kernel::bridge::SubjectCutBinding::Resolved(cut_idx),
+            &bytes,
+            group_chat_kernel::bridge::AckDeliveryMode::AcknowledgeOnCommit,
+        ),
         Err(BridgeError::UnreconciledPendingAction { .. })
     ));
 
@@ -226,7 +246,12 @@ fn gate_a_duplicate_idempotence_wrong_basis_interrupted_ack_reconcile_and_chat_i
 
     // Duplicate delivery after acknowledgment is a pure no-op (zero additional `W_director` commits)!
     let dup = bridge
-        .deliver_bound_award_to_director(&mut dir, Some(cut_idx), &bytes, false)
+        .deliver_bound_award_to_director(
+            &mut dir,
+            group_chat_kernel::bridge::SubjectCutBinding::Resolved(cut_idx),
+            &bytes,
+            group_chat_kernel::bridge::AckDeliveryMode::AcknowledgeOnCommit,
+        )
         .unwrap();
     assert_eq!(dup.attempt, 3);
     assert_eq!(dir.cuts.len(), cuts_after_first);
@@ -235,7 +260,12 @@ fn gate_a_duplicate_idempotence_wrong_basis_interrupted_ack_reconcile_and_chat_i
     let mut bridge_uncertain = GateABridge::new(&cfg.session_id, &cfg.show_revision);
     let mut dir_dropped = DirectorUniverse::new(cfg.clone()).unwrap();
     let p2 = bridge_uncertain
-        .deliver_bound_award_to_director(&mut dir_dropped, Some(cut_idx), &bytes, true)
+        .deliver_bound_award_to_director(
+            &mut dir_dropped,
+            group_chat_kernel::bridge::SubjectCutBinding::Resolved(cut_idx),
+            &bytes,
+            group_chat_kernel::bridge::AckDeliveryMode::InterruptBeforeAck,
+        )
         .unwrap();
     let fresh_empty_dir = DirectorUniverse::new(cfg.clone()).unwrap();
     assert!(matches!(
@@ -250,7 +280,12 @@ fn gate_a_duplicate_idempotence_wrong_basis_interrupted_ack_reconcile_and_chat_i
         .export_award_from_subject(&chat_with_director, &cfg, 0, "req-stale", None)
         .unwrap();
     assert!(matches!(
-        bridge.deliver_bound_award_to_director(&mut dir, Some(cut_idx), &stale_bytes, false),
+        bridge.deliver_bound_award_to_director(
+            &mut dir,
+            group_chat_kernel::bridge::SubjectCutBinding::Resolved(cut_idx),
+            &stale_bytes,
+            group_chat_kernel::bridge::AckDeliveryMode::AcknowledgeOnCommit,
+        ),
         Err(BridgeError::StaleSessionOrBinding(_))
     ));
 
@@ -261,7 +296,12 @@ fn gate_a_duplicate_idempotence_wrong_basis_interrupted_ack_reconcile_and_chat_i
         .export_award_from_subject(&chat_with_director, &round2_cfg, 1, "req-r2", None)
         .unwrap();
     assert!(matches!(
-        bridge.deliver_bound_award_to_director(&mut dir, Some(11), &round2_agy_bytes, false),
+        bridge.deliver_bound_award_to_director(
+            &mut dir,
+            group_chat_kernel::bridge::SubjectCutBinding::Resolved(11),
+            &round2_agy_bytes,
+            group_chat_kernel::bridge::AckDeliveryMode::AcknowledgeOnCommit,
+        ),
         Err(BridgeError::SubjectBasisMismatch(_))
     ));
 
@@ -277,7 +317,12 @@ fn gate_a_duplicate_idempotence_wrong_basis_interrupted_ack_reconcile_and_chat_i
         .export_award_from_subject(&chat_with_director, &alt_cfg, 0, "req-alt", None)
         .unwrap();
     alt_bridge
-        .deliver_bound_award_to_director(&mut alt_dir, Some(16), &alt_bytes, false)
+        .deliver_bound_award_to_director(
+            &mut alt_dir,
+            group_chat_kernel::bridge::SubjectCutBinding::Resolved(16),
+            &alt_bytes,
+            group_chat_kernel::bridge::AckDeliveryMode::AcknowledgeOnCommit,
+        )
         .unwrap();
     alt_dir.advance_playhead_ms(25_100).unwrap();
     assert_eq!(

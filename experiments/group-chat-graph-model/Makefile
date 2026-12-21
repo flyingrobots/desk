@@ -36,6 +36,7 @@ test:
 	rustup run "$(RUST_TOOLCHAIN)" cargo test $(CARGO_FLAGS) --release --features test-fault-harness --manifest-path rust-kernel/Cargo.toml
 
 clippy:
+	rustup run "$(RUST_TOOLCHAIN)" cargo fmt --manifest-path rust-kernel/Cargo.toml --all -- --check
 	rustup run "$(RUST_TOOLCHAIN)" cargo clippy $(CARGO_FLAGS) --all-targets --manifest-path rust-kernel/Cargo.toml -- -D warnings
 	rustup run "$(RUST_TOOLCHAIN)" cargo clippy $(CARGO_FLAGS) --lib --tests --no-default-features --features verifier-wasm --manifest-path rust-kernel/Cargo.toml -- -D warnings
 	rustup run "$(RUST_TOOLCHAIN)" cargo clippy $(CARGO_FLAGS) --all-targets --features test-fault-harness --manifest-path rust-kernel/Cargo.toml -- -D warnings
@@ -50,6 +51,8 @@ traces:
 verify: vendor traces
 	@VERIFY_RUN_NONCE="gate-a1-$$(date -u +%Y%m%dT%H%M%SZ)-$$$$"; \
 	rm -f traces/verify-run-manifest.json traces/bundles/honest.bundle.cbor \
+	      traces/bundles/gate-a-session-1.bundle.cbor \
+	      traces/bundles/gate-a-session-1-four-click.bundle.cbor \
 	      traces/bundles/honest/bundle.cbor traces/bundles/honest-time-first/bundle.cbor \
 	      traces/bundles/lying-permissive/bundle.cbor traces/bundles/truncated/bundle.cbor \
 	      traces/bundles/agy-control/bundle.cbor traces/trusted/*.cbor traces/verdicts/*.json; \

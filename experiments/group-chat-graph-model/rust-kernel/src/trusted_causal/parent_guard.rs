@@ -15,9 +15,7 @@ use crate::director::{DirectorObserveAwardVars, OP_DIRECTOR_OBSERVE_AWARD, make_
 use crate::room_view::RoomSnapshot;
 use crate::trusted_host::{TicketedMutationReceiptV1, TrustedGateA1Host};
 
-use super::{
-    RoundBidScoreSummaryV1, TrustedCausalError, extract_round_bid_scores, is_applied_resolve_bids,
-};
+use super::{RoundBidScoreSummaryV1, TrustedCausalError, extract_round_bid_scores};
 
 impl TrustedGateA1Host {
     /// Derives [`FloorAwardV1`] (`AwardSourceRefV1::TicketedReceipt`) plus `(resolved_round_ordinal, consecutive_bots_before)`
@@ -141,7 +139,9 @@ impl TrustedGateA1Host {
                         "ordinal scan tick {t}: {err}"
                     ))
                 })?;
-            if e.tick_receipt.as_ref().is_some_and(is_applied_resolve_bids) {
+            if let (Some(tr), Some(patch)) = (e.tick_receipt.as_ref(), e.patch.as_ref())
+                && super::is_applied_resolve_bids_with_floor_mutation(tr, &patch.ops)
+            {
                 resolved_ordinal = resolved_ordinal.saturating_add(1);
             }
         }

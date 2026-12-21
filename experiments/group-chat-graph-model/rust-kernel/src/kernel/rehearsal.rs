@@ -111,7 +111,7 @@ impl GateARehearsalSession {
         let request_id = req
             .request_id
             .clone()
-            .unwrap_or_else(|| "req-scene-04-award".to_owned());
+            .unwrap_or_else(|| "req-scene-04-verify".to_owned());
 
         // Borrow of `self.subject_chat` is confined strictly to this block and dropped before `W_director` dispatch!
         let (resolved_cut, owned_bytes) = {
@@ -131,12 +131,17 @@ impl GateARehearsalSession {
             (cut_idx, bytes)
         };
 
+        let ack_mode = if req.interrupt_before_ack {
+            crate::bridge::AckDeliveryMode::InterruptBeforeAck
+        } else {
+            crate::bridge::AckDeliveryMode::AcknowledgeOnCommit
+        };
         self.bridge
             .deliver_bound_award_to_director(
                 &mut self.director,
-                Some(resolved_cut),
+                crate::bridge::SubjectCutBinding::Resolved(resolved_cut),
                 &owned_bytes,
-                req.interrupt_before_ack,
+                ack_mode,
             )
             .map_err(|e| AbiError {
                 code: error_codes::ENGINE_ERROR,

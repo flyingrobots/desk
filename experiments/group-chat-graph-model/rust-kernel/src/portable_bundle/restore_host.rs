@@ -130,6 +130,15 @@ pub(super) fn restore_fresh_host_from_wal(
                 coordinate: format!("tx:{}", hex32(&tx.commit.transaction_id.as_hash())),
                 detail: "SchedulerTick missing RuntimeStateDeltaRecorded frame".to_owned(),
             })?;
+        if state_delta_idx.saturating_add(1) != tx.frames.len() {
+            return Err(PortableBundleError::WalStructuralInvalid(format!(
+                "SchedulerTick tx:{} contains {} unexpected trailing frame(s) after RuntimeStateDeltaRecorded",
+                hex32(&tx.commit.transaction_id.as_hash()),
+                tx.frames
+                    .len()
+                    .saturating_sub(state_delta_idx.saturating_add(1))
+            )));
+        }
         let state_delta_frame = &tx.frames[state_delta_idx];
         let raw_delta_bytes = &state_delta_frame.payload.canonical_bytes;
         if raw_delta_bytes.len() == 32 && !raw_delta_bytes.starts_with(b"EPRV") {
@@ -142,13 +151,12 @@ pub(super) fn restore_fresh_host_from_wal(
                 detail: "RuntimeStateDeltaRecorded retained 32-byte digest only without replayable ProvenanceEntry bytes".to_owned(),
             });
         }
-        let state_delta = WalRuntimeStateDeltaRecord::from_payload_bytes(raw_delta_bytes).map_err(
-            |e| {
+        let state_delta =
+            WalRuntimeStateDeltaRecord::from_payload_bytes(raw_delta_bytes).map_err(|e| {
                 PortableBundleError::WalStructuralInvalid(format!(
                     "corrupt WalRuntimeStateDeltaRecord payload: {e}"
                 ))
-            },
-        )?;
+            })?;
         let entry = state_delta.provenance_entry().clone();
         let head_key = entry.head_key.ok_or_else(|| {
             PortableBundleError::SemanticRecoveryFailed(

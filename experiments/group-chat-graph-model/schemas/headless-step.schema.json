@@ -3,6 +3,7 @@
   "$id": "desk.exp.group_chat.step/1.0.0",
   "title": "headless step / wallet cut output line",
   "type": "object",
+  "additionalProperties": false,
   "required": [
     "_schema",
     "kind",

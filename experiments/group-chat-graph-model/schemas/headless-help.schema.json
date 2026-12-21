@@ -4,7 +4,7 @@
   "title": "headless structured help line",
   "type": "object",
   "additionalProperties": false,
-  "required": ["_schema", "kind", "program", "flags", "exit_codes"],
+  "required": ["_schema", "kind", "program", "description", "flags", "exit_codes"],
   "properties": {
     "_schema": {
       "type": "object",
@@ -17,6 +17,7 @@
     },
     "kind": { "const": "help" },
     "program": { "const": "headless" },
+    "description": { "type": "string" },
     "flags": { "type": "array", "items": { "type": "string" } },
     "exit_codes": { "type": "object", "additionalProperties": { "type": "string" } }
   }

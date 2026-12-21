@@ -379,9 +379,7 @@ pub fn build_real_deferred_sync_unacknowledged_bundle_for_verifier_test(
     let acked_subs_before = pre_bundle
         .acknowledgment_boundary
         .acknowledged_submission_ids;
-    let acked_refs_before = pre_bundle
-        .acknowledgment_boundary
-        .acknowledged_receipt_refs;
+    let acked_refs_before = pre_bundle.acknowledgment_boundary.acknowledged_receipt_refs;
     let wal_frames_before = pre_bundle.wal_frames.len();
 
     let dir_wl = host
@@ -412,7 +410,9 @@ pub fn build_real_deferred_sync_unacknowledged_bundle_for_verifier_test(
     let mut post_bundle = PresentationEvidenceBundleV1::export_from_trusted_host(&host, None)
         .map_err(|e| e.to_string())?;
     if post_bundle.wal_frames.len() <= wal_frames_before {
-        return Err("expected valid first envelope to append a committed WAL transaction".to_owned());
+        return Err(
+            "expected valid first envelope to append a committed WAL transaction".to_owned(),
+        );
     }
     post_bundle
         .acknowledgment_boundary

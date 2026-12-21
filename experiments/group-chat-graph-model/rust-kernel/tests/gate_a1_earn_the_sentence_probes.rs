@@ -23,9 +23,7 @@ use group_chat_kernel::award_law::{
     AwardSourceRefV1, BoundFloorAwardEnvelopeV1, FLOOR_AWARD_LAW_V1, FLOOR_AWARD_SCHEMA_V1,
     FloorAwardV1,
 };
-use group_chat_kernel::director::{
-    DirectorObserveAwardVars, FocusLeaseV1, ObservedFloorAwardV1,
-};
+use group_chat_kernel::director::{DirectorObserveAwardVars, FocusLeaseV1, ObservedFloorAwardV1};
 use group_chat_kernel::fault_bridge::{
     build_agy_legally_wins_control_policy_and_bundle, build_corrupt_eprv_bundle_for_verifier_test,
     build_real_deferred_sync_unacknowledged_bundle_for_verifier_test,
@@ -37,7 +35,7 @@ use group_chat_kernel::portable_bundle::{
     DEFAULT_VERIFY_SESSION_ID, PortableBundleError, PresentationEvidenceBundleV1,
     build_honest_scene_04_bundle_bytes,
 };
-use group_chat_kernel::protocol:: pack_eint_bytes;
+use group_chat_kernel::protocol::pack_eint_bytes;
 use group_chat_kernel::rules::{
     current_thread_rule_invocation_counts, record_rule_matcher_invocation,
 };
@@ -609,8 +607,7 @@ fn p05_and_inv23_controls_and_variable_length_non_16_non_2_histories() {
         .unwrap()
         .to_canonical_cbor()
         .unwrap();
-    let rep_17x5 =
-        verify_bundle_against_policy(&pol_17x5.to_canonical_cbor().unwrap(), &bun_17x5);
+    let rep_17x5 = verify_bundle_against_policy(&pol_17x5.to_canonical_cbor().unwrap(), &bun_17x5);
     assert_eq!(rep_17x5.verdict, VerificationVerdict::Verified);
     assert_eq!(
         rep_17x5
@@ -776,8 +773,11 @@ fn p06_paginated_observation_matching_with_page_size_1_unapplied_decoys_and_ambi
             invocation_id: None,
         },
     );
-    h3.observe_director_award_ticketed(&forged_app_witnessed.to_canonical_cbor().unwrap(), Vec::new())
-        .unwrap();
+    h3.observe_director_award_ticketed(
+        &forged_app_witnessed.to_canonical_cbor().unwrap(),
+        Vec::new(),
+    )
+    .unwrap();
     h3.advance_director_time_ticketed(23_600, 3).unwrap();
     let bun_3 = PresentationEvidenceBundleV1::export_from_trusted_host(&h3, None)
         .unwrap()
@@ -954,7 +954,10 @@ fn p08_and_inv26_real_deferred_sync_unacknowledged_wal_commit_and_non_self_copyi
     let ack_ev = honest_rep.acknowledgment_evidence.as_ref().unwrap();
     assert!(!ack_ev.independent_commit_ack_established);
     assert!(ack_ev.producer_handles_cover_submissions_and_receipts);
-    assert_eq!(ack_ev.independent_commit_ack_status, "unknown_in_public_api");
+    assert_eq!(
+        ack_ev.independent_commit_ack_status,
+        "unknown_in_public_api"
+    );
     assert_eq!(
         ack_ev.durable_storage_posture,
         "in_memory_only_no_filesystem_durability"
@@ -970,10 +973,8 @@ fn p08_and_inv26_real_deferred_sync_unacknowledged_wal_commit_and_non_self_copyi
         .acknowledgment_boundary
         .acknowledged_receipt_refs
         .clear();
-    let rep_absent = verify_bundle_against_policy(
-        &policy_bytes,
-        &absent_ack.to_canonical_cbor().unwrap(),
-    );
+    let rep_absent =
+        verify_bundle_against_policy(&policy_bytes, &absent_ack.to_canonical_cbor().unwrap());
     assert_negative_verdict_witness(
         &rep_absent,
         VerificationVerdict::Incomplete,
@@ -1164,7 +1165,9 @@ fn parse_wasm_export_and_import_names(wasm_bytes: &[u8]) -> (BTreeSet<String>, B
     }
     fn read_name(bytes: &[u8], pos: &mut usize) -> String {
         let len = usize::try_from(read_leb_u32(bytes, pos)).unwrap();
-        let s = std::str::from_utf8(&bytes[*pos..*pos + len]).unwrap().to_owned();
+        let s = std::str::from_utf8(&bytes[*pos..*pos + len])
+            .unwrap()
+            .to_owned();
         *pos += len;
         s
     }
@@ -1260,7 +1263,8 @@ fn p10_inv17_inv28_inv29_inv32_wasm_binary_isolation_and_fresh_browser_bundle_ve
     }
 
     // 1. Inspect actual compiled `.wasm` binary export tables (`P10`, `INV-17`, `INV-28`)!
-    let pkg_bytes = std::fs::read(&pkg_wasm).expect("shipping pkg/group_chat_kernel_bg.wasm must exist");
+    let pkg_bytes =
+        std::fs::read(&pkg_wasm).expect("shipping pkg/group_chat_kernel_bg.wasm must exist");
     let ver_bytes = std::fs::read(&ver_wasm)
         .expect("clean verifier pkg-verifier/group_chat_kernel_bg.wasm must exist");
     let har_bytes = std::fs::read(&har_wasm)
@@ -1340,7 +1344,10 @@ fn p10_inv17_inv28_inv29_inv32_wasm_binary_isolation_and_fresh_browser_bundle_ve
 
     // 3. Verify the exact frozen browser-exported `traces/bundles/lying-permissive/bundle.cbor`
     //    both via native Rust AND via the `echo-presentation-verify` CLI binary (`INV-01`, `INV-29`)!
-    let policy_path = exp_root.join("traces").join("trusted").join("run-policy.cbor");
+    let policy_path = exp_root
+        .join("traces")
+        .join("trusted")
+        .join("run-policy.cbor");
     let frozen_lying_path = exp_root
         .join("traces")
         .join("bundles")

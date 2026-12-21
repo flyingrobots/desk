@@ -4,7 +4,7 @@
   "title": "echo-presentation-verify structured help line",
   "type": "object",
   "additionalProperties": false,
-  "required": ["_schema", "kind", "program", "report_schema", "subcommands", "flags", "exit_codes"],
+  "required": ["_schema", "kind", "program", "description", "report_schema", "subcommands", "flags", "exit_codes"],
   "properties": {
     "_schema": {
       "type": "object",
@@ -17,6 +17,7 @@
     },
     "kind": { "const": "help" },
     "program": { "const": "echo-presentation-verify" },
+    "description": { "type": "string" },
     "subcommand": { "type": "string" },
     "default_session_id": { "type": "string" },
     "report_schema": { "const": "desk.exp.verification_report/v1" },

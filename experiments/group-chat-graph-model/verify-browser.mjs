@@ -1998,15 +1998,38 @@ async function main() {
           prematureWithheld = true;
         }
         dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE, {});
+        // EjI check: toggling the transcript compression window while masked (t < 23600) must preserve winner masking!
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_ADVANCE_TIME, { playhead_ms: 20000 });
+        document.getElementById("btn-window-toggle")?.click();
+        const leaseNodeDuringMaskedWindowToggle = document.querySelector('[data-node-id="w0-lease-3"]');
+        const maskedLeaseStayedHidden =
+          !leaseNodeDuringMaskedWindowToggle ||
+          getComputedStyle(leaseNodeDuringMaskedWindowToggle).display === "none" ||
+          leaseNodeDuringMaskedWindowToggle.classList.contains("is-hidden");
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_ADVANCE_TIME, { playhead_ms: 22000 });
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_ADVANCE_TIME, { playhead_ms: 23600 });
+        const liveFourClickExport = dbg.exportActiveRehearsalBundle();
+
+        // EjJ check: manually clicking a transcript message during focused rehearsal pins selection instead of snapping back to lease!
+        document.querySelector('[data-message-id="m4"]')?.click();
+        const pinnedHeaderText = document.getElementById("inspector-content")?.textContent || "";
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_EXIT);
+
+        // Also export default 2-click (deliver -> 23600ms) active rehearsal bundle (`gate-a-session-1`)
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_START, {});
+        dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_DELIVER_EVIDENCE, {});
         dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_ADVANCE_TIME, { playhead_ms: 23600 });
         const liveExport = dbg.exportActiveRehearsalBundle();
         dbg.dispatchAppOp(dbg.ops.APP_OP_REHEARSE_AWARD_EXIT);
         return {
           refBytes,
           prematureWithheld,
+          maskedLeaseStayedHidden,
+          pinnedHeaderText,
           liveSessionId: liveExport.session_id,
           liveBundleHex: liveExport.bundle_cbor_hex,
           liveBundleByteLen: liveExport.bundle_byte_len,
+          liveFourClickBundleHex: liveFourClickExport.bundle_cbor_hex,
         };
       });
       assert.equal(
@@ -2014,10 +2037,24 @@ async function main() {
         true,
         "Live active rehearsal export must fail closed before FocusLeaseV1 commits"
       );
+      assert.equal(
+        producerExport.maskedLeaseStayedHidden,
+        true,
+        "Toggling transcript compression window during masked rehearsal must keep winning lease hidden (EjI)"
+      );
+      assert.ok(
+        producerExport.pinnedHeaderText.includes("m4") || producerExport.pinnedHeaderText.includes("modular rack"),
+        "Manual transcript click during focused rehearsal must preserve pinned entity selection (EjJ)"
+      );
       assert.equal(producerExport.liveSessionId, "gate-a-session-1");
       const liveRehearsalBuf = Buffer.from(producerExport.liveBundleHex, "hex");
+      const liveFourClickBuf = Buffer.from(producerExport.liveFourClickBundleHex, "hex");
       assert.equal(liveRehearsalBuf.length, producerExport.liveBundleByteLen);
       assert.ok(liveRehearsalBuf.length > 1024);
+      const liveRehearsalPath = path.join(bundlesDir, "gate-a-session-1.bundle.cbor");
+      const liveFourClickPath = path.join(bundlesDir, "gate-a-session-1-four-click.bundle.cbor");
+      fs.writeFileSync(liveRehearsalPath, liveRehearsalBuf);
+      fs.writeFileSync(liveFourClickPath, liveFourClickBuf);
 
       const exportedBuf = Buffer.from(producerExport.refBytes);
       assert.ok(exportedBuf.length > 1024, "Exported canonical CBOR bundle must be non-empty");
@@ -2290,6 +2327,32 @@ async function main() {
       assert.equal(cliOrderB.status, 0, `CLI Order B failed: ${cliOrderB.stdout} ${cliOrderB.stderr}`);
       const cliOrderBReport = JSON.parse(cliOrderB.stdout.trim()).report;
       assert.equal(cliOrderBReport.verdict, "VERIFIED");
+
+      // `P2-1` / `F-2`: Verify BOTH interactive browser rehearsal exports (`gate-a-session-1` 2-click and 4-click)
+      // end-to-end via `echo-presentation-verify mint-policy` + `verify`!
+      const liveBundlesDir = path.join(__dirname, "traces", "bundles");
+      const live2ClickPolPath = path.join(trustedDir, "gate-a-session-1-policy.cbor");
+      const live4ClickPolPath = path.join(trustedDir, "gate-a-session-1-four-click-policy.cbor");
+      const live2ClickBunPath = path.join(liveBundlesDir, "gate-a-session-1.bundle.cbor");
+      const live4ClickBunPath = path.join(liveBundlesDir, "gate-a-session-1-four-click.bundle.cbor");
+      assert.equal(
+        spawnSync(verifyBin, ["mint-policy", "--session-id", "gate-a-session-1", "--out", live2ClickPolPath], { encoding: "utf8" }).status,
+        0
+      );
+      assert.equal(
+        spawnSync(
+          verifyBin,
+          ["mint-policy", "--session-id", "gate-a-session-1", "--director-clock-ms", "20000,22000,23600", "--out", live4ClickPolPath],
+          { encoding: "utf8" }
+        ).status,
+        0
+      );
+      const cliLive2Click = spawnSync(verifyBin, ["verify", "--policy", live2ClickPolPath, "--bundle", live2ClickBunPath, "--json"], { encoding: "utf8" });
+      assert.equal(cliLive2Click.status, 0, `Interactive 2-click rehearsal export failed CLI verify: ${cliLive2Click.stdout} ${cliLive2Click.stderr}`);
+      assert.equal(JSON.parse(cliLive2Click.stdout.trim()).report.verdict, "VERIFIED");
+      const cliLive4Click = spawnSync(verifyBin, ["verify", "--policy", live4ClickPolPath, "--bundle", live4ClickBunPath, "--json"], { encoding: "utf8" });
+      assert.equal(cliLive4Click.status, 0, `Interactive 4-click rehearsal export failed CLI verify: ${cliLive4Click.stdout} ${cliLive4Click.stderr}`);
+      assert.equal(JSON.parse(cliLive4Click.stdout.trim()).report.verdict, "VERIFIED");
 
       // Cross-order check (`P07`): EvidenceFirst dual-world policy MUST REJECT DueTimeFirst bundle (`W_director` tip anchor differs!)
       const cliCrossOrder = spawnSync(
@@ -3019,7 +3082,7 @@ async function main() {
             gate_id: "R2",
             title: "Branch comparison alignment independent of activation ordinal",
             status: "passed",
-            command: `${rustCmd} --test regression_r1_r5_tests`,
+            command: `${rustCmd} --test regressions_r1_to_r5`,
             expected_result:
               "w3 vs w4 First Changed Input aligns w3@c25 vs w4@c26 symmetrically, isolates activation, and reports zero divergence on w3 vs w3",
             observed_result: r1ToR5Report.cases.R2_branch_comparison,
@@ -3029,7 +3092,7 @@ async function main() {
             gate_id: "R3",
             title: "Three-property footprint independence matrix & native FootprintConflict control",
             status: "passed",
-            command: `${rustCmd} --test regression_r1_r5_tests`,
+            command: `${rustCmd} --test regressions_r1_to_r5`,
             expected_result:
               "Shared-read pairs report Shared reads=Yes, Conflicting accesses=None, Independent=Yes (no 'Disjoint'); host pre-admission displacement distinguished from native Echo FootprintConflict",
             observed_result: r1ToR5Report.cases.R3_footprint_matrix,
@@ -3241,6 +3304,18 @@ async function main() {
         live_lying_bridge_ui_verified: true,
         browser_capture_webm: "recordings/gate-a1-lying-bridge.webm",
       };
+      for (const gateRow of gateA1Ledger.gates) {
+        const matches = String(gateRow.command || "").matchAll(/--test\s+([a-zA-Z0-9_-]+)/g);
+        for (const m of matches) {
+          const targetName = m[1];
+          const testFilePath = path.join(__dirname, "rust-kernel", "tests", `${targetName}.rs`);
+          assert.equal(
+            fs.existsSync(testFilePath),
+            true,
+            `gate-a1-ledger.json ${gateRow.gate_id} references missing Cargo --test target '${targetName}' (${testFilePath})`
+          );
+        }
+      }
       fs.writeFileSync(
         path.join(__dirname, "traces", "gate-a1-ledger.json"),
         `${JSON.stringify(gateA1Ledger, null, 2)}\n`,

@@ -5,14 +5,12 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 use warp_core::{
-    AttachmentOwner, CausalTickReceiptRef, IngressPayload, ProvenanceStore,
-    TickReceiptDisposition, TrustedRuntimeHost, WarpOp, WorldlineId, WorldlineTick,
+    AttachmentOwner, CausalTickReceiptRef, IngressPayload, ProvenanceStore, TickReceiptDisposition,
+    TrustedRuntimeHost, WarpOp, WorldlineId, WorldlineTick,
 };
 
 use crate::award_law::{BoundFloorAwardEnvelopeV1, DIRECTOR_REQUEST_BINDING_SCHEMA_V1};
-use crate::director::{
-    DirectorObserveAwardVars, OP_DIRECTOR_OBSERVE_AWARD, director_obs_node_id,
-};
+use crate::director::{DirectorObserveAwardVars, OP_DIRECTOR_OBSERVE_AWARD, director_obs_node_id};
 use crate::ids::hex32;
 use crate::portable_bundle::{
     MAX_BUNDLE_WAL_COMMITS, PresentationEvidenceBundleV1, collect_all_causal_receipt_entries,
@@ -147,34 +145,36 @@ pub(super) fn run_check_6(
                 && op_id == OP_DIRECTOR_OBSERVE_AWARD
             {
                 total_observe_submissions = total_observe_submissions.saturating_add(1);
-                let applied_with_obs_write = entry
-                    .receipt_ref
-                    .worldline_tick_after
-                    .checked_sub(1)
-                    .and_then(|prov_tick| restored_host.provenance().entry(dir_wl, prov_tick).ok())
-                    .is_some_and(|e| {
-                        let applied = e.tick_receipt.as_ref().is_some_and(|tr| {
-                            tr.entries().iter().any(|re| {
-                                re.disposition == TickReceiptDisposition::Applied
-                                    && (re.rule_id == obs_rule_a || re.rule_id == obs_rule_b)
-                            })
+                let decoded_vars = decode_eint_vars::<DirectorObserveAwardVars>(vars_bytes);
+                let targets_expected_cue = decoded_vars
+                    .as_ref()
+                    .is_some_and(|v| v.cue_id == policy.expected_cue_id);
+                let applied_with_obs_write = targets_expected_cue
+                    && entry
+                        .receipt_ref
+                        .worldline_tick_after
+                        .checked_sub(1)
+                        .and_then(|prov_tick| restored_host.provenance().entry(dir_wl, prov_tick).ok())
+                        .is_some_and(|e| {
+                            let applied = e.tick_receipt.as_ref().is_some_and(|tr| {
+                                tr.entries().iter().any(|re| {
+                                    re.disposition == TickReceiptDisposition::Applied
+                                        && (re.rule_id == obs_rule_a || re.rule_id == obs_rule_b)
+                                })
+                            });
+                            let wrote_obs_slot = e.patch.as_ref().is_some_and(|p| {
+                                p.ops.iter().any(|op| {
+                                    matches!(
+                                        op,
+                                        WarpOp::SetAttachment { key, value: Some(_) }
+                                            if matches!(key.owner, AttachmentOwner::Node(nk) if nk.local_id == obs_node)
+                                    )
+                                })
+                            });
+                            applied && wrote_obs_slot
                         });
-                        let wrote_obs_slot = e.patch.as_ref().is_some_and(|p| {
-                            p.ops.iter().any(|op| {
-                                matches!(
-                                    op,
-                                    WarpOp::SetAttachment { key, value: Some(_) }
-                                        if matches!(key.owner, AttachmentOwner::Node(nk) if nk.local_id == obs_node)
-                                )
-                            })
-                        });
-                        applied && wrote_obs_slot
-                    });
                 if applied_with_obs_write {
-                    applied_matches.push((
-                        entry.clone(),
-                        decode_eint_vars::<DirectorObserveAwardVars>(vars_bytes),
-                    ));
+                    applied_matches.push((entry.clone(), decoded_vars));
                 }
             }
         }

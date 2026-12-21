@@ -24,14 +24,14 @@ use crate::trusted_host::{
     DIRECTOR_CONTRACT_ARTIFACT_HASH_HEX, DIRECTOR_CONTRACT_SCHEMA_SHA256_HEX, TrustedGateA1Host,
 };
 
+use super::MAX_VERIFICATION_POLICY_BYTES;
 #[cfg(feature = "demo-kernel")]
 use super::VERIFICATION_POLICY_SCHEMA_V1;
-use super::MAX_VERIFICATION_POLICY_BYTES;
+use super::trusted_policy::TrustedVerificationPolicyV1;
 #[cfg(feature = "demo-kernel")]
 use super::trusted_policy::{
     AnchorOriginKind, AnchorPolicy, PrerequisiteOrder, SubjectHistoricalAnchorV1,
 };
-use super::trusted_policy::TrustedVerificationPolicyV1;
 
 fn json_to_canonical(v: &serde_json::Value) -> Result<CanonicalValueV1, String> {
     match v {
@@ -147,6 +147,31 @@ impl TrustedVerificationPolicyV1 {
         session_id: &str,
         anchor_policy: AnchorPolicy,
     ) -> Result<Self, String> {
+        Self::mint_scene_04_with_trajectory(
+            session_id,
+            anchor_policy,
+            "req-scene-04-verify",
+            &[23_600],
+        )
+    }
+
+    /// Mints an out-of-band [`TrustedVerificationPolicyV1`] with explicit `request_id` and
+    /// monotonically increasing `director_clock_steps_ms` (e.g. `&[23_600]` or `&[20_000, 22_000, 23_600]`
+    /// for 4-click interactive rehearsal exports, `R2-4` / `F-2`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if `director_clock_steps_ms` is empty or reference bootstrap fails.
+    #[cfg(feature = "demo-kernel")]
+    pub fn mint_scene_04_with_trajectory(
+        session_id: &str,
+        anchor_policy: AnchorPolicy,
+        request_id: &str,
+        director_clock_steps_ms: &[u64],
+    ) -> Result<Self, String> {
+        if director_clock_steps_ms.is_empty() {
+            return Err("director_clock_steps_ms must not be empty".to_owned());
+        }
         let mut sorted_p = default_room_participants();
         sorted_p.sort_by_key(|p| p.seat);
         let floor_policy = FloorPolicy::default();
@@ -203,12 +228,18 @@ impl TrustedVerificationPolicyV1 {
                     None,
                 )
             }
-            AnchorPolicy::Anchored => {
-                Self::mint_dual_anchors_for_order(&mut ref_two, PrerequisiteOrder::EvidenceFirst)?
-            }
-            AnchorPolicy::AnchoredWithOrder(order) => {
-                Self::mint_dual_anchors_for_order(&mut ref_two, order)?
-            }
+            AnchorPolicy::Anchored => Self::mint_dual_anchors_for_order(
+                &mut ref_two,
+                PrerequisiteOrder::EvidenceFirst,
+                request_id,
+                director_clock_steps_ms,
+            )?,
+            AnchorPolicy::AnchoredWithOrder(order) => Self::mint_dual_anchors_for_order(
+                &mut ref_two,
+                order,
+                request_id,
+                director_clock_steps_ms,
+            )?,
         };
 
         Ok(Self {
@@ -247,6 +278,8 @@ impl TrustedVerificationPolicyV1 {
     fn mint_dual_anchors_for_order(
         ref_two: &mut TrustedGateA1Host,
         order: PrerequisiteOrder,
+        request_id: &str,
+        director_clock_steps_ms: &[u64],
     ) -> Result<
         (
             Option<SubjectHistoricalAnchorV1>,
@@ -272,7 +305,7 @@ impl TrustedVerificationPolicyV1 {
             );
         }
         let (_, award_bytes) = ref_two
-            .export_ticketed_bound_award(0, "req-scene-04-verify", two_pkg_ref)
+            .export_ticketed_bound_award(0, request_id, two_pkg_ref)
             .map_err(|e| e.to_string())?;
         if order == PrerequisiteOrder::EvidenceFirst {
             ref_two
@@ -283,13 +316,21 @@ impl TrustedVerificationPolicyV1 {
                     }],
                 )
                 .map_err(|e| e.to_string())?;
-            ref_two
-                .advance_director_time_ticketed(23_600, 2)
-                .map_err(|e| e.to_string())?;
+            let mut ord = 2_u64;
+            for &ms in director_clock_steps_ms {
+                ref_two
+                    .advance_director_time_ticketed(ms, ord)
+                    .map_err(|e| e.to_string())?;
+                ord = ord.saturating_add(1);
+            }
         } else {
-            ref_two
-                .advance_director_time_ticketed(23_600, 1)
-                .map_err(|e| e.to_string())?;
+            let mut ord = 1_u64;
+            for &ms in director_clock_steps_ms {
+                ref_two
+                    .advance_director_time_ticketed(ms, ord)
+                    .map_err(|e| e.to_string())?;
+                ord = ord.saturating_add(1);
+            }
             ref_two
                 .observe_director_award_with_verified_parent(
                     &award_bytes,

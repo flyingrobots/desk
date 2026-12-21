@@ -37,7 +37,9 @@ fn fail_check_1(
     PresentationEvidenceBundleV1,
     TrustedRuntimeHost,
 )> {
-    record_check_issue(report, status, 1, CHECK_1, field, expected, observed, detail);
+    record_check_issue(
+        report, status, 1, CHECK_1, field, expected, observed, detail,
+    );
     append_remaining_not_run(
         report,
         2,
@@ -381,8 +383,9 @@ pub(super) fn run_checks_1_to_3(
     // =========================================================================
     // CHECK 2: Original-WAL Structural & Retained Material Recovery
     // =========================================================================
-    let outcome = match PresentationEvidenceBundleV1::decode_and_recover_split_ack(&stripped_bytes)
-    {
+    let outcome = match PresentationEvidenceBundleV1::decode_and_recover_structural_for_verifier(
+        &stripped_bytes,
+    ) {
         Ok(ok) => ok,
         Err(PortableBundleError::MissingRetainedMaterial { coordinate, detail }) => {
             record_check_issue(
@@ -416,7 +419,9 @@ pub(super) fn run_checks_1_to_3(
                 &format!("{worldline}.{field}"),
                 recovered_value,
                 manifest_value,
-                format!("bundle manifest {worldline}.{field} disagreed with WAL-recovered provenance"),
+                format!(
+                    "bundle manifest {worldline}.{field} disagreed with WAL-recovered provenance"
+                ),
             );
             append_remaining_not_run(
                 report,
@@ -465,18 +470,15 @@ pub(super) fn run_checks_1_to_3(
         CHECK_2,
         format!(
             "recovered {} WAL frames across {} committed markers with Clean tail posture and zero rule reexecution",
-            outcome.portability_report.wal_structural_validity.frame_count,
-            outcome
-                .portability_report
-                .wal_structural_validity
-                .committed_transaction_count
+            outcome.structural_report.frame_count,
+            outcome.structural_report.committed_transaction_count
         ),
     );
 
     // =========================================================================
     // CHECK 3: Separated 5-Posture Acknowledgment Evidence (NON-SUPPRESSING!)
     // =========================================================================
-    let ack = outcome.portability_report.acknowledgment_coverage.clone();
+    let ack = outcome.ack_report.clone();
     report.acknowledgment_evidence = Some(ack.clone());
     match outcome.ack_issue {
         None => {
@@ -517,7 +519,9 @@ pub(super) fn run_checks_1_to_3(
                 "acknowledgment_boundary.acknowledged_commit_digests",
                 commit_digest_hex,
                 format!("unacknowledged_at_commit_index_{commit_index}"),
-                format!("committed WAL marker #{commit_index} was omitted from acknowledged_commit_digests"),
+                format!(
+                    "committed WAL marker #{commit_index} was omitted from acknowledged_commit_digests"
+                ),
             );
         }
         Some(err) => {

@@ -45,9 +45,14 @@ impl GroupChatKernel {
                     branch.cuts.len().saturating_sub(1)
                 }
             }
-            ObservationAt::Tick { worldline_tick } => {
-                usize::try_from(worldline_tick.0).unwrap_or(usize::MAX)
-            }
+            ObservationAt::Tick { worldline_tick } => branch
+                .cuts
+                .iter()
+                .position(|c| c.decision.echo_tick_after.0 == worldline_tick.0)
+                .ok_or_else(|| AbiError {
+                    code: error_codes::INVALID_TICK,
+                    message: format!("unknown echo tick {} on '{wl_name}'", worldline_tick.0),
+                })?,
         };
 
         let cp = branch.cuts.get(cut_index).ok_or_else(|| AbiError {
@@ -56,10 +61,15 @@ impl GroupChatKernel {
         })?;
 
         let state_root = hex::decode(&cp.decision.post_root_hex).unwrap_or_else(|_| vec![0; 32]);
-        let commit_hash = cp
-            .decision
-            .native_echo
-            .as_ref()
+        let commit_hash = branch
+            .cuts
+            .get(..=cut_index)
+            .and_then(|slice| {
+                slice
+                    .iter()
+                    .rev()
+                    .find_map(|c| c.decision.native_echo.as_ref())
+            })
             .and_then(|n| hex::decode(&n.commit_hash_hex).ok())
             .unwrap_or_else(|| domain_hash("desk:exp:u0-commit:v1", &[&state_root]).to_vec());
         let echo_tick = cp.decision.echo_tick_after.0;

@@ -208,11 +208,18 @@ export class GraphWorkbenchView {
     this.killStepTimeline();
     this.mode = mode;
     if (this.lastGraphData) {
-      this.renderCanonical(this.lastGraphData, this.selectedFocusId, {
-        animateLayout: false,
-        updateCamera: true,
-        forceCameraReframe: true,
-      });
+      if (this.activeDirectorSnapshot) {
+        this.renderDirectorControlled(this.lastGraphData, this.activeDirectorSnapshot, {
+          forceCameraReframe: true,
+          selectedFocusId: this.selectedFocusId,
+        });
+      } else {
+        this.renderCanonical(this.lastGraphData, this.selectedFocusId, {
+          animateLayout: false,
+          updateCamera: true,
+          forceCameraReframe: true,
+        });
+      }
     }
   }
 
@@ -244,11 +251,18 @@ export class GraphWorkbenchView {
       this.expandOlderMessages = !this.expandOlderMessages;
     }
     if (this.lastGraphData) {
-      this.renderCanonical(this.lastGraphData, this.selectedFocusId, {
-        animateLayout: true,
-        updateCamera: this.cameraMode !== "free",
-        forceCameraReframe: true,
-      });
+      if (this.activeDirectorSnapshot) {
+        this.renderDirectorControlled(this.lastGraphData, this.activeDirectorSnapshot, {
+          forceCameraReframe: true,
+          selectedFocusId: this.selectedFocusId,
+        });
+      } else {
+        this.renderCanonical(this.lastGraphData, this.selectedFocusId, {
+          animateLayout: true,
+          updateCamera: this.cameraMode !== "free",
+          forceCameraReframe: true,
+        });
+      }
     }
   }
 
@@ -1334,13 +1348,18 @@ export class GraphWorkbenchView {
     }
   }
 
-  renderDirectorControlled(graphPayload, directorSnapshot, { forceCameraReframe = false } = {}) {
+  renderDirectorControlled(
+    graphPayload,
+    directorSnapshot,
+    { forceCameraReframe = false, selectedFocusId = null } = {}
+  ) {
     this.killStepTimeline();
     this.lastGraphData = graphPayload;
+    this.activeDirectorSnapshot = directorSnapshot || null;
     const phase = directorSnapshot?.reveal_phase || "pre_scene_masked";
     const masked = Boolean(directorSnapshot?.mask_winner_spoilers);
     const focus = directorSnapshot?.focus || null;
-    this.selectedFocusId = !masked && focus ? focus.lease_id : null;
+    this.selectedFocusId = !masked && focus ? selectedFocusId || focus.lease_id : null;
 
     if (this.mode !== "room_state") {
       const positioned = this.computePositioned(graphPayload, false);
@@ -1426,6 +1445,7 @@ export class GraphWorkbenchView {
     { animateLayout = true, updateCamera = true, forceCameraReframe = false } = {}
   ) {
     this.killStepTimeline();
+    this.activeDirectorSnapshot = null;
     this.lastGraphData = graphPayload;
     this.selectedFocusId = selectedFocusId;
 

@@ -159,22 +159,26 @@ pub fn recover_presentation_bundle_cbor(bundle_bytes: &[u8]) -> Result<String, J
 }
 
 /// Self-contained reference generator exporting an honest Scene 04 `PresentationEvidenceBundleV1`
-/// (`Uint8Array`) in either prerequisite arrival order (`evidence_first == true`:
-/// `observeAward -> advanceTime`; `false`: `advanceTime -> observeAward`).
+/// (`Uint8Array`) in either prerequisite arrival order (`"evidence-first"`:
+/// `observeAward -> advanceTime`; `"time-first"`: `advanceTime -> observeAward`).
 ///
 /// # Errors
 ///
-/// Returns a JS string error if execution or canonical CBOR encoding fails.
+/// Returns a JS string error if `arrival_order` is unknown or canonical CBOR encoding fails.
 #[cfg(feature = "demo-kernel")]
 #[wasm_bindgen]
 pub fn export_honest_bundle_with_arrival_order_cbor(
     session_id: &str,
-    evidence_first: bool,
+    arrival_order: &str,
 ) -> Result<Uint8Array, JsValue> {
-    let order = if evidence_first {
-        verifier::PrerequisiteOrder::EvidenceFirst
-    } else {
-        verifier::PrerequisiteOrder::DueTimeFirst
+    let order = match arrival_order {
+        "evidence-first" => verifier::PrerequisiteOrder::EvidenceFirst,
+        "time-first" => verifier::PrerequisiteOrder::DueTimeFirst,
+        other => {
+            return Err(JsValue::from_str(&format!(
+                "invalid arrival_order '{other}' (expected 'evidence-first' or 'time-first')"
+            )));
+        }
     };
     let bytes = verifier::build_honest_bundle_with_arrival_order(session_id, order)
         .map_err(|e| JsValue::from_str(&e))?;

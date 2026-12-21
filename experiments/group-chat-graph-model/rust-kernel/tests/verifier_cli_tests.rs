@@ -286,12 +286,17 @@ fn cli_binary_mint_policy_and_verify_exit_codes_and_jsonl_schema_contract() {
     std::fs::create_dir_all(&bundle_dir).unwrap();
     let bundle_file = bundle_dir.join("bundle.cbor");
 
-    // 1. `--help` and `--schema` emit valid JSON Lines and exit 0 (`CLI_OUTPUT.md`)
+    // 1. `--help` and `--schema` emit valid JSON Lines (help summary + schemas) and exit 0 (`CLI_OUTPUT.md`)
     let help_out = Command::new(bin).arg("--help").output().unwrap();
     assert!(help_out.status.success());
-    let help_json: serde_json::Value =
-        serde_json::from_slice(&help_out.stdout).expect("--help must be JSONL");
-    assert_eq!(help_json["kind"], "help");
+    let help_lines: Vec<serde_json::Value> = String::from_utf8(help_out.stdout)
+        .expect("--help stdout utf-8")
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("--help line must be valid JSONL"))
+        .collect();
+    assert_eq!(help_lines.len(), 4);
+    assert_eq!(help_lines[0]["kind"], "help");
 
     let schema_out = Command::new(bin).arg("--schema").output().unwrap();
     assert!(schema_out.status.success());

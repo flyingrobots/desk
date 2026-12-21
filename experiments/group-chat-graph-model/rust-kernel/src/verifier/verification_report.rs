@@ -227,18 +227,31 @@ pub struct VerificationReportV1 {
 #[derive(Default)]
 pub struct ReplayComparatorControl<'a> {
     /// Optional post-execution actual `state_root` substitution on `W_director` at `(1-based tick, substituted_root, hit_counter)`.
-    pub mutate_director_actual_root_at_tick:
-        Option<(u64, Hash, &'a std::cell::Cell<usize>)>,
+    pub mutate_director_actual_root_at_tick: Option<(u64, Hash, &'a std::cell::Cell<usize>)>,
     /// Cursor page size override for `causal_receipt_history` (`None` uses default `32`).
     pub history_page_size_override: Option<usize>,
 }
 
-pub(super) fn is_applied_resolve_bids(receipt: &warp_core::TickReceipt) -> bool {
+pub(super) fn is_applied_resolve_bids_with_floor_mutation(
+    receipt: &warp_core::TickReceipt,
+    ops: &[warp_core::WarpOp],
+) -> bool {
     let resolve_a = rule_id_for_name(CMD_RESOLVE_BIDS);
     let resolve_b = rule_id_for_name(CONTRACT_CMD_RESOLVE_BIDS);
-    receipt.entries().iter().any(|entry| {
+    let rule_applied = receipt.entries().iter().any(|entry| {
         entry.disposition == TickReceiptDisposition::Applied
             && (entry.rule_id == resolve_a || entry.rule_id == resolve_b)
+    });
+    if !rule_applied {
+        return false;
+    }
+    let fl_node = crate::schema::floor_node_id();
+    ops.iter().any(|op| {
+        matches!(
+            op,
+            warp_core::WarpOp::SetAttachment { key, value: Some(_) }
+                if matches!(key.owner, warp_core::AttachmentOwner::Node(nk) if nk.local_id == fl_node)
+        )
     })
 }
 
@@ -320,7 +333,9 @@ pub(super) fn append_remaining_not_run(
     }
 }
 
-pub(super) fn finalize_verification_report(mut report: VerificationReportV1) -> VerificationReportV1 {
+pub(super) fn finalize_verification_report(
+    mut report: VerificationReportV1,
+) -> VerificationReportV1 {
     report.checks.sort_by_key(|c| c.ordinal);
     report.all_failures.sort_by_key(|f| f.ordinal);
 
@@ -346,8 +361,9 @@ pub(super) fn finalize_verification_report(mut report: VerificationReportV1) -> 
     report.replay_self_consistent = chat_non_vacuous && dir_non_vacuous;
     report.independent_reexecution_passed = report.replay_self_consistent && check_passed(8);
     report.causal_protocol_verified = (1..=8).all(check_passed);
-    report.historical_anchor_verified =
-        check_passed(9) && report.subject_tip_anchor_verified && report.director_tip_anchor_verified;
+    report.historical_anchor_verified = check_passed(9)
+        && report.subject_tip_anchor_verified
+        && report.director_tip_anchor_verified;
     report.fixture_conformance_verified =
         report.causal_protocol_verified && report.historical_anchor_verified;
     report.authenticated_historical_performance =

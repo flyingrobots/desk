@@ -530,7 +530,7 @@ function refreshAllFromWasm({
     if (!state.shotPlaying) {
       state.displayPlayheadMs = Number(snap?.playhead_ms ?? 0);
     }
-    if (snap?.focus && !snap.mask_winner_spoilers) {
+    if (snap?.focus && !snap.mask_winner_spoilers && !state.inspectorPinned) {
       state.selectedFocusId = snap.focus.lease_id;
       state.provenance = observeQuery(wl, QUERY_CHAT_PROVENANCE, {
         worldline_id: wl,
@@ -1368,7 +1368,7 @@ function renderCenterGraph({ playChoreography = false, forceCameraReframe = fals
     state.graphView.renderDirectorControlled(
       state.graph,
       state.directorState.current_cut?.snapshot,
-      { forceCameraReframe }
+      { forceCameraReframe, selectedFocusId: state.selectedFocusId }
     );
     updateChoreographyHud(null);
     updateUnchangedRootCallout(null);
@@ -2396,8 +2396,15 @@ async function boot() {
       },
       // Self-contained reference Scene 04 bundle generators (`exportActiveRehearsalBundle` reads live `self.rehearsal`).
       exportHonestBundleBytes: () => state.wasm.export_honest_presentation_bundle_cbor(),
-      exportHonestBundleWithOrderBytes: (sessionId, evidenceFirst) =>
-        state.wasm.export_honest_bundle_with_arrival_order_cbor(sessionId, evidenceFirst),
+      exportHonestBundleWithOrderBytes: (sessionId, orderOrBool) =>
+        state.wasm.export_honest_bundle_with_arrival_order_cbor(
+          sessionId,
+          typeof orderOrBool === "string"
+            ? orderOrBool
+            : orderOrBool
+              ? "evidence-first"
+              : "time-first"
+        ),
       exportActiveRehearsalBundle: () => observeQuery("w0", QUERY_PRESENT_EXPORT_ACTIVE_BUNDLE),
       dispatchAppOp,
       observeHead,

@@ -166,25 +166,23 @@ pub(super) fn run_check_4(
                 return None;
             }
         };
-        let expected_commit_hash = match restored_host
-            .provenance()
-            .commit_summary(chat_wl, tick_raw)
-        {
-            Ok(s) => s.commit.commit_hash,
-            Err(err) => {
-                record_check_issue(
-                    report,
-                    "FAIL",
-                    4,
-                    CHECK_4,
-                    "chat_commit_summary",
-                    format!("tick {t} commit_summary"),
-                    "missing",
-                    err.to_string(),
-                );
-                return None;
-            }
-        };
+        let expected_commit_hash =
+            match restored_host.provenance().commit_summary(chat_wl, tick_raw) {
+                Ok(s) => s.commit.commit_hash,
+                Err(err) => {
+                    record_check_issue(
+                        report,
+                        "FAIL",
+                        4,
+                        CHECK_4,
+                        "chat_commit_summary",
+                        format!("tick {t} commit_summary"),
+                        "missing",
+                        err.to_string(),
+                    );
+                    return None;
+                }
+            };
         let Some(tr) = entry.tick_receipt.as_ref() else {
             record_check_issue(
                 report,
@@ -247,8 +245,7 @@ pub(super) fn run_check_4(
             };
             submission_ids_hex.push(hex32(&attr.submission_id));
             let IngressPayload::LocalIntent { intent_bytes, .. } = env.payload();
-            let op_id = echo_wasm_abi::unpack_intent_v1(intent_bytes)
-                .map_or(0, |(op, _)| op);
+            let op_id = echo_wasm_abi::unpack_intent_v1(intent_bytes).map_or(0, |(op, _)| op);
             eint_op_ids.push(op_id);
             tick_envs.push(env.clone());
         }
@@ -310,28 +307,40 @@ pub(super) fn run_check_4(
                         "chat_patch_digest".to_owned(),
                         hex32(&wl_patch.patch_digest),
                         hex32(&actual_patch_digest),
-                        format!("standalone W_chat reexecution patch diverged at tick {}", t.saturating_add(1)),
+                        format!(
+                            "standalone W_chat reexecution patch diverged at tick {}",
+                            t.saturating_add(1)
+                        ),
                     ));
                 } else if !root_ok {
                     first_mismatch = Some((
                         "chat_tick_state_root".to_owned(),
                         hex32(&entry.expected.state_root),
                         hex32(&actual_root),
-                        format!("standalone W_chat reexecution state_root diverged at tick {}", t.saturating_add(1)),
+                        format!(
+                            "standalone W_chat reexecution state_root diverged at tick {}",
+                            t.saturating_add(1)
+                        ),
                     ));
                 } else if !rules_ok {
                     first_mismatch = Some((
                         "chat_tick_receipt_entries".to_owned(),
                         format!("{expected_rule_decisions:?}"),
                         format!("{actual_rule_decisions:?}"),
-                        format!("standalone W_chat rule decisions diverged at tick {}", t.saturating_add(1)),
+                        format!(
+                            "standalone W_chat rule decisions diverged at tick {}",
+                            t.saturating_add(1)
+                        ),
                     ));
                 } else {
                     first_mismatch = Some((
                         "chat_tick_commit_hash".to_owned(),
                         hex32(&expected_commit_hash),
                         hex32(&recomputed_commit_hash),
-                        format!("standalone W_chat commit_hash diverged at tick {}", t.saturating_add(1)),
+                        format!(
+                            "standalone W_chat commit_hash diverged at tick {}",
+                            t.saturating_add(1)
+                        ),
                     ));
                 }
             }
