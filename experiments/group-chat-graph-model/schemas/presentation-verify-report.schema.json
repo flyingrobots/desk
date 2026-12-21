@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "desk.exp.presentation_verify.report/1.0.0",
+  "title": "echo-presentation-verify verification report line",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["_schema", "kind", "verdict", "report"],
+  "properties": {
+    "_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version"],
+      "properties": {
+        "id": { "const": "desk.exp.presentation_verify.report" },
+        "version": { "const": "1.0.0" }
+      }
+    },
+    "kind": { "const": "verification_report" },
+    "verdict": {
+      "type": "string",
+      "enum": ["VERIFIED", "REJECTED", "INCOMPLETE", "UNSUPPORTED"]
+    },
+    "report": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "verdict",
+        "policy_digest_hex",
+        "bundle_digest_hex",
+        "bridge_diagnostics_stripped",
+        "original_wal_recovery_passed",
+        "independent_reexecution_passed",
+        "replay_self_consistent",
+        "causal_protocol_verified",
+        "subject_tip_anchor_verified",
+        "director_tip_anchor_verified",
+        "historical_anchor_verified",
+        "fixture_conformance_verified",
+        "authenticated_historical_performance",
+        "both_anchors_externally_committed",
+        "checks",
+        "all_failures"
+      ],
+      "properties": {
+        "schema_version": { "const": "desk.exp.verification_report/v1" },
+        "verdict": {
+          "type": "string",
+          "enum": ["VERIFIED", "REJECTED", "INCOMPLETE", "UNSUPPORTED"]
+        },
+        "policy_digest_hex": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "bundle_digest_hex": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "bridge_diagnostics_stripped": { "type": "boolean" },
+        "original_wal_recovery_passed": { "type": "boolean" },
+        "independent_reexecution_passed": { "type": "boolean" },
+        "replay_self_consistent": { "type": "boolean" },
+        "causal_protocol_verified": { "type": "boolean" },
+        "subject_tip_anchor_verified": { "type": "boolean" },
+        "director_tip_anchor_verified": { "type": "boolean" },
+        "historical_anchor_verified": { "type": "boolean" },
+        "fixture_conformance_verified": { "type": "boolean" },
+        "authenticated_historical_performance": { "type": "boolean" },
+        "both_anchors_externally_committed": { "type": "boolean" },
+        "verified_claim_scope": { "type": ["string", "null"] },
+        "derived_winner_agent_id": { "type": ["string", "null"] },
+        "claimed_winner_agent_id": { "type": ["string", "null"] },
+        "reexecuted_director_observed_winner": { "type": ["string", "null"] },
+        "reexecuted_director_focus_winner": { "type": ["string", "null"] },
+        "focused_lease_id": { "type": ["string", "null"] },
+        "acknowledgment_evidence": { "type": ["object", "null"] },
+        "chat_replay_trace": { "type": ["object", "null"] },
+        "director_replay_trace": { "type": ["object", "null"] },
+        "director_dependency_proof": { "type": ["object", "null"] },
+        "checks": {
+          "type": "array",
+          "minItems": 9,
+          "maxItems": 9,
+          "items": {
+            "type": "object",
+            "required": ["ordinal", "check_id", "status", "summary"],
+            "properties": {
+              "ordinal": { "type": "integer", "minimum": 1, "maximum": 9 },
+              "check_id": { "type": "string" },
+              "status": {
+                "type": "string",
+                "enum": ["PASS", "FAIL", "NOT_RUN", "INCOMPLETE", "UNSUPPORTED"]
+              },
+              "not_run_reason": { "type": ["string", "null"] },
+              "summary": { "type": "string" }
+            }
+          }
+        },
+        "first_failure": {
+          "type": ["object", "null"],
+          "properties": {
+            "ordinal": { "type": "integer", "minimum": 1, "maximum": 9 },
+            "check_id": { "type": "string" },
+            "status": { "type": "string" },
+            "field": { "type": "string" },
+            "expected": { "type": "string" },
+            "observed": { "type": "string" },
+            "detail": { "type": "string" }
+          }
+        },
+        "all_failures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["ordinal", "check_id", "status", "field", "expected", "observed", "detail"],
+            "properties": {
+              "ordinal": { "type": "integer", "minimum": 1, "maximum": 9 },
+              "check_id": { "type": "string" },
+              "status": { "type": "string" },
+              "field": { "type": "string" },
+              "expected": { "type": "string" },
+              "observed": { "type": "string" },
+              "detail": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

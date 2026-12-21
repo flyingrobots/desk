@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "desk.exp.group_chat.step/1.0.0",
+  "title": "headless step / wallet cut output line",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "_schema",
+    "kind",
+    "suite",
+    "cut_id",
+    "logical_time_ms",
+    "echo_tick_before",
+    "echo_tick_after",
+    "pre_root_hex",
+    "post_root_hex",
+    "room_mutated",
+    "summary"
+  ],
+  "properties": {
+    "_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version"],
+      "properties": {
+        "id": { "const": "desk.exp.group_chat.step" },
+        "version": { "const": "1.0.0" }
+      }
+    },
+    "kind": { "type": "string", "enum": ["step", "wallet_cut"] },
+    "suite": { "type": "string", "enum": ["minimal_race", "wallet_walkthrough"] },
+    "variant": { "type": "string" },
+    "worldline_id": { "type": "string" },
+    "cut_id": { "type": "string" },
+    "cut_index": { "type": "string" },
+    "logical_time_ms": { "type": "string" },
+    "echo_tick_before": { "type": "string" },
+    "echo_tick_after": { "type": "string" },
+    "pre_root_hex": { "type": "string", "minLength": 64, "maxLength": 64 },
+    "post_root_hex": { "type": "string", "minLength": 64, "maxLength": 64 },
+    "room_mutated": { "type": "boolean" },
+    "summary": { "type": "string" },
+    "candidate_outcomes": { "type": "array" }
+  }
+}
