@@ -1,25 +1,88 @@
 <div align="center"><img alt="desk" src="https://github.com/user-attachments/assets/176d6c00-4445-48eb-8476-c3b6c816140a" /></div>
 
-# What is desk?
+# Desk
 
-Desk is an experimental agentic workspace for working with multiple AI agents on a group project.
+Desk is an experimental terminal workspace where you and several AI agents work on a project in one shared conversation. Bring CLI agents, local models, or both. Around here we call them Kittens.
 
-Chat with local models or CLI agents and co-author a shared library of reusable [Ambyte](https://github.com/ambyte-lang/ambyte) tools. Kinda like GitHub, for agents. It also includes a programmable synthesizer, because I'm currently trying to get the agents to jam together.
+**Desk is a room, not a multiplexer.**
+
+Say you ask for a bass line. Halfway through the answer, you add “Wait, leave the first four bars empty.” What happens if the agent ignores the interruption and finishes anyway?
+
+Desk drops the late reply. Both of your messages stay in the room. The next speaker gets the correction, and nobody has to paste it into three other terminals.
+
+The [group chat test](test/group-chat.test.mjs) deliberately makes an agent ignore cancellation. It checks that the stale answer never enters the chat history and that the fresh answer responds to both messages.
+
+## Who gets the floor?
+
+Address a Kitten by profile ID with `@codex`, or ask the whole room. Kittens can bid to speak or pass. Recent speakers take a penalty, and after three consecutive agent turns the room waits for you.
+
+The [floor controller](src/group-chat.ts) gives each round a number called an *epoch*. Sending a new message advances that number. Even if cancellation fails, an answer from the old round can’t take the floor.
+
+That’s a concurrency protocol hiding in a conversation. It decides who can post a reply. Whether a tool can run and whether a project edit can land are separate questions.
 
 ## Run locally
 
-Fair warning: Desk is rough right now and firmly in *"Works on my machine™"* territory.
+Desk is still in *“Works on my machine™”* territory. Build from source with Git, Node.js and npm, Bun, rustup, and a local Parley-vous checkout. You’ll need access to the pinned Studio and Echo repositories as well.
 
-It's not *that* bad to get running. The main friction you'll encounter is in wrangling a few dependencies that aren't published to npm or crates.io yet. I'll get around to publishing them eventually... Until then, you're mostly on your own. Check the [development guide](docs/topics/development/README.md) if you want to give it a shot.
+From the root of a Desk checkout, set `PARLEY_VOUS_ROOT` to your Parley-vous checkout if it lives somewhere other than `~/git/parley-vous`. The [records guide](docs/topics/records/README.md) lists a tested revision.
+
+```sh
+rustup toolchain install 1.100.1 --target wasm32-unknown-unknown
+cargo +1.100.1 install wasm-bindgen-cli --version 0.2.130 --locked
+npm ci
+npm run build
+```
+
+**Before starting**, check `~/.config/desk/agents.json` if it exists. Every configured profile joins automatically. A message without a mention can send up to the last 15 room messages to every configured agent for bidding. Start without profiles to try the editor offline.
+
+```sh
+npm start
+```
 
 ## Try the editor
 
-Once it's running, you can test the composer even before adding an agent profile:
-
 1. Press `i` and type a draft.
-2. Press `Esc` to close the prompt, then `i` again to bring your text back.
-3. Press `Enter` in the prompt to submit your draft. With zero profiles configured, Desk flashes the submitted draft in the workspace; once at least one agent profile is configured in `~/.config/desk/agents.json`, all room agents join the persistent group chat automatically and log turns to `~/.local/state/desk/chat.jsonl`.
+2. Press `Esc`, then `i` again. Your draft should still be there.
+3. Press `Enter`. With no profiles, the submitted text flashes in the workspace. With agents connected, it goes to the room and chat turns are logged to `~/.local/state/desk/chat.jsonl`.
 4. Press `Ctrl+C` to quit.
+
+To try the interruption case without a model, run the [floor tests](test/group-chat.test.mjs) after building.
+
+```sh
+node --test test/group-chat.test.mjs
+```
+
+## Make something another Kitten can use
+
+[Connect two agents](docs/topics/kittens/README.md) and [prepare the Ambyte toolchain](docs/topics/projects/README.md#prepare-the-local-toolchain). With profiles named `codex` and `agy`, try these prompts one turn at a time.
+
+```text
+@codex Build a reusable tool called focus-time. I have four hours and 75 minutes of meetings. How much time is free? Am I overbooked?
+```
+
+Once Codex publishes the tool, give the second Kitten a different schedule.
+
+```text
+@agy Use focus-time for 90 available minutes and two hours of meetings.
+```
+
+The first schedule leaves **165 minutes free**. The second is **30 minutes over budget**. Press `F6` to check which release they used. Desk checks the [Ambyte](https://github.com/ambyte-lang/ambyte) package, verifier report, runtime and release identity on reuse. The two schedules give you a way to check the math yourself.
+
+## Why is there a synthesizer?
+
+Because I’m trying to get the agents to jam together.
+
+Open [Synth Studio](docs/topics/sdk-and-lawpacks/README.md#playback) with `F8`. Ask a Kitten to loop a saved track by its project path. Desk reads the revision visible when the turn began. A stopped or failed turn can’t change playback. If you interrupt the bassist, you can hear whether the old groove keeps playing.
+
+Here’s [an experiment I want to build](https://github.com/flyingrobots/desk/issues/142). At bar 16, the drummer drops out. Rewind to that moment, keep the drummer playing this time, and let the rest of the band respond. Keep both performances. Start listening at bar 15.
+
+> You could listen to a counterfactual.
+
+## What can you inspect today?
+
+Desk is an **instrumented studio for deterministic collaboration with nondeterministic participants**. The models can surprise you. You can still check which project revision a change started from and what Desk committed.
+
+Press `Ctrl+P` to open Records. For Echo draft and project commits, [Parley-vous receipts](docs/topics/records/README.md) record commit IDs, state roots and worldline ticks while leaving draft and project text out of the tick records. The chat log is separate.
 
 ## Where to go next
 
