@@ -12,7 +12,7 @@ export function prepareProject(kit) {
     cpSync(join(sdk, 'desk.application.json'), join(stage, 'desk.application.json'));
     cpSync(new URL('../sdk/project.ambyte', import.meta.url), join(stage, 'Tool.edict'));
     const build = { schema: 'edict.compiler.settings/v1', type: 'compilerSettings', operation: 'build', application: 'desk.application.json' };
-    execFileSync(join(kit, 'amblicit'), [], { cwd: stage, input: JSON.stringify(build) + '\n', timeout: 120_000 });
+    execFileSync(join(kit, 'ambyte'), [], { cwd: stage, input: JSON.stringify(build) + '\n', timeout: 120_000 });
     renameSync(join(stage, 'application-output'), join(sdk, 'project'));
   } finally {
     rmSync(stage, { recursive: true, force: true });

@@ -2,7 +2,7 @@
 name = "desk-echo-draft"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.97.1"
+rust-version = "1.100.1"
 license = "Apache-2.0"
 publish = false
 
@@ -12,7 +12,7 @@ crate-type = ["cdylib"]
 [dependencies]
 desk-core = { path = "../.." }
 js-sys = "=0.3.107"
-warp-wasm = { git = "https://github.com/flyingrobots/echo.git", rev = "139823a1baf0e9f4604cc4c4dcc1466fc1a98bef", default-features = false, features = ["trusted-edit-host"] }
+warp-wasm = { git = "https://github.com/flyingrobots/echo.git", rev = "845b53191fa487233b6e99f51af0c02551cdb06b", default-features = false, features = ["trusted-edit-host"] }
 wasm-bindgen = "=0.2.130"
 
 [workspace]

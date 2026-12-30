@@ -1,4 +1,4 @@
-export type FocusView = 'main' | 'chat' | 'history' | 'settings' | 'palette';
+export type FocusView = 'main' | 'chat' | 'history' | 'settings' | 'palette' | 'studio' | 'jim';
 
 export interface ViewFocus {
   readonly stack: readonly FocusView[];

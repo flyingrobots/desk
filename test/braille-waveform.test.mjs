@@ -1,3 +1,4 @@
+import { settingsContext } from '../dist/ui/settings.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
@@ -90,3 +91,15 @@ test('drawSynthStudioDrawer slides top-down and respects StudioPanelSpec toggles
   assert.match(text, /SubReese/u);
   assert.match(text, /[\u2800-\u28ff]/u);
 });
+
+for (const light of [false, true]) {
+  test('Studio uses the full themed panel background, light=' + light, () => {
+    const ctx = settingsContext(initDefaultContext(), light);
+    const surface = drawSynthStudioDrawer(ctx, 130, 30, { ...initialSynthStudio, progress: 1, ambientActive: true, light });
+    for (let y = 0; y < surface.height; y++) {
+      for (const cell of surface.getRow(y)) assert.equal(cell.bg, ctx.surface('secondary').bg);
+    }
+    assert.equal(surface.get(3, 1).fg, ctx.semantic('accent').hex);
+    assert.equal(surface.get(3, 9).fg, ctx.surface('secondary').hex);
+  });
+}

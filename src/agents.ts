@@ -1,4 +1,9 @@
+import type { StudioAction } from './studio-bridge.js';
 import type { ProjectPort } from './project.js';
+import { parseFloorBid, type FloorBid, type RoomMessage } from './group-chat.js';
+
+export { parseFloorBid, type FloorBid, type RoomMessage };
+
 export interface AgentProfile {
   readonly id: string;
   readonly command: string;
@@ -16,7 +21,9 @@ export interface AgentProfile {
 
 export type AgentEvent =
   | { readonly type: 'agent.output'; readonly text: string; readonly live?: string; readonly replace?: true; readonly toolProgress?: true }
-  | { readonly type: 'agent.ended'; readonly response?: string; readonly spoken?: string; readonly result?: true; readonly declined?: true; readonly error?: string | undefined };
+  | { readonly type: 'agent.ended'; readonly studioActions?: readonly StudioAction[]; readonly studioError?: string | undefined; readonly response?: string; readonly spoken?: string; readonly result?: true; readonly declined?: true; readonly error?: string | undefined };
+
+export type AgentBidResult = FloorBid;
 
 export interface Agents {
   readonly profiles: readonly AgentProfile[];
@@ -24,7 +31,20 @@ export interface Agents {
   readonly configError?: string | undefined;
   readonly project?: ProjectPort;
   readonly toolShelf?: () => Promise<string>;
-  start(profile: AgentProfile, prompt: string, emit: (event: AgentEvent) => void, priorTurn?: string, required?: boolean): { dispose(): void; turnId?: string };
+  start(
+    profile: AgentProfile,
+    prompt: string,
+    emit: (event: AgentEvent) => void,
+    priorTurn?: string,
+    required?: boolean,
+  ): { dispose(): void; turnId?: string };
+  bid?(
+    profile: AgentProfile,
+    window: readonly RoomMessage[],
+    signal?: AbortSignal,
+  ): Promise<AgentBidResult>;
+  recordUserTurn?(prompt: string, agent?: string, turnId?: string): Promise<string>;
+  abandonRecordedTurn?(turnId?: string): void;
 }
 
 export interface AgentRun {

@@ -1,45 +1,36 @@
-# Desk SDKs and Lawpacks
+# Desk SDKs and lawpacks
 
-Desk exposes its application-level tool, background ambient, and Synth Studio capabilities through pinned Ambyte lawpacks built with `amblicit` and executed against Echo. Neutral Echo-level lawpacks (`echo.warp@1`) are documented in the Echo repository, and standalone Ambyte-level lawpacks (`ambyte.synth@1`, `ambyte.instrument@1`, `std.files@1`) are documented in the Ambyte repository.
+Desk compiles agent tools with `desk.sdk@1` and project operations with `std.files@1`. The [compiler adapter](../../../src/node-pure-tools.ts) selects those profiles. Saving an audio program as a project attachment does not run it.
 
-## Desk Lawpack Inventory
+## Studio integration
 
-Desk owns three application-specific lawpacks under [sdk/](../../../sdk/) for general pure tools, background ambient modulation, and top-down Synth Studio drawer control.
+[Studio](https://github.com/flyingrobots/studio) owns `studio.synth@1`, `studio.instrument@1`, `studio.ambient@1` and the Rust renderer. [Cargo.toml](../../../Cargo.toml) pins one revision for both the native players and the Ambyte bundle installer. Desk owns [drawer controls](../../../sdk/studio/lawpack.json) and [Kitten descriptions](../../../sdk/kitten/lawpack.json).
 
-| Lawpack | Target Profile | Manifest Digest | Source | Purpose |
-| --- | --- | --- | --- | --- |
-| `desk.sdk@1` | `echo.dpo@1` | `sha256:61e88e0b82b61fbc2ad0d401d67eaba334f52bd8a2112d21ddb4747cafbeed15` | [sdk/desk.lawpack.json](../../../sdk/desk.lawpack.json) | Core Desk pure-compute types (`Text`, `Task`, `Tool`, `Claim`, `Document`, `Report`) |
-| `desk.ambient@1` | `echo.dpo@1` | `sha256:26ff9ed79c365cb6eb045bf059063305e0afc4912df4511388709cf54a0ac215` | [sdk/ambient/lawpack.json](../../../sdk/ambient/lawpack.json) | Modulate Desk background ambient synth (`AmbientParams`, `MoodPreset`) |
-| `desk.studio@1` | `echo.dpo@1` | `sha256:d5dda4c900b8546107e0163e90fdee5199c4313c55e71e98eb2977330729aff6` | [sdk/studio/lawpack.json](../../../sdk/studio/lawpack.json) | Control top-down Synth Studio drawer visibility and layout (`StudioPanelSpec`, `StudioEvent`) |
-
-_Table 1. Desk-owned Ambyte lawpacks._
-
-Desk also pins and consumes `std.files@1` (`sdk/files/`), `ambyte.synth@1` (`sdk/synth/`), and `ambyte.instrument@1` (`sdk/instrument/`) from Ambyte.
-
-## Preparing the Local Kit
-
-Before agents can compile Ambyte programs against the audio and studio lawpacks, install the built bundles into your local kit (`~/.local/share/desk/pure-toolchain` by default).
+With Cargo, Node.js and the local Ambyte toolchain installed, run these commands from Desk.
 
 ```sh
+cargo build --locked --release --bin desk-ambient --bin desk-synth --bin desk-jam
 node scripts/prepare-audio-sdks.mjs "${XDG_DATA_HOME:-$HOME/.local/share}/desk/pure-toolchain"
 ```
 
-_Listing 1. Build and install `desk.ambient@1`, `ambyte.synth@1`, `desk.studio@1`, and `ambyte.instrument@1` into the local kit._
+_Listing 1. Build the players and prepare a complete generation of five standalone bundles._
 
-When [src/node-pure-tools.ts](../../../src/node-pure-tools.ts) opens a chat session, it reads each `manifest.sha256` from the kit and supplies the coordinates and digests in the agent prompt context.
+The installer switches `desk-audio.current` after every bundle builds. Existing generations and legacy bundles remain available for old imports. A new coordinate requires a new digest and verification. Follow [Studio’s build instructions](https://github.com/flyingrobots/studio#start-with-an-ambyte-program) to compile standalone examples.
 
-## Audio and Synth Studio Runtime
+## Playback
 
-Desk pairs the Desk and Ambyte audio lawpacks with a pure-Rust DSP engine in [rust/src/ambient/mod.rs](../../../rust/src/ambient/mod.rs) and two native binaries built from [Cargo.toml](../../../Cargo.toml).
+Open Synth Studio with F8. Ask a Kitten to loop a saved track by its exact project path, such as `cosmic-drift.json`. Desk reads the revision visible at the start of the turn through Echo’s `std.files` under the Kitten’s identity. The attachment must contain a JSON track with `patches` and `notes`. Desk never treats that path as a host filename.
 
-```sh
-cargo build --release --bin desk-ambient --bin desk-synth
+A successful reply can end with one separate control block after optional prose and speech. Desk removes the block from the final chat message and speech. Failed, stopped and tool-result messages cannot operate the player.
+
+```desk-studio
+{"op":"synth.play","path":"cosmic-drift.json","loop":true}
 ```
 
-_Listing 2. Build the native background ambient player and custom `TrackSpec` renderer._
+_Listing 2. Request a loop of a project attachment._
 
-When running `npm run dev`, Desk launches `desk-ambient --loop --telemetry` via `/usr/bin/afplay` and streams downsampled waveform telemetry to the top-down Synth Studio drawer (`F8` or `F5 -> Synth Stage`). Agents can stop BGM, configure the drawer, or play custom `TrackSpec` compositions through [src/studio-bridge.ts](../../../src/studio-bridge.ts), while custom instruments and tracks can be persisted as WARP node attachments via `std.files@1`.
+For an unsaved composition, supply `track` in place of `path`. The request’s `loop` flag overrides the saved track’s flag. Both default to one play when omitted. A loop ends at the final note’s end tick. Desk mixes the release and effects tail into the next pass. On macOS, loops and ambient music use a continuous Core Audio stream. One-shot playback uses `afplay`.
 
-## Colophon
+Press **F8** to focus Studio. **Tab** changes focus without closing the drawer. **Esc** closes the focused drawer. Click the transport button or press **Space** to toggle ambient playback or stop a custom track. An agent can also request `synth.stop`.
 
-Agent-written documentation (`Gemini 4 Hydrogen`, 2026-12-18) — ready for human editorial review.
+For ambient music, click a mixer bar to set its level or use **←** and **→** to select a control and **↑** and **↓** to change it by five percentage points. The channel rows are visual guides. Playback runs locally. It does not save changes to the track.

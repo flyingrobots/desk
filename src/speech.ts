@@ -1,7 +1,7 @@
 export interface Speech {
   readonly engines: readonly string[];
   readonly canInstallKokoro: boolean;
-  speak(source: string, text: string, engine: string, signal: AbortSignal, level: (amplitude: number | null, progress?: number) => void, caption: (text: string) => void): Promise<void>;
+  speak(source: string, text: string, engine: string, signal: AbortSignal, level: (amplitude: number | null, progress?: number) => void, caption: (text: string) => void, voice?: string): Promise<void>;
   warm?(engine: string, signal: AbortSignal): Promise<void>;
   setup(): Promise<Speech>;
 }

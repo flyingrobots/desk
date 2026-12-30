@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const jamBin = join(repoRoot, 'target/release/desk-jam');
 
-const state = {
+const initialState = {
   running: false,
   bpm: 92,
   channels: Array.from({ length: 8 }, (_, index) => ({
@@ -20,6 +20,7 @@ const state = {
   })),
 };
 
+let state = structuredClone(initialState);
 let child;
 
 function startJam() {
@@ -29,17 +30,22 @@ function startJam() {
     detached: true,
     stdio: ['pipe', 'ignore', 'ignore'],
   });
-  child.on('exit', () => {
+  const current = child;
+  const onExit = () => {
+    if (child !== current) return;
     child = undefined;
-    state.running = false;
-  });
+    state = structuredClone(initialState);
+  };
+  current.once('exit', onExit);
+  current.once('error', onExit);
+  current.stdin.on('error', () => { if (child === current) stopJam(); });
   state.running = true;
 }
 
 function stopJam() {
   const running = child;
   child = undefined;
-  state.running = false;
+  state = structuredClone(initialState);
   if (running?.pid === undefined) return;
   try {
     process.kill(-running.pid, 'SIGTERM');
@@ -258,5 +264,6 @@ rl.on('line', (line) => {
   }
 });
 
+rl.on('close', stopJam);
 process.on('SIGINT', () => { stopJam(); process.exit(0); });
 process.on('SIGTERM', () => { stopJam(); process.exit(0); });

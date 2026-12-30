@@ -205,13 +205,13 @@ test('split bracketed paste enters a multiline draft without sending it', async 
   await runtime.settle();
   assert.deepEqual(keys, []);
   assert.equal(runtime.model.text, lines.join('\n'));
-  assert.equal(runtime.model.queuedMessages.length, 0);
+  assert.equal(runtime.model.typingAgent, undefined);
   assert.deepEqual(commands.map(({ type }) => type), ['draft.replace']);
   reader.write('\r');
   assert.deepEqual(keys, ['\r']);
 });
 
-test('Ctrl+X aborts speech and clears pending turns and queued messages', async (t) => {
+test('Ctrl+X aborts speech and cancels pending debounced or typing turns', async (t) => {
   const ctx = initDefaultContext();
   let publishDraft;
   let emitAgent;
@@ -250,18 +250,49 @@ test('Ctrl+X aborts speech and clears pending turns and queued messages', async 
   await runtime.press('i');
   await runtime.press('a');
   await runtime.press('\r');
+  await runtime.pulse(4.5);
   emitAgent({ type: 'agent.ended', response: 'Speaking.' });
   await runtime.settle();
   assert.ok(signal);
+  assert.equal(signal.aborted, false);
+  await runtime.press('\x18');
+  assert.equal(signal.aborted, true);
   await runtime.press('i');
   await runtime.press('b');
   await runtime.press('\r');
-  assert.equal(runtime.model.queuedMessages.length, 1);
   await runtime.press('\x18');
-  assert.equal(signal.aborted, true);
-  assert.equal(runtime.model.queuedMessages.length, 0);
   emitAgent({ type: 'agent.ended', response: 'Late reply.' });
   await runtime.pulse(5);
   assert.equal(runtime.model.flash, undefined);
   assert.equal(starts, 1);
+});
+
+test('burst input uses the latest accepted draft while publications are queued', () => {
+  let publish;
+  let revision = 0n;
+  const engine = {
+    subscribeToDraft(handler) {
+      publish = handler;
+      return { dispose() {} };
+    },
+    dispatch(command) {
+      assert.equal(command.basis, revision ? String(revision) : undefined);
+      revision++;
+      publish({ type: 'draft.changed', text: command.text, revision, basis: String(revision) });
+    },
+  };
+  const app = createDeskApp(initDefaultContext(), engine);
+  const [initial, commands] = app.init();
+  const pending = [];
+  const subscription = commands[0](event => pending.push(event));
+  let model = initial;
+  for (const text of ['i', ' want ', 'music']) {
+    const [next, effects] = app.update({ type: 'terminal.paste', text }, model);
+    model = next;
+    for (const effect of effects) effect(event => pending.push(event));
+  }
+  for (const event of pending) [model] = app.update(event, model);
+  subscription.dispose();
+  assert.equal(model.text, 'i want music');
+  assert.equal(model.cursor, model.text.length);
 });

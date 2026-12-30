@@ -66,3 +66,30 @@ test('syncKittensToWarp commits new and changed Kitten identities into the WARP 
   await syncKittensToWarp(profiles, store, 'inv-2');
   assert.equal(transactions.length, 1);
 });
+
+test('Kitten sync preserves every change and its writer across profile reordering', async () => {
+  const profiles = parseAgentProfiles({ agents: Array.from({ length: 17 }, (_, i) =>
+    ({ id: 'local' + i, transport: 'openai' })) });
+  const writes = [];
+  const store = {
+    async read() { return { files: [] }; },
+    async transact(actor, ops) {
+      assert.ok(ops.length <= 16);
+      writes.push(...ops.map(op => [op.path, actor]));
+    },
+  };
+  await syncKittensToWarp(profiles, store, 'first');
+  assert.equal(new Map(writes).size, 17);
+  const first = new Map(writes.splice(0));
+  await syncKittensToWarp(profiles.reverse(), store, 'second');
+  assert.deepEqual(new Map(writes), first);
+});
+
+test('Project buttons select configured profiles', async () => {
+  const { avatarButtons } = await import('../dist/ui/project-drawer.js');
+  assert.deepEqual(avatarButtons(120, 40, ['local']).map(b => b.agent), ['local']);
+});
+
+test('the profile writer identity is reserved to Desk', () => {
+  assert.throws(() => parseAgentProfiles({ agents: [{ id: 'desk', transport: 'openai' }] }), /reserved/u);
+});

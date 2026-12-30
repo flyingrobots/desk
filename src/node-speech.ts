@@ -52,7 +52,7 @@ export async function openSpeech(): Promise<Speech> {
     async warm(engine, signal) {
       if (engine === 'Kokoro') await kokoroSession?.warm(signal);
     },
-    async speak(source, text, engine, signal, level, caption) {
+    async speak(source, text, engine, signal, level, caption, configuredVoice) {
       const chunks = speechChunks(text);
       if (engine === nativeName && native !== undefined) {
         for (const [index, chunk] of chunks.entries()) {
@@ -65,7 +65,7 @@ export async function openSpeech(): Promise<Speech> {
           });
         }
       } else if (engine === 'Kokoro' && kokoroSession !== undefined && player !== undefined) {
-        const voice = source === 'desk-agy' ? 'af_heart' : 'am_michael';
+        const voice = configuredVoice ?? (source === 'desk-agy' ? 'af_heart' : 'am_michael');
         let chunkIndex = 0;
         await kokoroSession.speak(voice, chunks, signal, async (output, chunk) => {
           const page = chunkIndex++;

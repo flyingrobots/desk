@@ -1,5 +1,5 @@
 //! Bind a compiler-produced std.files operation to one private Echo graph.
-//! Uses the public Echo effect package and invocation contracts (d35b68a).
+//! Uses the public Echo effect package and invocation contracts pinned in Cargo.lock.
 use super::{ATOM, NODE, Result};
 use echo_edict_canonical::{
     CanonicalValueV1 as V, decode_canonical_cbor_v1 as decode, encode_canonical_cbor_v1 as encode,

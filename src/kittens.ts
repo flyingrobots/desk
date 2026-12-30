@@ -77,7 +77,8 @@ export async function syncKittensToWarp(
     }
   }
 
-  if (ops.length > 0) {
-    await store.transact(profiles[0]?.id ?? 'desk', ops.slice(0, 16), invocation);
+  // Configuration belongs to Desk. Profile order cannot confer replacement authority.
+  for (let offset = 0; offset < ops.length; offset += 16) {
+    await store.transact('desk', ops.slice(offset, offset + 16), invocation);
   }
 }

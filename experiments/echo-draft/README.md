@@ -1,6 +1,6 @@
 # Echo draft pilot
 
-This opt-in experiment routes the existing Desk editor through Echo’s trusted text host at revision `139823a1baf0e9f4604cc4c4dcc1466fc1a98bef`. The regular Desk build still uses the in-memory draft engine. The pilot opens one empty text atom per session and allows Echo to process up to 256 edit attempts and drafts up to 256 KiB. A draft that reaches either boundary continues in Desk’s Rust session for the rest of that run. Local edits do not produce Echo tick artifacts, and submission still goes through Desk’s Rust prompt command.
+Desk uses Echo’s trusted text host at revision `845b53191fa487233b6e99f51af0c02551cdb06b` by default. For the non-interactive `desk status` check (`npm run cli -- status`), set `DESK_ECHO_PILOT=0` to select the in-memory draft engine; interactive sessions (`npm start` / `desk open`) always use Echo to record committed tick artifacts. The pilot opens one empty text atom per session and allows Echo to process up to 256 edit attempts and drafts up to 256 KiB. A draft that reaches either boundary continues in Desk’s Rust session for the rest of that run. Local edits do not produce Echo tick artifacts, and submission still goes through Desk’s Rust prompt command.
 
 ## Run the experiment
 
@@ -17,7 +17,7 @@ Press `i` and type a short synthetic draft, then close and reopen the editor. Th
 
 ## Observed results
 
-The Node/Wasm run used Rust 1.97.1, wasm-bindgen 0.2.130, and Node 26.13.1. The built pilot’s native Wasm export list keeps 20 of the 42 original exports. The Node entry exposes only the Desk pilot class. The restricted Wasm removes the upstream trusted control, scheduler metadata, and standalone edit functions from the callable module.
+The original Node/Wasm run at Echo `139823a1` used Rust 1.97.1, wasm-bindgen 0.2.130, and Node 26.13.1. The built pilot’s native Wasm export list keeps 20 of the 42 original exports. The Node entry exposes only the Desk pilot class. The restricted Wasm removes the upstream trusted control, scheduler metadata, and standalone edit functions from the callable module.
 
 In the original pilot run, four integration checks passed. The Desk/Bijou driver received revisions 0, 1, and 2 across an initial read, a recovered first edit, and a clear. Reopening retained the draft. A separate Wasm-port check round-tripped Unicode and rejected stale, foreign, and oversized edits. A deterministic input replay across fresh sessions reproduced the checked commit IDs.
 
