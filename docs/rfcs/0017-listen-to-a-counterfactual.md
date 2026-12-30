@@ -1,5 +1,5 @@
 ---
-title: "RFC 0013 · Listen to a counterfactual"
+title: "RFC 0017 · Listen to a counterfactual"
 summary: "Fork a recorded jam after bar 16, change one drum decision and audition both futures from the same beat."
 type: rfc
 status: proposed
@@ -9,7 +9,7 @@ created: 2026-12-20
 related: [0011-ambyte-project-files.md, 0008-witnessed-delegation-and-handoff.md]
 ---
 
-# RFC 0013 · Listen to a counterfactual
+# RFC 0017 · Listen to a counterfactual
 
 **Proposed for [#142](https://github.com/flyingrobots/desk/issues/142).** Start at bar 15.
 A bass note hangs over the end of bar 16. The drummer drops out. Press **Keep the drums**.
