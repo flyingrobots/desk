@@ -11,7 +11,7 @@ import {
 } from "./inspector.js";
 import { evaluatePointerWitness } from "./pointer-witness.js";
 
-// Application `KernelPort::dispatch_intent` EINT operation IDs (matching `rust-kernel/src/protocol.rs`)
+// Application `KernelPort::dispatch_intent` EINT operation IDs (matching `rust/chat-kernel/src/protocol.rs`)
 const APP_OP_STEP_BATCH = 0x4341_0001;
 const APP_OP_FORK_FROM_CUT = 0x4341_0002;
 const APP_OP_SEEK_CUT = 0x4341_0003;
@@ -25,7 +25,7 @@ const APP_OP_REHEARSE_AWARD_RECONCILE = 0x4341_000e;
 const APP_OP_REHEARSE_AWARD_EXIT = 0x4341_000f;
 const APP_OP_REHEARSE_AWARD_INJECT_LIE = 0x4341_0010;
 
-// Application `KernelPort::observe` Query IDs (matching `rust-kernel/src/protocol.rs`)
+// Application `KernelPort::observe` Query IDs (matching `rust/chat-kernel/src/protocol.rs`)
 const QUERY_CHAT_ROOM = 0x4351_0001;
 const QUERY_CHAT_GRAPH = 0x4351_0002;
 const QUERY_CHAT_DECISION = 0x4351_0003;

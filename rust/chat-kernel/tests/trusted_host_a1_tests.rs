@@ -14,8 +14,8 @@
     reason = "test code fails loudly"
 )]
 
-use group_chat_kernel::fixtures::build_wallet_walkthrough_universe;
-use group_chat_kernel::trusted_host::TrustedGateA1Host;
+use desk_chat_kernel::fixtures::build_wallet_walkthrough_universe;
+use desk_chat_kernel::trusted_host::TrustedGateA1Host;
 
 #[test]
 fn a1_1_to_3_two_worldline_trusted_runtime_host_wal_admission_and_interleaved_isolation() {

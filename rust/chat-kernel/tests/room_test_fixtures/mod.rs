@@ -1,7 +1,7 @@
 //! Shared room snapshot reader fixture for group-chat acceptance subject suites.
 
-use group_chat_kernel::history::ChatUniverse;
-use group_chat_kernel::room_view::RoomSnapshot;
+use desk_chat_kernel::history::ChatUniverse;
+use desk_chat_kernel::room_view::RoomSnapshot;
 
 /// Restores and reads the canonical `RoomSnapshot` at `(wl, cut_idx)`.
 #[allow(

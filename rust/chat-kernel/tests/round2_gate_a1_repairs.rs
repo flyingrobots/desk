@@ -14,42 +14,42 @@
 
 use std::process::Command;
 
-use echo_wasm_abi::kernel_port::{
-    KernelPort, ObservationAt, ObservationCoordinate, ObservationFrame, ObservationPayload,
-    ObservationProjection, ObservationRequest, WorldlineId as AbiWorldlineId,
-    WorldlineTick as AbiWorldlineTick,
-};
-use group_chat_kernel::award_law::{BoundFloorAwardEnvelopeV1, DirectorRequestBindingV1};
-use group_chat_kernel::bootstrap::{bootstrap_room_engine, default_room_participants};
-use group_chat_kernel::director::{
+use desk_chat_kernel::award_law::{BoundFloorAwardEnvelopeV1, DirectorRequestBindingV1};
+use desk_chat_kernel::bootstrap::{bootstrap_room_engine, default_room_participants};
+use desk_chat_kernel::director::{
     DirectorConfigV1, DirectorObserveAwardVars, OP_DIRECTOR_OBSERVE_AWARD,
     build_director_genesis_store, director_root_node_id, make_director_ingress,
 };
-use group_chat_kernel::evidence::{
+use desk_chat_kernel::evidence::{
     InputBatch, IssuedWorkRequest, StepDecisionRecord, SubmissionEnvelope, SubmissionPayload,
     SubmittedBidValue,
 };
-use group_chat_kernel::fixtures::{build_empty_universe, build_wallet_walkthrough_universe};
-use group_chat_kernel::ids::{U64Str, worldline_bytes};
-use group_chat_kernel::kernel::{GateARehearsalSession, GroupChatKernel};
-use group_chat_kernel::policy::FloorPolicy;
-use group_chat_kernel::portable_bundle::{
+use desk_chat_kernel::fixtures::{build_empty_universe, build_wallet_walkthrough_universe};
+use desk_chat_kernel::ids::{U64Str, worldline_bytes};
+use desk_chat_kernel::kernel::{GateARehearsalSession, GroupChatKernel};
+use desk_chat_kernel::policy::FloorPolicy;
+use desk_chat_kernel::portable_bundle::{
     AcknowledgmentBoundaryV1, BundleContractIdentityV1, BundleWorldlineManifestV1,
     PINNED_ECHO_REVISION_HEX, PRESENTATION_BUNDLE_SCHEMA_V1, PortableWalCommitV1,
     PortableWalFrameV1, PresentationEvidenceBundleV1,
 };
-use group_chat_kernel::protocol::{
+use desk_chat_kernel::protocol::{
     APP_OP_SEEK_CUT, OP_RESOLVE_BIDS, RehearseAwardDeliverRequest, RehearseAwardStartRequest,
     ResolveBidsVars, SeekCutRequest, pack_eint_bytes,
 };
-use group_chat_kernel::trusted_host::{
+use desk_chat_kernel::trusted_host::{
     CHAT_CONTRACT_ARTIFACT_HASH_HEX, CHAT_CONTRACT_SCHEMA_SHA256_HEX,
     DIRECTOR_CONTRACT_ARTIFACT_HASH_HEX, DIRECTOR_CONTRACT_SCHEMA_SHA256_HEX, TrustedGateA1Host,
     chat_contract_package, director_contract_package,
 };
-use group_chat_kernel::verifier::{
+use desk_chat_kernel::verifier::{
     AnchorPolicy, PrerequisiteOrder, TrustedVerificationPolicyV1, VerificationVerdict,
     build_honest_bundle_with_arrival_order, verify_bundle_against_policy,
+};
+use echo_wasm_abi::kernel_port::{
+    KernelPort, ObservationAt, ObservationCoordinate, ObservationFrame, ObservationPayload,
+    ObservationProjection, ObservationRequest, WorldlineId as AbiWorldlineId,
+    WorldlineTick as AbiWorldlineTick,
 };
 use warp_core::{
     EngineBuilder, GraphStore, InboxPolicy, IngressCausalParent, IngressEnvelope, IngressTarget,
@@ -889,10 +889,7 @@ fn p2_5_cli_jsonl_schema_conformance_flag_positions_and_stdout_error_handling() 
 
     let verify_bin = env!("CARGO_BIN_EXE_echo-presentation-verify");
     let headless_bin = env!("CARGO_BIN_EXE_headless");
-    let schemas_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .join("schemas");
+    let schemas_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas");
     let mut schemas_by_id = std::collections::BTreeMap::new();
     for entry in std::fs::read_dir(&schemas_dir).unwrap() {
         let p = entry.unwrap().path();

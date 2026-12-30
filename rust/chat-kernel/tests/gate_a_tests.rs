@@ -18,13 +18,13 @@
     reason = "test code fails loudly"
 )]
 
-use group_chat_kernel::award_law::warp_state_root;
-use group_chat_kernel::bridge::{BridgeActionStatus, BridgeError, GateABridge};
-use group_chat_kernel::director::{
+use desk_chat_kernel::award_law::warp_state_root;
+use desk_chat_kernel::bridge::{BridgeActionStatus, BridgeError, GateABridge};
+use desk_chat_kernel::director::{
     CMD_DIRECTOR_ADVANCE_TIME, CMD_DIRECTOR_OBSERVE_AWARD, DirectorConfigV1, DirectorRevealPhase,
     DirectorUniverse, SCENE_04_DEFAULT_DUE_MS,
 };
-use group_chat_kernel::fixtures::build_scene_04_rehearsal_chat_universe;
+use desk_chat_kernel::fixtures::build_scene_04_rehearsal_chat_universe;
 
 #[test]
 fn gate_a_both_arrival_orders_omission_freeze_resume_and_disconnected_cold_replay() {
@@ -51,9 +51,9 @@ fn gate_a_both_arrival_orders_omission_freeze_resume_and_disconnected_cold_repla
     bridge_a
         .deliver_bound_award_to_director(
             &mut dir_a,
-            group_chat_kernel::bridge::SubjectCutBinding::Resolved(resolved_cut),
+            desk_chat_kernel::bridge::SubjectCutBinding::Resolved(resolved_cut),
             &bytes_a,
-            group_chat_kernel::bridge::AckDeliveryMode::AcknowledgeOnCommit,
+            desk_chat_kernel::bridge::AckDeliveryMode::AcknowledgeOnCommit,
         )
         .unwrap();
 
@@ -143,9 +143,9 @@ fn gate_a_both_arrival_orders_omission_freeze_resume_and_disconnected_cold_repla
     bridge_b
         .deliver_bound_award_to_director(
             &mut dir_b,
-            group_chat_kernel::bridge::SubjectCutBinding::Resolved(resolved_cut),
+            desk_chat_kernel::bridge::SubjectCutBinding::Resolved(resolved_cut),
             &bytes_a,
-            group_chat_kernel::bridge::AckDeliveryMode::AcknowledgeOnCommit,
+            desk_chat_kernel::bridge::AckDeliveryMode::AcknowledgeOnCommit,
         )
         .unwrap();
     let resumed_cut = dir_b.tip_cut();
@@ -212,9 +212,9 @@ fn gate_a_duplicate_idempotence_wrong_basis_interrupted_ack_reconcile_and_chat_i
     let pending = bridge
         .deliver_bound_award_to_director(
             &mut dir,
-            group_chat_kernel::bridge::SubjectCutBinding::Resolved(cut_idx),
+            desk_chat_kernel::bridge::SubjectCutBinding::Resolved(cut_idx),
             &bytes,
-            group_chat_kernel::bridge::AckDeliveryMode::InterruptBeforeAck,
+            desk_chat_kernel::bridge::AckDeliveryMode::InterruptBeforeAck,
         )
         .unwrap();
     assert!(matches!(
@@ -227,9 +227,9 @@ fn gate_a_duplicate_idempotence_wrong_basis_interrupted_ack_reconcile_and_chat_i
     assert!(matches!(
         bridge.deliver_bound_award_to_director(
             &mut dir,
-            group_chat_kernel::bridge::SubjectCutBinding::Resolved(cut_idx),
+            desk_chat_kernel::bridge::SubjectCutBinding::Resolved(cut_idx),
             &bytes,
-            group_chat_kernel::bridge::AckDeliveryMode::AcknowledgeOnCommit,
+            desk_chat_kernel::bridge::AckDeliveryMode::AcknowledgeOnCommit,
         ),
         Err(BridgeError::UnreconciledPendingAction { .. })
     ));
@@ -248,9 +248,9 @@ fn gate_a_duplicate_idempotence_wrong_basis_interrupted_ack_reconcile_and_chat_i
     let dup = bridge
         .deliver_bound_award_to_director(
             &mut dir,
-            group_chat_kernel::bridge::SubjectCutBinding::Resolved(cut_idx),
+            desk_chat_kernel::bridge::SubjectCutBinding::Resolved(cut_idx),
             &bytes,
-            group_chat_kernel::bridge::AckDeliveryMode::AcknowledgeOnCommit,
+            desk_chat_kernel::bridge::AckDeliveryMode::AcknowledgeOnCommit,
         )
         .unwrap();
     assert_eq!(dup.attempt, 3);
@@ -262,9 +262,9 @@ fn gate_a_duplicate_idempotence_wrong_basis_interrupted_ack_reconcile_and_chat_i
     let p2 = bridge_uncertain
         .deliver_bound_award_to_director(
             &mut dir_dropped,
-            group_chat_kernel::bridge::SubjectCutBinding::Resolved(cut_idx),
+            desk_chat_kernel::bridge::SubjectCutBinding::Resolved(cut_idx),
             &bytes,
-            group_chat_kernel::bridge::AckDeliveryMode::InterruptBeforeAck,
+            desk_chat_kernel::bridge::AckDeliveryMode::InterruptBeforeAck,
         )
         .unwrap();
     let fresh_empty_dir = DirectorUniverse::new(cfg.clone()).unwrap();
@@ -282,9 +282,9 @@ fn gate_a_duplicate_idempotence_wrong_basis_interrupted_ack_reconcile_and_chat_i
     assert!(matches!(
         bridge.deliver_bound_award_to_director(
             &mut dir,
-            group_chat_kernel::bridge::SubjectCutBinding::Resolved(cut_idx),
+            desk_chat_kernel::bridge::SubjectCutBinding::Resolved(cut_idx),
             &stale_bytes,
-            group_chat_kernel::bridge::AckDeliveryMode::AcknowledgeOnCommit,
+            desk_chat_kernel::bridge::AckDeliveryMode::AcknowledgeOnCommit,
         ),
         Err(BridgeError::StaleSessionOrBinding(_))
     ));
@@ -298,9 +298,9 @@ fn gate_a_duplicate_idempotence_wrong_basis_interrupted_ack_reconcile_and_chat_i
     assert!(matches!(
         bridge.deliver_bound_award_to_director(
             &mut dir,
-            group_chat_kernel::bridge::SubjectCutBinding::Resolved(11),
+            desk_chat_kernel::bridge::SubjectCutBinding::Resolved(11),
             &round2_agy_bytes,
-            group_chat_kernel::bridge::AckDeliveryMode::AcknowledgeOnCommit,
+            desk_chat_kernel::bridge::AckDeliveryMode::AcknowledgeOnCommit,
         ),
         Err(BridgeError::SubjectBasisMismatch(_))
     ));
@@ -319,9 +319,9 @@ fn gate_a_duplicate_idempotence_wrong_basis_interrupted_ack_reconcile_and_chat_i
     alt_bridge
         .deliver_bound_award_to_director(
             &mut alt_dir,
-            group_chat_kernel::bridge::SubjectCutBinding::Resolved(16),
+            desk_chat_kernel::bridge::SubjectCutBinding::Resolved(16),
             &alt_bytes,
-            group_chat_kernel::bridge::AckDeliveryMode::AcknowledgeOnCommit,
+            desk_chat_kernel::bridge::AckDeliveryMode::AcknowledgeOnCommit,
         )
         .unwrap();
     alt_dir.advance_playhead_ms(25_100).unwrap();

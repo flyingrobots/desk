@@ -16,11 +16,11 @@
     reason = "test code fails loudly"
 )]
 
-use group_chat_kernel::portable_bundle::{
+use desk_chat_kernel::portable_bundle::{
     BridgeDiagnosticsSectionV1, MAX_PRESENTATION_BUNDLE_BYTES, PortableBundleError,
     PresentationEvidenceBundleV1, build_honest_scene_04_bundle_bytes,
 };
-use group_chat_kernel::trusted_host::TrustedGateA1Host;
+use desk_chat_kernel::trusted_host::TrustedGateA1Host;
 use warp_core::{IngressCausalParent, RuntimeError};
 
 #[test]
@@ -364,7 +364,12 @@ fn fails_closed_on_oversized_checksum_lsn_gap_tail_reordered_duplicated_truncate
 #[test]
 fn recovers_browser_exported_honest_bundle_file_in_native_rust_when_present() {
     let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let exp_root = manifest_dir.parent().unwrap();
+    let exp_root = manifest_dir
+        .parent()
+        .and_then(std::path::Path::parent)
+        .unwrap()
+        .join("experiments")
+        .join("group-chat-graph-model");
     let run_manifest_path = exp_root.join("traces").join("verify-run-manifest.json");
     let bundle_path = exp_root
         .join("traces")
@@ -437,7 +442,7 @@ fn p5_rejects_fake_strict_fsync_superset_ack_digests_and_lying_focus_in_public_r
     #[cfg(feature = "test-fault-harness")]
     {
         let lying_bytes =
-            group_chat_kernel::fault_bridge::build_permissive_lying_bundle_for_verifier_test(
+            desk_chat_kernel::fault_bridge::build_permissive_lying_bundle_for_verifier_test(
                 "p5-lying-recovery",
             )
             .unwrap();

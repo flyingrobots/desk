@@ -15,25 +15,25 @@
 
 mod room_test_fixtures;
 
-use group_chat_kernel::admission::run_engine_level_duplicate_bid_control;
-use group_chat_kernel::bootstrap::{default_room_participants, minimal_race_participants};
-use group_chat_kernel::cbor_atoms::{BidSlotState, FloorPhase, RequestNodeState};
-use group_chat_kernel::evidence::{
+use desk_chat_kernel::admission::run_engine_level_duplicate_bid_control;
+use desk_chat_kernel::bootstrap::{default_room_participants, minimal_race_participants};
+use desk_chat_kernel::cbor_atoms::{BidSlotState, FloorPhase, RequestNodeState};
+use desk_chat_kernel::evidence::{
     AwardBasisRecord, CancelTarget, CandidateDisposition, InputBatch, IssuedWorkRequest,
     RefusalCode, SubmissionEnvelope, SubmissionPayload, SubmittedBidValue,
 };
-use group_chat_kernel::fixtures::{
+use desk_chat_kernel::fixtures::{
     build_empty_universe, build_minimal_generating_setup, build_wallet_walkthrough_universe,
     extract_issued_invocation, run_minimal_race_suite,
 };
-use group_chat_kernel::history::ChatUniverse;
-use group_chat_kernel::ids::U64Str;
-use group_chat_kernel::policy::FloorPolicy;
-use group_chat_kernel::protocol::{
+use desk_chat_kernel::history::ChatUniverse;
+use desk_chat_kernel::ids::U64Str;
+use desk_chat_kernel::policy::FloorPolicy;
+use desk_chat_kernel::protocol::{
     APP_OP_LOAD_SCENARIO, APP_OP_STEP_BATCH, QUERY_CHAT_PROVENANCE, QUERY_CHAT_ROOM,
 };
-use group_chat_kernel::room_view::RoomSnapshot;
-use group_chat_kernel::{
+use desk_chat_kernel::room_view::RoomSnapshot;
+use desk_chat_kernel::{
     decode_dispatch_envelope_json_native, decode_observe_envelope_json_native,
     dispatch_intent_cbor, init_chat_native, observe_cbor, pack_app_intent_eint_bytes,
     pack_head_observe_cbor_bytes, pack_query_observe_cbor_bytes,
@@ -54,9 +54,9 @@ fn multiverse_crime_scene_evidence_completeness_and_branch_comparison() {
 
     // Verify `w1@c19` has 4/4 invocations in the Evidence DAG (including parent's retired_on_fork invocation!).
     let g_w1_19: serde_json::Value = serde_json::from_slice(
-        &group_chat_kernel::observation::evaluate_query_bytes(
+        &desk_chat_kernel::observation::evaluate_query_bytes(
             &u,
-            group_chat_kernel::protocol::QUERY_CHAT_GRAPH,
+            desk_chat_kernel::protocol::QUERY_CHAT_GRAPH,
             &serde_json::to_vec(&serde_json::json!({ "worldline_id": "w1", "cut_index": 19 }))
                 .unwrap(),
         )
@@ -194,9 +194,9 @@ fn multiverse_crime_scene_evidence_completeness_and_branch_comparison() {
 
     // Verify Evidence DAG at `w4@c26` has 16/16 observations, 5/5 awards, 7/7 invocations, 0 unaccounted!
     let g_w4_26: serde_json::Value = serde_json::from_slice(
-        &group_chat_kernel::observation::evaluate_query_bytes(
+        &desk_chat_kernel::observation::evaluate_query_bytes(
             &u,
-            group_chat_kernel::protocol::QUERY_CHAT_GRAPH,
+            desk_chat_kernel::protocol::QUERY_CHAT_GRAPH,
             &serde_json::to_vec(&serde_json::json!({ "worldline_id": "w4", "cut_index": 26 }))
                 .unwrap(),
         )
@@ -282,9 +282,9 @@ fn multiverse_crime_scene_evidence_completeness_and_branch_comparison() {
     for (wl_id, branch) in &u.branches {
         for cut_idx in 0..branch.cuts.len() {
             let g: serde_json::Value = serde_json::from_slice(
-                &group_chat_kernel::observation::evaluate_query_bytes(
+                &desk_chat_kernel::observation::evaluate_query_bytes(
                     &u,
-                    group_chat_kernel::protocol::QUERY_CHAT_GRAPH,
+                    desk_chat_kernel::protocol::QUERY_CHAT_GRAPH,
                     &serde_json::to_vec(&serde_json::json!({
                         "worldline_id": wl_id,
                         "cut_index": cut_idx,

@@ -9,8 +9,8 @@ use std::env;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use group_chat_kernel::fixtures::{build_wallet_walkthrough_universe, run_minimal_race_suite};
-use group_chat_kernel::ids::U64Str;
+use desk_chat_kernel::fixtures::{build_wallet_walkthrough_universe, run_minimal_race_suite};
+use desk_chat_kernel::ids::U64Str;
 
 const SCHEMA_STEP: &str = "desk.exp.group_chat.step";
 const SCHEMA_SUMMARY: &str = "desk.exp.group_chat.summary";
@@ -18,10 +18,10 @@ const SCHEMA_ERROR: &str = "desk.exp.group_chat.error";
 const SCHEMA_HELP: &str = "desk.exp.group_chat.help";
 const SCHEMA_VERSION: &str = "1.0.0";
 
-const RAW_SCHEMA_STEP: &str = include_str!("../../../schemas/headless-step.schema.json");
-const RAW_SCHEMA_SUMMARY: &str = include_str!("../../../schemas/headless-summary.schema.json");
-const RAW_SCHEMA_ERROR: &str = include_str!("../../../schemas/headless-error.schema.json");
-const RAW_SCHEMA_HELP: &str = include_str!("../../../schemas/headless-help.schema.json");
+const RAW_SCHEMA_STEP: &str = include_str!("../../schemas/headless-step.schema.json");
+const RAW_SCHEMA_SUMMARY: &str = include_str!("../../schemas/headless-summary.schema.json");
+const RAW_SCHEMA_ERROR: &str = include_str!("../../schemas/headless-error.schema.json");
+const RAW_SCHEMA_HELP: &str = include_str!("../../schemas/headless-help.schema.json");
 
 fn write_stdout_line(out: &mut impl Write, text: &str) -> Result<bool, io::Error> {
     match writeln!(out, "{text}") {

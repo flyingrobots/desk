@@ -93,6 +93,8 @@ Desk is an **instrumented studio for deterministic collaboration with nondetermi
 
 Press `Ctrl+P` to open Records. For Echo draft and project commits, [Parley-vous receipts](docs/topics/records/README.md) write `desk.echo.tick@1.0.0` records with commit IDs, state roots and worldline ticks while omitting draft and project text. Those Parley-vous records are distinct from the per-project `tick.json` files under `projects/<project>` on the local pure-tools shelf (which store file attachment data) and from the separate chat log.
 
+Desk’s Echo group-chat graph kernel now lives as a first-class Rust workspace crate at [`rust/chat-kernel/`](rust/chat-kernel/Cargo.toml) (`desk-chat-kernel`), providing both native binaries (`headless`, `echo-presentation-verify`) and WebAssembly targets (`demo-kernel` and isolated `verifier-wasm`). The browser causal debugger and verifier client at [`experiments/group-chat-graph-model/`](experiments/group-chat-graph-model/README.md) compiles directly against `rust/chat-kernel/` so you can inspect floor arbitration, counterfactual forks, and offline WAL bundle verification visually.
+
 ## Where to go next
 
 - [Connect an agent](docs/topics/kittens/README.md) via CLI or an OpenAI-compatible server (like LM Studio).

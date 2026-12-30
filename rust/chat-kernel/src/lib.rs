@@ -1,4 +1,4 @@
-//! Experiment-local WASM and native kernel crate for `"Who gets to speak?"`
+//! Desk's Echo group-chat graph kernel (`desk-chat-kernel`, promoted from `experiments/group-chat-graph-model/`).
 //!
 //! Under default feature `demo-kernel`, installs [`kernel::GroupChatKernel`] into `warp-wasm` via
 //! `warp_wasm::install_kernel`, executing real `cmd/chat/*` rewrite rules on `warp-core::Engine`

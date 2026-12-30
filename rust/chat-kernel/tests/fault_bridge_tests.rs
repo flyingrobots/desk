@@ -18,13 +18,13 @@
     reason = "test code fails loudly"
 )]
 
-use group_chat_kernel::fault_bridge::{
+use desk_chat_kernel::fault_bridge::{
     build_agy_legally_wins_control_policy_and_bundle,
     build_permissive_lying_bundle_for_verifier_test,
     build_truncated_retention_bundle_for_verifier_test,
     run_all_thirteen_lying_bridge_interventions,
 };
-use group_chat_kernel::verifier::{
+use desk_chat_kernel::verifier::{
     AnchorPolicy, TrustedVerificationPolicyV1, VerificationVerdict, verify_bundle_against_policy,
 };
 

@@ -7,18 +7,18 @@
     reason = "test code fails loudly"
 )]
 
-use group_chat_kernel::award_law::{
+use desk_chat_kernel::award_law::{
     AppliedAwardTransition, AwardDerivationError, AwardSourceRefV1, BoundFloorAwardEnvelopeV1,
     DIRECTOR_REQUEST_BINDING_SCHEMA_V1, DirectorRequestBindingV1, FLOOR_AWARD_LAW_V1,
     FLOOR_AWARD_SCHEMA_V1, FloorAwardV1, MAX_AWARD_ENVELOPE_BYTES, RoundSelectorV1,
     derive_floor_award,
 };
-use group_chat_kernel::evidence::{
+use desk_chat_kernel::evidence::{
     InputBatch, IssuedWorkRequest, SubmissionEnvelope, SubmissionPayload, SubmittedBidValue,
 };
-use group_chat_kernel::fixtures::{build_empty_universe, build_wallet_walkthrough_universe};
-use group_chat_kernel::history::ChatUniverse;
-use group_chat_kernel::ids::{U64Str, worldline_bytes};
+use desk_chat_kernel::fixtures::{build_empty_universe, build_wallet_walkthrough_universe};
+use desk_chat_kernel::history::ChatUniverse;
+use desk_chat_kernel::ids::{U64Str, worldline_bytes};
 use warp_core::{CausalTickReceiptRef, GlobalTick, WorldlineId, WorldlineTick};
 
 fn extract_transition_at_cut<'a>(
@@ -135,7 +135,7 @@ fn derives_scene_04_codex_award_and_preceding_agy_award_deterministically() {
     );
 
     // Verify canonical CBOR round-trip and separate DirectorRequestBindingV1 envelope!
-    let genesis_root = group_chat_kernel::award_law::warp_state_root(
+    let genesis_root = desk_chat_kernel::award_law::warp_state_root(
         u.branches["w0"].frontier_state.initial_state(),
     )
     .unwrap();

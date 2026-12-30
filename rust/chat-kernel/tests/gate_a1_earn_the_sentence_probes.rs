@@ -19,29 +19,29 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::process::Command;
 
-use group_chat_kernel::award_law::{
+use desk_chat_kernel::award_law::{
     AwardSourceRefV1, BoundFloorAwardEnvelopeV1, FLOOR_AWARD_LAW_V1, FLOOR_AWARD_SCHEMA_V1,
     FloorAwardV1,
 };
-use group_chat_kernel::director::{DirectorObserveAwardVars, FocusLeaseV1, ObservedFloorAwardV1};
-use group_chat_kernel::fault_bridge::{
+use desk_chat_kernel::director::{DirectorObserveAwardVars, FocusLeaseV1, ObservedFloorAwardV1};
+use desk_chat_kernel::fault_bridge::{
     build_agy_legally_wins_control_policy_and_bundle, build_corrupt_eprv_bundle_for_verifier_test,
     build_real_deferred_sync_unacknowledged_bundle_for_verifier_test,
     build_truncated_retention_bundle_for_verifier_test,
 };
-use group_chat_kernel::fixtures::build_wallet_walkthrough_universe;
-use group_chat_kernel::ids::hex32;
-use group_chat_kernel::portable_bundle::{
+use desk_chat_kernel::fixtures::build_wallet_walkthrough_universe;
+use desk_chat_kernel::ids::hex32;
+use desk_chat_kernel::portable_bundle::{
     DEFAULT_VERIFY_SESSION_ID, PortableBundleError, PresentationEvidenceBundleV1,
     build_honest_scene_04_bundle_bytes,
 };
-use group_chat_kernel::protocol::pack_eint_bytes;
-use group_chat_kernel::rules::{
+use desk_chat_kernel::protocol::pack_eint_bytes;
+use desk_chat_kernel::rules::{
     current_thread_rule_invocation_counts, record_rule_matcher_invocation,
 };
-use group_chat_kernel::trusted_causal::attempt_live_lying_bridge_on_host;
-use group_chat_kernel::trusted_host::TrustedGateA1Host;
-use group_chat_kernel::verifier::{
+use desk_chat_kernel::trusted_causal::attempt_live_lying_bridge_on_host;
+use desk_chat_kernel::trusted_host::TrustedGateA1Host;
+use desk_chat_kernel::verifier::{
     ALL_VERIFICATION_CHECKS, AnchorOriginKind, AnchorPolicy, DirectorFocusStepEvidence,
     PrerequisiteOrder, ReplayComparatorControl, SubjectHistoricalAnchorV1,
     TrustedVerificationPolicyV1, VerificationReportV1, VerificationVerdict,
@@ -142,7 +142,7 @@ fn assert_exact_replay_trace_against_retained_provenance(
     producer: &TrustedGateA1Host,
     wl: WorldlineId,
     expected_branch: &str,
-    trace: &group_chat_kernel::verifier::WorldReplayTraceV1,
+    trace: &desk_chat_kernel::verifier::WorldReplayTraceV1,
 ) {
     let prov = producer.runtime_host().provenance();
     let expected_len = prov.len(wl).unwrap();
@@ -1238,7 +1238,12 @@ fn parse_wasm_export_and_import_names(wasm_bytes: &[u8]) -> (BTreeSet<String>, B
 fn p10_inv17_inv28_inv29_inv32_wasm_binary_isolation_and_fresh_browser_bundle_verification() {
     // Covers: P10, INV-01, INV-17, INV-28, INV-29, INV-32
     let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let exp_root = manifest_dir.parent().unwrap();
+    let exp_root = manifest_dir
+        .parent()
+        .and_then(std::path::Path::parent)
+        .unwrap()
+        .join("experiments")
+        .join("group-chat-graph-model");
 
     // Always self-test our WASM binary parser against a minimal valid WASM module + mutant symbol detection!
     let minimal_wasm: &[u8] = &[

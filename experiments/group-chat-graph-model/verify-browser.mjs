@@ -2201,7 +2201,10 @@ async function main() {
     {
       const verifyBin = path.join(
         __dirname,
-        "rust-kernel",
+        "..",
+        "..",
+        "rust",
+        "chat-kernel",
         "target",
         "release",
         "echo-presentation-verify"
@@ -2489,7 +2492,10 @@ async function main() {
     {
       const verifyBin = path.join(
         __dirname,
-        "rust-kernel",
+        "..",
+        "..",
+        "rust",
+        "chat-kernel",
         "target",
         "release",
         "echo-presentation-verify"
@@ -3058,7 +3064,7 @@ async function main() {
       // 5. Write complete machine-readable §9 Gate Ledger (`traces/gate-a1-ledger.json`)
       //    covering every row of `R1–R5`, `Gate A`, and `A.1.0–A.1.8` + all 13 §7 interventions!
       const rustCmd =
-        "cargo test --locked --release --manifest-path experiments/group-chat-graph-model/rust-kernel/Cargo.toml";
+        "cargo test --locked --release --manifest-path rust/chat-kernel/Cargo.toml";
       const gateA1Ledger = {
         schema: "desk.exp.group_chat.gate_a1_ledger/v1",
         generated_at: new Date().toISOString(),
@@ -3308,7 +3314,15 @@ async function main() {
         const matches = String(gateRow.command || "").matchAll(/--test\s+([a-zA-Z0-9_-]+)/g);
         for (const m of matches) {
           const targetName = m[1];
-          const testFilePath = path.join(__dirname, "rust-kernel", "tests", `${targetName}.rs`);
+          const testFilePath = path.join(
+            __dirname,
+            "..",
+            "..",
+            "rust",
+            "chat-kernel",
+            "tests",
+            `${targetName}.rs`
+          );
           assert.equal(
             fs.existsSync(testFilePath),
             true,
@@ -3424,7 +3438,7 @@ async function main() {
   fs.writeFileSync(browserReportPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
 
   const rustTestCmd =
-    "cargo test --locked --release --manifest-path experiments/group-chat-graph-model/rust-kernel/Cargo.toml";
+    "cargo test --locked --release --manifest-path rust/chat-kernel/Cargo.toml";
   const manifest = {
     schema: "desk.exp.group_chat.acceptance_manifest/v2",
     generated_at: report.verified_at,
@@ -3465,42 +3479,42 @@ async function main() {
         name: "Multiple human messages (ingress_ordinal folding independent of array order)",
         status: "passed",
         command: `${rustTestCmd} case_4_multiple_human_posts_fold_by_ingress_ordinal`,
-        trace_ref: "rust-kernel/tests/floor_lifecycle_cases.rs::case_4_multiple_human_posts_fold_by_ingress_ordinal",
+        trace_ref: "rust/chat-kernel/tests/floor_lifecycle_cases.rs::case_4_multiple_human_posts_fold_by_ingress_ordinal",
       },
       {
         case_number: 5,
         name: "Bid independence and duplicate control (all 6 permutations + host & engine-level duplicate controls)",
         status: "passed",
         command: `${rustTestCmd} case_5_six_bid_permutations_and_both_duplicate_controls`,
-        trace_ref: "rust-kernel/tests/floor_lifecycle_cases.rs::case_5_six_bid_permutations_and_both_duplicate_controls",
+        trace_ref: "rust/chat-kernel/tests/floor_lifecycle_cases.rs::case_5_six_bid_permutations_and_both_duplicate_controls",
       },
       {
         case_number: 6,
         name: "Deadline boundaries (before, at, and after debounce, bid timeout, typing, and generation expiry)",
         status: "passed",
         command: `${rustTestCmd} case_6_deadline_boundaries_before_at_and_after`,
-        trace_ref: "rust-kernel/tests/floor_lifecycle_cases.rs::case_6_deadline_boundaries_before_at_and_after",
+        trace_ref: "rust/chat-kernel/tests/floor_lifecycle_cases.rs::case_6_deadline_boundaries_before_at_and_after",
       },
       {
         case_number: 7,
         name: "Invalid identity (backward time, jitter bounds, each mismatched binding, wrong actor, wrong phase)",
         status: "passed",
         command: `${rustTestCmd} case_7_invalid_identity_each_binding_actor_and_phase`,
-        trace_ref: "rust-kernel/tests/floor_lifecycle_cases.rs::case_7_invalid_identity_each_binding_actor_and_phase",
+        trace_ref: "rust/chat-kernel/tests/floor_lifecycle_cases.rs::case_7_invalid_identity_each_binding_actor_and_phase",
       },
       {
         case_number: 8,
         name: "Scoring, ties, saturation, all-pass, escalating thresholds (70/85/100), and 3-bot ceiling",
         status: "passed",
         command: `${rustTestCmd} case_8_scoring_ties_saturation_all_pass_thresholds_and_ceiling`,
-        trace_ref: "rust-kernel/tests/floor_scoring_and_mentions.rs::case_8_scoring_ties_saturation_all_pass_thresholds_and_ceiling",
+        trace_ref: "rust/chat-kernel/tests/floor_scoring_and_mentions.rs::case_8_scoring_ties_saturation_all_pass_thresholds_and_ceiling",
       },
       {
         case_number: 9,
         name: "Mention request lifecycle (multi-mention FIFO, self-mention ignored, >15-msg pinned origin, 3-bot cap suspension)",
         status: "passed",
         command: `${rustTestCmd} case_9_mention_request_lifecycle_old_context_and_cap_suspension`,
-        trace_ref: "rust-kernel/tests/floor_scoring_and_mentions.rs::case_9_mention_request_lifecycle_old_context_and_cap_suspension",
+        trace_ref: "rust/chat-kernel/tests/floor_scoring_and_mentions.rs::case_9_mention_request_lifecycle_old_context_and_cap_suspension",
       },
       {
         case_number: 10,
@@ -3521,7 +3535,7 @@ async function main() {
         name: "Fork during active work (bidding, typing, and generating branch activation + cross-branch refusal)",
         status: "passed",
         command: `${rustTestCmd} case_12_fork_during_bidding_typing_and_generating`,
-        trace_ref: "rust-kernel/tests/provenance_replay_and_forks.rs::case_12_fork_during_bidding_typing_and_generating",
+        trace_ref: "rust/chat-kernel/tests/provenance_replay_and_forks.rs::case_12_fork_during_bidding_typing_and_generating",
       },
       {
         case_number: 13,

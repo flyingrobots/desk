@@ -13,11 +13,11 @@
     reason = "test code fails loudly"
 )]
 
-use group_chat_kernel::portable_bundle::{
+use desk_chat_kernel::portable_bundle::{
     MAX_PRESENTATION_BUNDLE_BYTES, PortableBundleError, PresentationEvidenceBundleV1,
 };
-use group_chat_kernel::rules::current_thread_rule_invocation_counts;
-use group_chat_kernel::verifier::{
+use desk_chat_kernel::rules::current_thread_rule_invocation_counts;
+use desk_chat_kernel::verifier::{
     ALL_VERIFICATION_CHECKS, VerificationVerdict, verify_bundle_against_policy,
 };
 
@@ -55,7 +55,12 @@ fn verifier_only_profile_enforces_nine_checks_fail_closed_and_zero_rule_executio
 #[test]
 fn verifier_only_profile_verifies_fresh_browser_bundles_when_present_or_required() {
     let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let exp_root = manifest_dir.parent().unwrap();
+    let exp_root = manifest_dir
+        .parent()
+        .and_then(std::path::Path::parent)
+        .unwrap()
+        .join("experiments")
+        .join("group-chat-graph-model");
     let traces_dir = exp_root.join("traces");
     let run_manifest_path = traces_dir.join("verify-run-manifest.json");
     let policy_path = traces_dir.join("trusted").join("run-policy.cbor");

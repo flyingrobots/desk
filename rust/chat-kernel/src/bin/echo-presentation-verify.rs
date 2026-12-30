@@ -11,8 +11,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use group_chat_kernel::portable_bundle::DEFAULT_VERIFY_SESSION_ID;
-use group_chat_kernel::verifier::{
+use desk_chat_kernel::portable_bundle::DEFAULT_VERIFY_SESSION_ID;
+use desk_chat_kernel::verifier::{
     AnchorOriginKind, AnchorPolicy, PrerequisiteOrder, SubjectHistoricalAnchorV1,
     TrustedVerificationPolicyV1, VERIFICATION_POLICY_SCHEMA_V1, VERIFICATION_REPORT_SCHEMA_V1,
     VerificationVerdict, verify_bundle_against_policy,
@@ -25,12 +25,11 @@ const SCHEMA_CLI_HELP: &str = "desk.exp.presentation_verify.help";
 const SCHEMA_VERSION: &str = "1.0.0";
 
 const RAW_SCHEMA_REPORT: &str =
-    include_str!("../../../schemas/presentation-verify-report.schema.json");
+    include_str!("../../schemas/presentation-verify-report.schema.json");
 const RAW_SCHEMA_MINTED: &str =
-    include_str!("../../../schemas/presentation-verify-policy-minted.schema.json");
-const RAW_SCHEMA_ERROR: &str =
-    include_str!("../../../schemas/presentation-verify-error.schema.json");
-const RAW_SCHEMA_HELP: &str = include_str!("../../../schemas/presentation-verify-help.schema.json");
+    include_str!("../../schemas/presentation-verify-policy-minted.schema.json");
+const RAW_SCHEMA_ERROR: &str = include_str!("../../schemas/presentation-verify-error.schema.json");
+const RAW_SCHEMA_HELP: &str = include_str!("../../schemas/presentation-verify-help.schema.json");
 
 fn write_stdout_line(out: &mut impl Write, text: &str) -> Result<bool, io::Error> {
     match writeln!(out, "{text}") {

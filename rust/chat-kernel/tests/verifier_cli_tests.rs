@@ -21,16 +21,16 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(feature = "test-fault-harness")]
-use group_chat_kernel::award_law::{
+use desk_chat_kernel::award_law::{
     AwardSourceRefV1, BoundFloorAwardEnvelopeV1, FLOOR_AWARD_LAW_V1, FLOOR_AWARD_SCHEMA_V1,
     FloorAwardV1,
 };
-use group_chat_kernel::evidence::{SubmissionPayload, SubmittedBidValue};
-use group_chat_kernel::fixtures::build_wallet_walkthrough_universe;
-use group_chat_kernel::portable_bundle::PresentationEvidenceBundleV1;
-use group_chat_kernel::protocol::{OP_RESOLVE_BIDS, ResolveBidsVars, pack_eint_bytes};
-use group_chat_kernel::trusted_host::TrustedGateA1Host;
-use group_chat_kernel::verifier::{
+use desk_chat_kernel::evidence::{SubmissionPayload, SubmittedBidValue};
+use desk_chat_kernel::fixtures::build_wallet_walkthrough_universe;
+use desk_chat_kernel::portable_bundle::PresentationEvidenceBundleV1;
+use desk_chat_kernel::protocol::{OP_RESOLVE_BIDS, ResolveBidsVars, pack_eint_bytes};
+use desk_chat_kernel::trusted_host::TrustedGateA1Host;
+use desk_chat_kernel::verifier::{
     AnchorPolicy, PrerequisiteOrder, TrustedVerificationPolicyV1, VerificationVerdict,
     build_honest_bundle_with_arrival_order, verify_bundle_against_policy,
 };
@@ -643,7 +643,7 @@ fn p10_default_session_id_matches_honest_bundle_schema_has_properties_and_flag_o
         .unwrap();
     assert!(mint.status.success());
     let default_bundle =
-        group_chat_kernel::portable_bundle::build_honest_scene_04_bundle_bytes().unwrap();
+        desk_chat_kernel::portable_bundle::build_honest_scene_04_bundle_bytes().unwrap();
     std::fs::write(&bun_path, &default_bundle).unwrap();
 
     let ver = Command::new(bin)
