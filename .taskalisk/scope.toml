@@ -1,0 +1,3 @@
+version = 1
+repositories = ["ambyte-lang/ambyte"]
+owners = []

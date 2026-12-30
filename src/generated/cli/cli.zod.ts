@@ -15,6 +15,14 @@ const parleyRunIdSchema = z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/);
 const hex64Schema = z.string().regex(/^[0-9a-f]{64}$/);
 const uint64StringSchema = z.string().regex(/^(0|[1-9][0-9]{0,19})$/);
 const nonNegativeIntSchema = z.number().int().min(0);
+const nonEmptyStringSchema = z.string().min(1);
+const parleyProducerSchema = z.strictObject({
+  tool: nonEmptyStringSchema,
+  v: nonEmptyStringSchema,
+  hostname: nonEmptyStringSchema,
+  pid: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).exactOptional(),
+  instance: nonEmptyStringSchema.exactOptional(),
+});
 
 export const DeskEchoTickSchema = z.strictObject({
   event: z.literal("result"),
@@ -36,6 +44,8 @@ export const DeskEchoTickSchema = z.strictObject({
   t: nonNegativeIntSchema,
   seq: nonNegativeIntSchema,
   run: parleyRunIdSchema,
+  session: nonEmptyStringSchema.exactOptional(),
+  producer: parleyProducerSchema,
 });
 
 export const DeskEngineStatusSchema = z.strictObject({
@@ -48,6 +58,8 @@ export const DeskEngineStatusSchema = z.strictObject({
   t: nonNegativeIntSchema,
   seq: nonNegativeIntSchema,
   run: parleyRunIdSchema,
+  session: nonEmptyStringSchema.exactOptional(),
+  producer: parleyProducerSchema,
 });
 
 export const commandArgSchemas = {

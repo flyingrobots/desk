@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx src/main.ts",
-    "build": "npm run build:parley && npm run build:wasm && npm run build:echo-pilot",
+    "build": "npm run build:wasm && npm run build:echo-pilot",
     "build:wasm": "sh scripts/build-wasm.sh",
     "build:ui": "tsc -p tsconfig.json",
     "generate:schema": "node scripts/generate-desk-schema.mjs",
@@ -14,7 +14,6 @@
     "test": "npm run build:ui && node --test test/*.test.mjs",
     "build:echo-pilot": "sh scripts/build-wasm.sh --echo-pilot && npm run build:ui",
     "test:echo-pilot": "npm run build:echo-pilot && node --test experiments/echo-draft/pilot.integration.mjs",
-    "build:parley": "bun scripts/build-parley.mjs",
     "cli": "node scripts/desk-cli.mjs",
     "test:parley": "node --test test/parley.integration.mjs"
   },
@@ -23,10 +22,13 @@
     "@flyingrobots/bijou-node": "latest",
     "@flyingrobots/bijou-tui": "latest",
     "@flyingrobots/bijou-tui-app": "latest",
+    "parley-vous": "^0.4.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "ajv": "^8.21.0",
+    "ajv-formats": "^3.0.1",
     "tsx": "^4.21.0",
     "typescript": "^5.9.3"
   }

@@ -76,7 +76,10 @@ function postProcessCliOutputs() {
 
   const cliZodPath = join(cliOut, 'cli.zod.ts');
   const cliZodText = readFileSync(cliZodPath, 'utf8');
-  const zodStart = cliZodText.indexOf('export const DeskEchoTickSchema =');
+  const existingZodHelperStart = cliZodText.indexOf('const parleyRunIdSchema =');
+  const zodStart = existingZodHelperStart !== -1
+    ? existingZodHelperStart
+    : cliZodText.indexOf('export const DeskEchoTickSchema =');
   const zodEnd = cliZodText.indexOf('export const commandArgSchemas =');
   if (zodStart === -1 || zodEnd === -1 || zodEnd <= zodStart) {
     throw new Error('Expected DeskEchoTickSchema..commandArgSchemas block in src/generated/cli/cli.zod.ts');
@@ -85,6 +88,14 @@ function postProcessCliOutputs() {
 const hex64Schema = z.string().regex(/^[0-9a-f]{64}$/);
 const uint64StringSchema = z.string().regex(/^(0|[1-9][0-9]{0,19})$/);
 const nonNegativeIntSchema = z.number().int().min(0);
+const nonEmptyStringSchema = z.string().min(1);
+const parleyProducerSchema = z.strictObject({
+  tool: nonEmptyStringSchema,
+  v: nonEmptyStringSchema,
+  hostname: nonEmptyStringSchema,
+  pid: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).exactOptional(),
+  instance: nonEmptyStringSchema.exactOptional(),
+});
 
 export const DeskEchoTickSchema = z.strictObject({
   event: z.literal("result"),
@@ -106,6 +117,8 @@ export const DeskEchoTickSchema = z.strictObject({
   t: nonNegativeIntSchema,
   seq: nonNegativeIntSchema,
   run: parleyRunIdSchema,
+  session: nonEmptyStringSchema.exactOptional(),
+  producer: parleyProducerSchema,
 });
 
 export const DeskEngineStatusSchema = z.strictObject({
@@ -118,6 +131,8 @@ export const DeskEngineStatusSchema = z.strictObject({
   t: nonNegativeIntSchema,
   seq: nonNegativeIntSchema,
   run: parleyRunIdSchema,
+  session: nonEmptyStringSchema.exactOptional(),
+  producer: parleyProducerSchema,
 });
 
 `;
@@ -150,6 +165,14 @@ export const DeskEngineStatusSchema = z.strictObject({
   readonly t: number;
   readonly seq: number;
   readonly run: string;
+  readonly session?: string;
+  readonly producer: {
+    readonly tool: string;
+    readonly v: string;
+    readonly hostname: string;
+    readonly pid?: number;
+    readonly instance?: string;
+  };
 }
 
 export interface DeskEngineStatus {
@@ -162,6 +185,14 @@ export interface DeskEngineStatus {
   readonly t: number;
   readonly seq: number;
   readonly run: string;
+  readonly session?: string;
+  readonly producer: {
+    readonly tool: string;
+    readonly v: string;
+    readonly hostname: string;
+    readonly pid?: number;
+    readonly instance?: string;
+  };
 }
 
 `;

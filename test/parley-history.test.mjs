@@ -31,9 +31,9 @@ test('reads newest complete records across history segments and sees subsequent 
   const first = await readParleyHistory();
   assert.deepEqual(first.records.map(({ title }) => title), ['committed', 'older']);
 
-  await appendFile(newer, '\n{"event":"exact","integer":9007199254740993}\n');
+  await appendFile(newer, '\n{"event":"exact","integer":9007199254740993,"producer":{"tool":"desk","v":"0.1.0","hostname":"test"}}\n');
   const next = await readParleyHistory();
-  assert.deepEqual(next.records.map(({ title }) => title), ['exact', 'partial', 'committed', 'older']);
+  assert.deepEqual(next.records.map(({ title }) => title), ['exact · desk', 'partial', 'committed', 'older']);
   assert.equal(next.records[2].key, first.records[0].key);
   assert.match(next.records[0].details, /9007199254740993/u);
 
@@ -48,6 +48,34 @@ test('reads newest complete records across history segments and sees subsequent 
   await mkdir(fallback, { recursive: true });
   await writeFile(join(fallback, '2026-12-16.jsonl'), entry('enabled') + '\n');
   assert.equal((await readParleyHistory()).records[0].title, 'enabled');
+});
+
+test('preserves legacy top-level tool and trims empty or whitespace tool values before falling back to producer.tool', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-history-tool-test-'));
+  const previous = process.env.PARLEY_VOUS_HISTORY;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PARLEY_VOUS_HISTORY;
+    else process.env.PARLEY_VOUS_HISTORY = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  process.env.PARLEY_VOUS_HISTORY = root;
+  const lines = [
+    JSON.stringify({ event: 'legacy-top', tool: 'legacy-desk' }),
+    JSON.stringify({ event: 'top-wins', tool: 'legacy-desk', producer: { tool: 'desk', v: '0.1.0', hostname: 'test' } }),
+    JSON.stringify({ event: 'empty-top', tool: '', producer: { tool: 'desk', v: '0.1.0', hostname: 'test' } }),
+    JSON.stringify({ event: 'ws-top', tool: '   ', producer: { tool: ' desk ', v: '0.1.0', hostname: 'test' } }),
+    JSON.stringify({ event: 'ws-only', tool: '   ', producer: { tool: '   ', v: '0.1.0', hostname: 'test' } }),
+  ];
+  await writeFile(join(root, '2026-12-16.jsonl'), `${lines.join('\n')}\n`);
+  const snapshot = await readParleyHistory();
+  assert.equal(snapshot.status, 'ready');
+  assert.deepEqual(snapshot.records.map(({ title }) => title), [
+    'ws-only',
+    'ws-top · desk',
+    'empty-top · desk',
+    'top-wins · legacy-desk',
+    'legacy-top · legacy-desk',
+  ]);
 });
 
 test('animates the history panel beside the editor and keeps older records anchored during live updates', async (t) => {

@@ -20,18 +20,18 @@
     },
     {
       "path": "cli.schemas.ts",
-      "sha256": "4c3c06384a84ee737d0fb9eb21dc27bc3069d5f1dd8e690c6748f455ce619893",
-      "bytes": 6083
+      "sha256": "4e6f0ba8acfcb0d216878b398e8f403e12708fcd1f6b37b578b6c22529bf1cfa",
+      "bytes": 7874
     },
     {
       "path": "cli.types.ts",
-      "sha256": "a6f257a9c6f829573704d37f5d9f441a05b6fb6e1825e5f81072e36664ad9b84",
-      "bytes": 3138
+      "sha256": "0646a7064f9d5f74ef6389c8fc2cc45ac46c258ed97adff967255ccfcc48ee5f",
+      "bytes": 3534
     },
     {
       "path": "cli.zod.ts",
-      "sha256": "fb477bd6344ef7880c9b6af2e17dd8b71f8140e1400d54866f7d375a082b5d05",
-      "bytes": 2347
+      "sha256": "84eac83ce28539247c1d478d42dc2abc91fb1a044d8ecfe50de2a5b97e6f2f41",
+      "bytes": 2829
     }
   ]
 }

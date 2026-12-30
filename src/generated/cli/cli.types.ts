@@ -28,6 +28,14 @@ export interface DeskEchoTick {
   readonly t: number;
   readonly seq: number;
   readonly run: string;
+  readonly session?: string;
+  readonly producer: {
+    readonly tool: string;
+    readonly v: string;
+    readonly hostname: string;
+    readonly pid?: number;
+    readonly instance?: string;
+  };
 }
 
 export interface DeskEngineStatus {
@@ -40,6 +48,14 @@ export interface DeskEngineStatus {
   readonly t: number;
   readonly seq: number;
   readonly run: string;
+  readonly session?: string;
+  readonly producer: {
+    readonly tool: string;
+    readonly v: string;
+    readonly hostname: string;
+    readonly pid?: number;
+    readonly instance?: string;
+  };
 }
 
 export type CliArgs =

@@ -22,9 +22,9 @@ That’s a concurrency protocol hiding in a conversation. It decides who can pos
 
 ## Run locally
 
-Desk is still in *“Works on my machine™”* territory. Build from source with Git, Node.js and npm, Bun, rustup, and a local Parley-vous checkout. Cargo fetches the pinned Studio and Echo repositories automatically (you’ll need access to both), while Parley-vous currently uses a local checkout.
+Desk is still in *“Works on my machine™”* territory. Build from source with Git, Node.js and npm, and rustup. Cargo fetches the pinned Studio and Echo repositories automatically (you’ll need access to both), and npm installs the published `parley-vous` package.
 
-From the root of a Desk checkout, set `PARLEY_VOUS_ROOT` to your Parley-vous checkout if it lives somewhere other than `~/git/parley-vous`. The [records guide](docs/topics/records/README.md) lists a tested revision.
+From the root of a Desk checkout:
 
 ```sh
 rustup toolchain install 1.100.1 --target wasm32-unknown-unknown

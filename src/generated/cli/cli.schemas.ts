@@ -117,7 +117,8 @@ export const resultSchemas: readonly ResultSchemaEntry[] = [
         "_schema",
         "t",
         "seq",
-        "run"
+        "run",
+        "producer"
       ],
       "properties": {
         "event": {
@@ -128,31 +129,33 @@ export const resultSchemas: readonly ResultSchemaEntry[] = [
         },
         "commitId": {
           "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
+          "format": "parley-vous-sha256"
         },
         "stateRootBefore": {
           "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
+          "format": "parley-vous-sha256"
         },
         "stateRootAfter": {
           "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
+          "format": "parley-vous-sha256"
         },
         "worldlineTickAfter": {
           "type": "string",
-          "pattern": "^(0|[1-9][0-9]{0,19})$"
+          "minLength": 1,
+          "maxLength": 20
         },
         "basisDigestBefore": {
           "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
+          "format": "parley-vous-sha256"
         },
         "basisDigestAfter": {
           "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
+          "format": "parley-vous-sha256"
         },
         "basisTickBefore": {
           "type": "string",
-          "pattern": "^(0|[1-9][0-9]{0,19})$"
+          "minLength": 1,
+          "maxLength": 20
         },
         "startByte": {
           "type": "integer",
@@ -192,7 +195,44 @@ export const resultSchemas: readonly ResultSchemaEntry[] = [
         },
         "run": {
           "type": "string",
-          "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+          "minLength": 26,
+          "maxLength": 26
+        },
+        "session": {
+          "type": "string",
+          "minLength": 1
+        },
+        "producer": {
+          "type": "object",
+          "required": [
+            "tool",
+            "v",
+            "hostname"
+          ],
+          "properties": {
+            "tool": {
+              "type": "string",
+              "minLength": 1
+            },
+            "v": {
+              "type": "string",
+              "minLength": 1
+            },
+            "hostname": {
+              "type": "string",
+              "minLength": 1
+            },
+            "pid": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "instance": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -212,7 +252,8 @@ export const resultSchemas: readonly ResultSchemaEntry[] = [
         "_schema",
         "t",
         "seq",
-        "run"
+        "run",
+        "producer"
       ],
       "properties": {
         "event": {
@@ -250,7 +291,44 @@ export const resultSchemas: readonly ResultSchemaEntry[] = [
         },
         "run": {
           "type": "string",
-          "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+          "minLength": 26,
+          "maxLength": 26
+        },
+        "session": {
+          "type": "string",
+          "minLength": 1
+        },
+        "producer": {
+          "type": "object",
+          "required": [
+            "tool",
+            "v",
+            "hostname"
+          ],
+          "properties": {
+            "tool": {
+              "type": "string",
+              "minLength": 1
+            },
+            "v": {
+              "type": "string",
+              "minLength": 1
+            },
+            "hostname": {
+              "type": "string",
+              "minLength": 1
+            },
+            "pid": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "instance": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

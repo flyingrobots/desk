@@ -1,9 +1,8 @@
 # Receipts and history
 
-The normal build bundles the Parley-vous writer from the local checkout with Bun. The build uses `~/git/parley-vous` by default. Set `PARLEY_VOUS_ROOT` to select a different checkout. The integration was verified with Parley-vous at `7007ee0f`.
+Desk uses the published `parley-vous` npm package (`parley-vous/write`) for structured JSON Lines receipts and shared history.
 
 ```sh
-npm run build:parley
 npm run --silent cli -- status
 npm run --silent cli -- status --engine rust-wasm
 npm run --silent cli -- open --history-days 30
@@ -12,7 +11,7 @@ npm run --silent cli -- --schema
 npm run --silent cli -- --version
 ```
 
-_Listing 1. Check an engine, set history retention, inspect CLI discovery and print the CLI version using the bundled writer._
+_Listing 1. Check an engine, set history retention, inspect CLI discovery and print the CLI version using the Parley-vous writer._
 
 ## CLI options
 
@@ -44,6 +43,6 @@ Recording resumes with the next nonempty edit that fits the budget.
 The status command checks engine initialization. Its JSON Lines output
 points to the receipt and history segment. Pass `--human` for prose.
 
-Run `npm run test:parley` after building both the writer and the standard Desk engine. The tests also exercise Echo when its Wasm build is present, including a live terminal run when Expect is available.
+Run `npm run test:parley` after building the Desk engine. The tests also exercise Echo when its Wasm build is present, including a live terminal run when Expect is available.
 
 [All Desk guides](../../README.md)
