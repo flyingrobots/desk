@@ -36,27 +36,31 @@ is no execution evidence.
 
 Authorize **Gate G0 (`Source jump`)** — proving expression-level source attribution across
 the three collision Git revisions on trusted local fixtures only via a Desk-side prototype
-harness over unmodified pinned Echo `845b5319` (pairing Echo’s `RuleExecutor::Observed`
-(`exec` / `ExecutionGraphView`) graph-access observation with verifier-injected whole-crate
-AST/MIR runtime expression instrumentation and build-time span extraction into a
-`workers = 1` non-reentrantly borrowed, thread-safe scoped collector over `Engine::commit`,
-dual-build outcome parity, and a verifier-controlled temporary instrumentation flag/feature
-paired with static rejection of `#[cfg]` / `cfg!` / `#[cfg_attr]` / `option_env!` /
-macro-expanded `#[cfg]` / `build.rs` env inspection; this temporary flag suffices only for
-trusted local G0–G3 fixtures and does not defend against spoofing by untrusted candidates)
-— plus cross-repository **design** proposals across Echo (including upstream observed
-tracing for `RewriteRule::matcher` and `compute_footprint` — both of which take plain
-unobserved `GraphView<'a>` at `845b5319` — and `matcher`-divergence enforcement), git-warp
-and Axio. Implementation code lands in separate pull requests, and upstream Echo, git-warp
-and Axio changes require separate upstream reviews before upstream adoption. G2 and G3
-design/fixture work may start in parallel on frozen fixtures only; **G1** (the two-machine
-offline exchange on trusted local fixtures: one real Git change, two independently built
-executables, one recorded tape and a reviewer on a second machine), **G1b** (mandatory
-compile-time and runtime sandboxing plus retiring the temporary G0 instrumentation flag in
-favor of verifier-owned identical-namespace post-expansion injection via
-`rustc -Z unpretty=expanded` or `rustc_driver` MIR/AST injection under an identical
-candidate Cargo feature/`cfg`/env surface before any untrusted candidate or the first
-release), **G4** (requiring both G1b and the separate upstream Echo
+harness over unmodified pinned Echo `845b5319` running on the workspace’s pinned stable
+Rust toolchain (`1.100.1`, e.g., via a Desk-side AST rewriter/wrapper pairing Echo’s
+`RuleExecutor::Observed` (`exec` / `ExecutionGraphView`) graph-access observation with
+verifier-injected whole-crate AST/MIR runtime expression instrumentation and build-time
+span extraction into a `workers = 1` non-reentrantly borrowed, thread-safe scoped
+collector over `Engine::commit`, dual-build outcome parity, and a verifier-controlled
+temporary instrumentation flag/feature paired with static rejection of `#[cfg]` / `cfg!` /
+`#[cfg_attr]` / `option_env!` / macro-expanded `#[cfg]` / `build.rs` env inspection; this
+temporary flag suffices only for trusted local G0–G3 fixtures and does not defend against
+spoofing by untrusted candidates) — plus cross-repository **design** proposals across Echo
+(including upstream observed tracing for `RewriteRule::matcher` and `compute_footprint` —
+both of which take plain unobserved `GraphView<'a>` at `845b5319` — and
+`matcher`-divergence enforcement), git-warp and Axio. Implementation code lands in
+separate pull requests, and upstream Echo, git-warp and Axio changes require separate
+upstream reviews before upstream adoption. G2 and G3 design/fixture work may start in
+parallel on frozen fixtures only; **G1** (the two-machine offline exchange on trusted
+local fixtures: one real Git change, two independently built executables, one recorded
+tape and a reviewer on a second machine), **G1b** (mandatory compile-time and runtime
+sandboxing plus retiring the temporary G0 instrumentation flag in favor of verifier-owned
+identical-namespace post-expansion injection via an in-compiler `rustc_driver` /
+`RUSTC_WRAPPER` post-expansion AST/HIR/MIR injection pass on a verifier-pinned nightly
+`rustc` + `rustc-dev` toolchain — separate from Gate G0’s stable toolchain — that
+preserves original Git-blob source spans and macro hygiene under an identical candidate
+Cargo feature/`cfg`/env surface before any untrusted candidate or the first release),
+**G4** (requiring both G1b and the separate upstream Echo
 observed-`matcher`/`compute_footprint` gate before accepting untrusted candidates or
 shipping the first release) and **G5** remain gated on G0 exit evidence and explicit
 go/no-go approval. No GitHub account, open pull request or running author service is
@@ -165,7 +169,7 @@ that carries evidence. The following records are proposed, not existing wire typ
 | Submission | Author-published immutable revision, author build pair, initial comparison inventory, declared omissions and transitive object manifest |
 | Verification / `VerifierRebuildRecord` | Attached to an existing `Submission` ID (never minting a successor submission): local verifier rebuild provenance, local instrumented/uninstrumented executable digests and locally regenerated `source index digest` from the exact reviewed Git trees (`B` and `I`), semantic replay-equivalence attestation against the author’s retained runs, and independent scenario-sweep/challenge observations |
 | Review event | Exact submission, author, typed target, body or attachment, prior event references and authority evidence where required |
-| Evaluation | Immutable code/scenario `Subject` (anchored on `Submission` ID, excluding mutable review frontier), source/build tree observations for `B` and `I` (checked by `Source binding` against the immutable `Submission`; live target-ref tip `T` is checked separately at installation against `B`), policy version, accepted producer set, evaluated `review frontier` (scoped to `Review` via per-principal frontier-admitted attempt-history projection and to `Challenges` via per-`challenge_id` causally ordered disposition projection, preserving each event’s `reviewed_basis` as provenance), comparison reports and evaluation time |
+| Evaluation | Immutable code/scenario `Subject` (anchored on `Submission` ID, excluding mutable review frontier), source/build tree observations for `B` and `I` (checked by `Source binding` against the immutable `Submission`; live target-ref tip `T` is checked separately at installation against `B`), policy version, accepted producer set, evaluated `review frontier` (scoped to `Review` via per-principal frontier-admitted causal-subgraph projection and to `Challenges` via per-`challenge_id` frontier-admitted causal-subgraph projection — each event carrying its content-addressed `event_id` and explicit causal `parents: [event_id, ...]` within that key’s induced `git-warp` DAG with zero scalar `attempt` compression, while preserving each event’s `reviewed_basis` as provenance), comparison reports and evaluation time |
 
 For a fast-forward require `I = H`. For other cases materialize and retain the proposed
 integration commit before review. Compare **`B` against `I`**, including conflict resolution.
@@ -276,8 +280,10 @@ This is the highest-risk feature. Prove it before building the full review UI.
    well as `exec`, and enforce `matcher`-divergence rejection there so eligibility changes
    in `matcher` cannot bypass trace attribution. Until those upstream Echo observed hooks
    are installed, any canonical `B`-to-`I` edit touching `RewriteRule::matcher` or
-   `compute_footprint` fails closed in the attribution UI (**Unobserved seam** /
-   **Verification unavailable**). Bind
+   `compute_footprint` bodies — or any transitive constant, macro or helper callee
+   reachable from them, as well as any edit whose call-graph or macro reachability from
+   `matcher` or `compute_footprint` cannot be proved disjoint — fails closed in the
+   attribution UI (**Unobserved seam** / **Verification unavailable**). Bind
    invocation, candidate ordinal, scope, rule ID, implementation, operation, read versions,
    selected operands, branch outcome and produced effect IDs. Record evaluated false
    predicates and distinguish short-circuited operations. Bind local computations to their
@@ -288,22 +294,28 @@ This is the highest-risk feature. Prove it before building the full review UI.
    receipt bytes. Bind **both** instrumented and uninstrumented executable digests in the
    `Build record` (or paired parity record) and pair the dynamic dual-build outcome-parity
    check on required scenarios with a two-stage instrumentation-injection boundary:
-   - **Desk-side Gate G0–G3 prototype (trusted local fixtures only):** drive
-     verifier-injected instrumentation through a **verifier-controlled temporary
-     instrumentation flag/feature** paired with static source rejection of `#[cfg]`,
-     `cfg!`, `#[cfg_attr]`, `option_env!`, macro-expanded `#[cfg]` and `build.rs` env
-     inspection. Because a candidate-visible flag or Cargo feature can still be probed or
-     spoofed by adversarial macros or `build.rs` in untrusted code, this temporary flag
-     applies strictly to trusted local fixtures and never establishes untrusted
-     anti-spoofing.
+   - **Desk-side Gate G0–G3 prototype (trusted local fixtures only, stable toolchain):**
+     run on the workspace’s pinned stable Rust toolchain (`rustc 1.100.1`, e.g., via a
+     Desk-side AST rewriter/wrapper) driving verifier-injected instrumentation through a
+     **verifier-controlled temporary instrumentation flag/feature** paired with static
+     source rejection of `#[cfg]`, `cfg!`, `#[cfg_attr]`, `option_env!`, macro-expanded
+     `#[cfg]` and `build.rs` env inspection. Because a candidate-visible flag or Cargo
+     feature can still be probed or spoofed by adversarial macros or `build.rs` in
+     untrusted code, this temporary flag applies strictly to trusted local fixtures and
+     never establishes untrusted anti-spoofing.
    - **Mandatory exit criterion of Gate `G1b` (`Sandboxed execution`), before any untrusted
-     candidate in `G4` or the first release:** retire the temporary G0 flag completely and
-     enforce **verifier-owned post-`build.rs` / post-macro-expansion instrumentation
-     injected under an identical candidate Cargo feature, `cfg` and environment namespace
-     across both builds** (via `rustc -Z unpretty=expanded` post-expansion source/AST
-     injection or a `rustc_driver` MIR/AST injection pass), eliminating candidate-side
-     `#[cfg]`, `cfg!`, `#[cfg_attr]`, `option_env!("CARGO_FEATURE_...")` and `build.rs`
-     `cargo:rustc-cfg` spoofing channels by construction.
+     candidate in `G4` or the first release (verifier-pinned nightly + `rustc-dev`
+     toolchain):** retire the temporary G0 flag completely and enforce **verifier-owned
+     post-`build.rs` / post-macro-expansion instrumentation injected under an identical
+     candidate Cargo feature, `cfg` and environment namespace across both builds** via an
+     **in-compiler `rustc_driver` (or `RUSTC_WRAPPER`) post-expansion AST/HIR/MIR
+     injection pass** on a verifier-pinned nightly `rustc` + `rustc-dev` toolchain
+     (separate from Gate G0’s and Desk/Echo/Axio’s pinned stable `rust-toolchain.toml`
+     pins). Staying inside the compiler preserves original Git-blob source spans and macro
+     hygiene (avoiding text-level re-parsing/recompilation pipelines that drop spans,
+     corrupt macro hygiene or fail recompilation on stdlib macros) while eliminating
+     candidate-side `#[cfg]`, `cfg!`, `#[cfg_attr]`, `option_env!("CARGO_FEATURE_...")`
+     and `build.rs` `cargo:rustc-cfg` spoofing channels by construction.
    Missing or truncated sidecars reduce attribution coverage.
 5. In Desk traverse from the first changed field to its writer or changed control
    decision, then to evaluated operations. Resolve each side independently. Intersect
@@ -334,7 +346,7 @@ assign itself verified attribution.
 | Rule and registration only (or ad-hoc author annotation without exhaustive compiler spans) | Rule location / navigation hint only. No verified expression claim. |
 | Deleted operation | Show its original span and deletion. Do not invent a replacement line. |
 | Several plausible producers or generated code without an origin | Show candidates or generated span with the unresolved boundary. |
-| Canonical `B`-to-`I` edit touches `RewriteRule::matcher` or `compute_footprint` without upstream Echo observed hooks installed | **Unobserved seam** / **Verification unavailable** — disable verified expression jump; show rule location as a navigation hint only and keep full source review available. |
+| Canonical `B`-to-`I` edit touches `RewriteRule::matcher` or `compute_footprint` bodies, any transitive constant, macro or helper callee reachable from them, or any edit whose call-graph/macro reachability from `matcher`/`compute_footprint` cannot be proved disjoint, without upstream Echo observed hooks installed | **Unobserved seam** / **Verification unavailable** — disable verified expression jump; show rule location as a navigation hint only and keep full source review available. |
 | Missing build binding, failed dual-build parity or mismatched blob | Disable verified jump. Keep full source review available. |
 
 An executed edit need not be the cause. Distinguish **executed**, **on the dependency
@@ -347,9 +359,11 @@ value-dependency traversal), static rejection of candidate-side `#[cfg]` / `cfg!
 `#[cfg_attr]` / `option_env!` / macro-expanded `#[cfg]` / `build.rs` env inspection
 (explicitly acknowledging the temporary flag’s spoofing limit against untrusted code) and
 unannotated-callee evasion; in **Gate G1b**, test verifier-owned identical-namespace
-post-expansion injection (`rustc -Z unpretty=expanded` or `rustc_driver` MIR/AST injection)
-closing candidate-side `#[cfg]` / `cfg!` / `#[cfg_attr]` / `option_env!` /
-`build.rs`-aliased `cfg` trace spoofing by construction; test uninstrumented `matcher`
+post-expansion injection (via an in-compiler `rustc_driver` / `RUSTC_WRAPPER`
+post-expansion AST/HIR/MIR injection pass on a verifier-pinned nightly `rustc` +
+`rustc-dev` toolchain that preserves original Git-blob spans and macro hygiene) closing
+candidate-side `#[cfg]` / `cfg!` / `#[cfg_attr]` / `option_env!` / `build.rs`-aliased
+`cfg` trace spoofing by construction; test uninstrumented `matcher`
 divergence in the upstream Echo attribution gate once observed `matcher` and
 `compute_footprint` hooks land upstream.
 
@@ -423,7 +437,7 @@ visibility nor that the claimed actor is an authorized reviewer.
 | Comment | Bind submission, comparison, side, worldline, decision, cut, entity, operation and optional blob span. Store the human question separately. |
 | Challenge | Attach the new tape, expected property and both observed results. Link the originating question. |
 | Response | Cite the challenge and the successor run that addresses it. Preserve the failing run. |
-| Disposition | Record accepted, contested, dismissed with reason or withdrawn under the reviewer policy (G2/G3 design specifies which dispositions block by default, which principal grants may record `dismissed with reason` on a specific `challenge_id`, and that `withdrawn` carries non-blocking `Neutral`/`Retracted` polarity scoped to retracting the producer’s own prior `Positive` approval — never silently clearing an active `Adverse` objection, whether the same actor’s or another actor’s, which requires an explicit resolution/acceptance disposition, and never acting as an `Adverse` veto). Never erase an objection. |
+| Disposition | Record accepted, contested, dismissed with reason or withdrawn under the reviewer policy (G2/G3 design specifies which dispositions block by default, which principal grants may record `dismissed with reason` on a specific `challenge_id`, and that `withdrawn` carries non-blocking `Neutral`/`Retracted` polarity scoped to retracting the producer’s own causally preceding `Positive` approval or challenge resolution/dismissal — never silently clearing an active `Adverse` objection, whether the same actor’s or another actor’s, and on `Challenges` removing that dismissal’s clearance edge and restoring any underlying `Adverse` objection that lacks another active valid clearance, while never acting as an `Adverse` veto). Never erase an objection. |
 | Approval | Bind exact submission, reviewer identity, policy and reviewed basis. A successor submission requires a fresh decision. |
 
 A returning reviewer opens the original comment at the original cut. Offer a proposed
@@ -479,41 +493,112 @@ Reviewer B’s `attempt: 2` approval silently erase Reviewer A’s `attempt: 1` 
 returns `Met` on 1-of-N approvals, and Axio v1’s `OutcomePolarity`
 (`axio-core/src/registry.rs`) provides only two variants (`Positive`, `Adverse`), which cannot
 represent a non-blocking `withdrawn` approval in a k-of-n quorum without poisoning to
-`Unknown` or vetoing as `Adverse`. Extend `axio.patch.eval/1` upstream with two distinct
-aggregation keys:
+`Unknown` or vetoing as `Adverse`. Extend `axio.patch.eval/1` upstream with explicit **per-key causal-DAG partial-order
+evaluation** (preserving the exact WARP causal partial order with zero scalar `attempt`
+compression) across two distinct aggregation keys, governed by five normative invariants:
 
-- **`Review` (keyed per authenticated reviewer principal):** **ascending-attempt
-  chronological folding over each principal’s frontier-admitted attempt history** (rather
-  than inspecting only `obs.attempt == max_attempt` as in `axio@a612fa42`
-  `axio-core/src/eval.rs`), **explicit quorum / required-reviewer-set satisfaction** (k-of-n
-  or named grants), **blocking-adverse preservation across distinct principals**, and a
-  **third `Neutral` / `Retracted` outcome polarity** scoped so a principal’s later
-  `withdrawn` attempt cancels only an active `Positive` approval without blocking an
-  otherwise satisfied k-of-n quorum (keeping `changes_requested` / blocking `contested` as
-  `Adverse`). Because `axio.patch.eval/1` folds each principal’s frontier-admitted attempt
-  history chronologically in ascending `attempt` order, an active `Adverse` objection is
-  sticky across any subsequent `Neutral` / `Retracted` (`withdrawn`) attempts and is never
-  dropped unless explicitly cleared by a valid authorized `Positive` resolution/approval
-  attempt. Any conflicting polarities at the same `(principal, attempt)` — including
-  `(Positive, Adverse)`, `(Positive, Neutral)`, or `(Adverse, Neutral)`, as well as
-  causally concurrent events mapped to equal `attempt` — deterministically fail closed to
-  `Unknown` / `evidence.contradiction`.
-- **`Challenges` (keyed per `challenge_id`):** fold each distinct challenge’s
-  **frontier-admitted, causally ordered disposition history** in ascending causal `attempt`
-  order independently so resolving `ch-2` by the same reviewer never supersedes an
-  unresolved blocking `ch-1`. Inside `axio.patch.eval/1`, explicitly verify the policy’s
-  **`dismissed with reason` authorization grant** on every disposition producer
-  (distinguishing principals holding the `dismissed with reason` grant from ordinary
-  reviewer or author producers): a principal without the dismiss grant cannot supersede
-  another reviewer’s active `Adverse` challenge merely by emitting a higher `attempt` (and
-  an author’s `Response` alone never dismisses a challenge), whereas a causally later
-  disposition from an authorized principal holding the `dismissed with reason` grant — which
-  receives a strictly higher DAG-derived causal `attempt` after `ch-1` rather than colliding
-  at per-producer `attempt = 1` — resolves `ch-1` without cross-producer deadlock. Sticky
-  `Adverse` applies identically across `Neutral` events, and conflicting or causally
-  concurrent dispositions mapped to the same `(challenge_id, attempt)` deterministically
-  fail closed to `Unknown` / `evidence.contradiction`. `Challenges` is `Met` only when every
-  required challenge is rerun and has no unresolved blocking disposition.
+1. **Concurrent adverse objections survive unrelated positive events.**
+2. **Clearance applies only to causally observed objections within the actor’s authority.**
+3. **Withdrawing a dismissal restores any objection that lacks another valid clearance.**
+4. **Merging diamonds cannot introduce artificial deadlocks.**
+5. **Equivalent causal histories produce equivalent evaluations regardless of serialization
+   order.**
+
+For each aggregation key (`principal` for `Review`; `challenge_id` for `Challenges`),
+`axio.patch.input/1` supplies the key’s frontier-admitted causal subgraph `(V, parents)`
+where every event carries its content-addressed `event_id` and explicit direct causal
+`parents: [event_id, ...]` within `V`. Pure `axio.patch.eval/1` first validates that
+`(V, parents)` is a finite acyclic DAG with unique `event_id`s and closed `parents`
+references (rejecting cycles, self-loops, duplicate `event_id`s or dangling parent IDs
+deterministically via `axio.patch.error/1`), then evaluates solely over the strict causal
+partial order `<` (the transitive closure of `parents`), guaranteeing permutation
+invariance across serialization orderings of events and parent lists:
+
+- **`Review` (keyed per authenticated reviewer principal, over `(V_P, parents)`):**
+  evaluate each principal’s frontier-admitted causal subgraph `(V_P, parents)` directly
+  with **explicit quorum / required-reviewer-set satisfaction** (k-of-n or named grants),
+  **blocking-adverse preservation across distinct principals**, and a **third `Neutral` /
+  `Retracted` outcome polarity** scoped so a principal’s later `withdrawn` event cancels
+  only causally preceding `Positive` approvals without blocking an otherwise satisfied
+  k-of-n quorum (keeping `changes_requested` / blocking `contested` as `Adverse`):
+  - An `Adverse` event `a ∈ V_P` is **unresolved** (`a ∈ U_adv`) iff no valid `Positive`
+    event `p ∈ V_P` lies strictly causally after it (`a < p`); `Neutral` / `Retracted`
+    (`withdrawn`) never clears `a` (sticky `Adverse`).
+  - A `Positive` event `p ∈ V_P` is **active (un-superseded)** (`p ∈ U_pos`) iff no
+    causally descendant event `q ∈ V_P` (`p < q`) exists (any `Positive` descendant
+    transitively covers every `a < p`, while any `Adverse` or `Neutral` descendant
+    supersedes or retracts `p`).
+  - Compute the principal’s effective state from `(U_adv, U_pos)` and the maximal events of
+    `(V_P, parents)`:
+    - Fail closed to **`Unknown` / `evidence.contradiction`** if both `U_adv` and `U_pos`
+      are non-empty (e.g., multi-device `a1(Adv) -> a2(Pos)` concurrent with unseen
+      `d1(Adv)`), or if any `Neutral` event is causally incomparable with an active
+      `Positive` in `U_pos` (e.g., unmerged multi-device `Positive || Neutral`), or if
+      incomparable maximal events carry conflicting polarities (`(Positive, Adverse)`,
+      `(Positive, Neutral)`, or `(Adverse, Neutral)`). Once a causal successor merges both
+      branches (e.g., `parents: [a2, d1]` or `parents: [p1, n1]`), the superseded
+      predecessors leave the active/maximal sets and the merged diamond resolves cleanly
+      without artificial deadlock.
+    - Otherwise: if `U_adv ≠ ∅` → **`Adverse`** (blocks `Review`, including when multiple
+      concurrent `Adverse` events exist until a merged `Positive` observes all of them);
+      else if `U_pos ≠ ∅` → **`Positive`** (counts toward quorum); else → **`Neutral`**.
+- **`Challenges` (keyed per `challenge_id`, over `(V_C, parents)`):** evaluate each
+  distinct challenge’s frontier-admitted causal subgraph `(V_C, parents)` independently so
+  resolving `ch-2` never supersedes an unresolved blocking `ch-1`. Track every `Adverse`
+  objection event `a ∈ V_C` individually and verify the policy’s **`dismissed with reason`
+  authorization grant** on every disposition producer inside `axio.patch.eval/1`:
+  - **Eligibility:** a `Positive` event `p ∈ V_C` is **eligible to clear `a`** iff **either**
+    `p.producer == a.producer` (self-acceptance of one’s own objection) **or** `p.producer`
+    holds the recipient policy’s `dismissed with reason` grant (an author’s `Response` alone
+    never clears a challenge).
+  - **Active authorized clearance:** a `Positive` event `p ∈ V_C` is **active
+    (un-superseded)** iff no causally descendant event `q ∈ V_C` (`p < q`) by the same
+    `p.producer` exists (a `Neutral`/`withdrawn` or `Adverse` descendant by `p.producer`
+    retracts/overrides `p`, while a `Positive` descendant by `p.producer` transitively
+    covers every `a < p`). Event `p` is an **active authorized clearance** for `a` iff
+    (1) `a < p` (`p` causally observed `a`), (2) `p` is eligible to clear `a`, and (3) `p`
+    is active. Let `U_adv` be the set of `Adverse` events `a ∈ V_C` that lack any active
+    authorized clearance.
+  - **Multi-actor preservation, withdrawn dismissal, and unauthorized dismissal:**
+    - When multiple ordinary reviewers (`alice` and `carol`, neither holding
+      `dismissed with reason`) emit `Adverse` on `ch-1`, `alice` emitting `accepted`
+      (`Positive`) is eligible to clear only `alice`’s causally preceding `Adverse`
+      event(s) and leaves `carol`’s `Adverse` event(s) in `U_adv` (whether sequential or
+      concurrent), whereas an authorized `dismissed with reason` holder observing both
+      clears every causally preceding `Adverse` event.
+    - Withdrawing (`Neutral`/`Retracted`) a dismissal or approval removes that event’s
+      clearance edge and restores any underlying `Adverse` objection that lacks another
+      active valid clearance (`alice: Adv -> bob[dismiss]: Pos -> bob: withdrawn (Neutral)`
+      leaves `alice`’s objection in `U_adv` and returns **`Failed` / `evidence.adverse`**,
+      never `Met`, whereas an objection still covered by another independent active
+      authorized clearance stays cleared).
+    - A `Positive` disposition from a producer without the `dismissed with reason` grant is
+      ignored/ineffective for clearing another principal’s `Adverse` events: it never clears
+      that objection, never flips an unresolved challenge to `Met`, and cannot manufacture a
+      contradiction to DoS an authorized dismisser’s valid clearance.
+  - **Multi-device concurrent retraction guard:** if any active authorized clearance `p`
+    has a causally incomparable `Neutral` (`withdrawn`) or `Adverse` event `r` by the **same**
+    producer (`r.producer == p.producer` and `p || r`, e.g., multi-device
+    `a1(alice, Adv) -> p0(bob[dismiss], Pos) -> { p1(bob[dismiss], Pos) || n1(bob[dismiss], withdrawn/Neutral) }`),
+    fail closed to **`Unknown` / `evidence.contradiction`** (never silently returning `Met`
+    while ignoring a concurrent retraction; merging `{p1, n1}` into a causal successor
+    resolves the diamond cleanly to `Met` or `Failed` without deadlock).
+  - **`Challenges` obligation verdict:**
+    1. If any active authorized clearance triggers the same-producer concurrent retraction
+       guard → **`Unknown` / `evidence.contradiction`**.
+    2. Otherwise, if `U_adv ≠ ∅`: fail closed to **`Unknown` / `evidence.contradiction`**
+       iff there exists an active `Positive` event `p` that is **eligible to clear some
+       `a ∈ U_adv`** (`p.producer == a.producer` or `p.producer` holds `dismissed with reason`)
+       and is causally incomparable with `a` (`p || a`, e.g., unmerged concurrent `carol`
+       `Adverse` alongside `bob`’s authorized dismissal, even if an unauthorized tail
+       follows `carol`), and **`Failed` / `evidence.adverse`** otherwise (so ordinary
+       reviewer `alice` self-accepting sequentially or concurrently with `carol`’s `Adverse`,
+       unauthorized `eve` alone after `alice`’s `Adverse`, and linear withdrawn dismissal
+       all deterministically yield **`Failed` / `evidence.adverse`**).
+    3. Otherwise (`U_adv = ∅` and zero concurrent-retraction contradictions): `Challenges` is
+       **`Met`** iff every required challenge has a passing rerun observation (a
+       `challenge_id` with zero `Adverse` events — such as withdrawn-only discussion with
+       no blocking disposition — does not block once its required rerun passes).
 
 (If an interim prototype keeps Axio v1’s single-observation evaluator instead, Desk’s
 trusted review-frontier adapter must aggregate the entire git-warp frontier into one
@@ -531,32 +616,35 @@ For frontier-dependent obligations (`Challenges` and `Review`) in native multi-p
 **do not** rely on raw event-time exact-string frontier matching under
 `axio-core/src/eval.rs` (which deadlocks sequential/concurrent multi-reviewer quorums across
 distinct prior frontiers and silently drops earlier producers’ blocking objections when the
-frontier advances), and **do not** collapse a principal’s or challenge’s history to a
-single `"latest"` event (which would drop a prior unresolved `Adverse` attempt before a
-`withdrawn` `Neutral` event): instead, Desk’s trusted review-frontier adapter (which holds
-Git/`git-warp` DAG access) normatively performs **frontier-admitted attempt-history
-projection**, projecting the **full causal attempt history** visible at the evaluated
-`review frontier` (`F_eval`) — all frontier-admitted `Review` attempts per authenticated
-reviewer principal and all frontier-admitted `Challenges` dispositions per `challenge_id` —
-into observations stamped with `evaluated_frontier = F_eval` while preserving each
-underlying `git-warp` event’s original `reviewed_basis` as provenance. Along each
-aggregation key (`principal` for `Review`; shared `challenge_id` across participating
-actors for `Challenges`), Desk’s adapter assigns monotonically increasing **DAG-derived
-causal `attempt` integers** from the `git-warp` causal DAG: any causally ordered successor
-strictly increments `attempt` (so an authorized principal `bob` dismissing `alice`’s `ch-1`
-after observing `ch-1` receives a strictly higher causal `attempt` than `ch-1` and passes
-grant verification without colliding at `attempt = 1`), while any causally concurrent
-(incomparable) events on the same aggregation key share the **same** `attempt` so pure
-`axio.patch.eval/1` deterministically fails closed to `Unknown` / `evidence.contradiction`.
-Because `axio-core`
-(`axio@a612fa42`) is strictly pure and effect-free and `git-warp@8bcaaf1d` `Coordinate`s are
-opaque digests (while pointwise Lamport comparison admits equivocated/forked histories),
-pure `axio.patch.eval/1` does **not** perform stateless DAG checks over `reviewed_basis`
+frontier advances), **do not** collapse a principal’s or challenge’s history to a single
+`"latest"` event (which drops a prior unresolved `Adverse` event before a `withdrawn`
+`Neutral` event), and **do not** compress the `git-warp` causal DAG into scalar integer
+`attempt` numbers (by order theory, strict causal monotonicity and concurrency equality
+have zero integer solutions on any `(2+1)` subposet (`a < b`, `c || a`, `c || b`),
+and forward DAG height maps an unmerged concurrent objection and a merged diamond dismissal
+to identical scalar lists, forcing pure evaluation either to erase unseen concurrent
+`Adverse` objections or to deadlock every merged diamond). Instead, Desk’s trusted
+review-frontier adapter (which holds Git/`git-warp` DAG access) normatively performs
+**frontier-admitted causal-subgraph projection**, projecting each aggregation key’s full
+frontier-admitted induced causal subgraph at the evaluated `review frontier` (`F_eval`) —
+`V_P` per authenticated reviewer principal for `Review`, and `V_C` per `challenge_id` for
+`Challenges` — into `axio.patch.input/1` observations stamped with `evaluated_frontier = F_eval`,
+where each event carries its content-addressed `event_id` and explicit causal
+`parents: [event_id, ...]` within `V_K` preserving the exact induced strict causal order
+`<` of the `git-warp` WARP DAG restricted to `V_K` (zero scalar compression), while
+preserving each underlying `git-warp` event’s original `reviewed_basis` as provenance.
+Because `axio-core` (`axio@a612fa42`) is strictly pure and effect-free and
+`git-warp@8bcaaf1d` `Coordinate`s are opaque digests (while pointwise Lamport comparison
+admits equivocated/forked histories), pure `axio.patch.eval/1` performs zero Git/I/O
+lookups and evaluates only the finite in-memory `(event_id, parents)` DAG supplied in
+`axio.patch.input/1` — it does **not** perform stateless DAG checks over `reviewed_basis`
 against `F_eval` (any future direct raw-event evaluation inside pure `axio-core` would
-require an explicit cryptographic writer-chain ancestry proof schema). Every observation binds
-its subject, producer, attempt, evidence reference, result and coverage. Trusted producer
-sets, reviewer grants, evaluation time, policy and expected anchors come from the recipient.
-An author cannot satisfy independent review by declaring a second writer.
+require an explicit cryptographic writer-chain ancestry proof schema). Every observation
+binds its subject, producer, content-addressed `event_id` and causal `parents` (for
+frontier-projected causal-DAG obligations) or build/run identity (for non-DAG technical
+observations), evidence reference, result and coverage. Trusted producer sets, reviewer
+grants, evaluation time, policy and expected anchors come from the recipient. An author
+cannot satisfy independent review by declaring a second writer.
 
 | Proposed obligation | Required independent evidence |
 | --- | --- |
@@ -644,12 +732,12 @@ candidates or before the first release ships.
 
 | Gate | Prerequisites | Owner and proof required |
 | --- | --- | --- |
-| G0 · Source jump *(trusted local fixtures)* | None (Desk-side prototype over unmodified pinned Echo `845b5319`; upstream Echo PR separate) | Echo (design) and Desk. Build the three collision Git revisions (instrumented and uninstrumented, verifying dual-build outcome parity using a verifier-controlled temporary instrumentation flag/feature paired with static rejection of `#[cfg]` / `cfg!` / `#[cfg_attr]` / `option_env!` / macro-expanded `#[cfg]` / `build.rs` env inspection — scoped strictly to trusted local fixtures and explicitly acknowledging its spoofing limit against untrusted candidates). Using `RuleExecutor::Observed` (`exec` / `ExecutionGraphView`) graph-access observation paired with verifier-injected whole-crate AST/MIR runtime expression instrumentation and build-time span extraction (`Engine::commit` at `workers = 1`, non-reentrantly borrowed thread-safe scoped collector) and canonical sub-line `B`-to-`I` edit ranges (with constant/callee handling), resolve a divergent decision to the exact edited comparison. Reject an author-annotated decoy line (downgraded to navigation hint), an executed-but-non-causal edited expression, static-check-detectable candidate instrumentation-flag probes, unannotated-callee evasion, forged index, wrong blob and stale executable; edits touching unobserved `RewriteRule::matcher` or `compute_footprint` bodies fail closed to **Unobserved seam** / **Verification unavailable**. Verifier-owned identical-namespace post-expansion injection graduates as a mandatory exit criterion of **Gate G1b**, and observed `RewriteRule::matcher` / `compute_footprint` tracing plus `matcher`-divergence enforcement remain in the separate upstream Echo proposal/gate (required before untrusted G4 and the first release). |
+| G0 · Source jump *(trusted local fixtures)* | None (Desk-side prototype over unmodified pinned Echo `845b5319`; upstream Echo PR separate) | Echo (design) and Desk. Build the three collision Git revisions on the pinned stable Rust toolchain (`1.100.1`, instrumented and uninstrumented, verifying dual-build outcome parity using a verifier-controlled temporary instrumentation flag/feature paired with static rejection of `#[cfg]` / `cfg!` / `#[cfg_attr]` / `option_env!` / macro-expanded `#[cfg]` / `build.rs` env inspection — scoped strictly to trusted local fixtures and explicitly acknowledging its spoofing limit against untrusted candidates). Using `RuleExecutor::Observed` (`exec` / `ExecutionGraphView`) graph-access observation paired with verifier-injected whole-crate AST/MIR runtime expression instrumentation and build-time span extraction (`Engine::commit` at `workers = 1`, non-reentrantly borrowed thread-safe scoped collector) and canonical sub-line `B`-to-`I` edit ranges (with constant/callee handling), resolve a divergent decision to the exact edited comparison. Reject an author-annotated decoy line (downgraded to navigation hint), an executed-but-non-causal edited expression, static-check-detectable candidate instrumentation-flag probes, unannotated-callee evasion, forged index, wrong blob and stale executable; edits touching unobserved `RewriteRule::matcher` or `compute_footprint` bodies — or any transitive constant, macro or helper callee reachable from them, or any edit whose call-graph/macro reachability cannot be proved disjoint — fail closed to **Unobserved seam** / **Verification unavailable**. Verifier-owned identical-namespace post-expansion injection (on a separate verifier-pinned nightly `rustc` + `rustc-dev` toolchain) graduates as a mandatory exit criterion of **Gate G1b**, and observed `RewriteRule::matcher` / `compute_footprint` tracing plus `matcher`-divergence enforcement remain in the separate upstream Echo proposal/gate (required before untrusted G4 and the first release). |
 | G1 · Portable pair *(gated on G0; trusted local fixtures)* | G0, RFC 0018 fixture contract | Desk. On a clean network-disabled second machine (using pre-vendored Cargo closure / pinned offline toolchain and trusted local fixture code until G1b sandboxing lands), open in an ephemeral scratch Git store, rebuild/replay via `VerifierRebuildRecord` (recording local `source index digest`) without minting a successor `Submission`, challenge with an unannounced speed, verify canonical request-payload matching and tape equality, preserve failures and reject a missing run. |
-| G1b · Sandboxed execution *(gated on G1; required before G4 untrusted candidates / first release)* | G1 | Desk. Deliver and verify (a) isolated, resource-bounded compile-time containment for Cargo `build.rs` scripts and proc-macros, (b) isolated, capability-less, resource-bounded runtime sandboxing (OS/container or Wasm worker) for `Challenge` and `Verify`, and (c) retiring the temporary G0 instrumentation flag in favor of verifier-owned post-`build.rs` / post-macro-expansion instrumentation injected under an identical candidate Cargo feature/`cfg`/env namespace across both builds (via `rustc -Z unpretty=expanded` or a `rustc_driver` MIR/AST injection pass). Negative controls verify that candidate build scripts and binaries attempting network, credential or ambient filesystem access fail closed, and that candidate-side `#[cfg]` / `cfg!` / `#[cfg_attr]` / `option_env!` / `build.rs`-aliased `cfg` trace spoofing fails closed by construction. Required before accepting untrusted third-party candidates or shipping the first release. |
+| G1b · Sandboxed execution *(gated on G1; required before G4 untrusted candidates / first release)* | G1 | Desk. Deliver and verify (a) isolated, resource-bounded compile-time containment for Cargo `build.rs` scripts and proc-macros, (b) isolated, capability-less, resource-bounded runtime sandboxing (OS/container or Wasm worker) for `Challenge` and `Verify`, and (c) retiring the temporary G0 instrumentation flag in favor of verifier-owned post-`build.rs` / post-macro-expansion instrumentation injected under an identical candidate Cargo feature/`cfg`/env namespace across both builds via an in-compiler `rustc_driver` (or `RUSTC_WRAPPER`) post-expansion AST/HIR/MIR injection pass on a verifier-pinned nightly `rustc` + `rustc-dev` toolchain (separate from G0’s stable toolchain) that preserves original Git-blob source spans and macro hygiene. Negative controls verify that candidate build scripts and binaries attempting network, credential or ambient filesystem access fail closed, and that candidate-side `#[cfg]` / `cfg!` / `#[cfg_attr]` / `option_env!` / `build.rs`-aliased `cfg` trace spoofing fails closed by construction. Required before accepting untrusted third-party candidates or shipping the first release. |
 | G2 · Review round trip *(optional early start; frozen fixtures only)* | git-warp v20 (`8bcaaf1d`); upstream PR for snapshot/principal-auth extensions | git-warp and Desk. Isolate one `git-warp` graph per proposal with stable per-clone writer IDs (no pooled writer leases). Two replicas exchange a question, objection, concurrent approval and response in opposite orders via `Warp.as(writer).execute(...)` and `Optic` reads without writing ambient `refs/warp/*`. Reopen original coordinates after restart from an isolated persistent per-proposal review store. Check missing attachment, partial frontier and **same-writer lane truncation** (snapshot truncated before a withdrawal/objection flagged provisional/stale once the newer tip is observed). |
-| G3 · Independent verdict *(optional early start; frozen fixtures only)* | Upstream Axio `axio.patch.*` PR | Axio. Evaluate the immutable code/scenario `Subject` (with `review frontier` in `Evaluation` context via normative frontier-admitted attempt-history projection — full per-principal `Review` attempt history and per-`challenge_id` causally ordered `Challenges` disposition history with DAG-derived causal `attempt` numbering where causally ordered successors increment `attempt` and concurrent events share equal `attempt` — and no PR number) and `axio.patch.receipt/1`. Verify exact receipt bytes. Deny the first fix, stale revision, omitted challenge, wrong integration, **lower-attempt blocking objection (`attempt: 1` reject vs `attempt: 2` approve)**, **earlier-frontier blocking objection after frontier advance (`F1` → `F2`)**, **partial quorum (1 of 2 required reviewers)**, **multi-challenge non-erasure (`alice` accepting `ch-2` does not clear her unresolved blocking `ch-1`)**, **unauthorized cross-principal challenge dismissal (a principal without the `dismissed with reason` grant emitting a higher causal `attempt` cannot dismiss `alice`’s `ch-1`)**, and **3-polarity chronological folding controls (ascending-attempt sticky-`Adverse` folding ensures `Adverse` -> `withdrawn` keeps the objection active unless explicitly cleared by a valid authorized `Positive` resolution, and same-attempt or causally concurrent conflicting polarities/dispositions mapped to equal `attempt` — including `(Positive, Neutral)` or `(Adverse, Neutral)` — fail closed to `Unknown` / `evidence.contradiction`)**. Verify cross-principal authorized `dismissed with reason` (`bob` holding the dismiss grant receives a higher DAG-derived causal `attempt` after `ch-1`, passes grant verification without colliding at `attempt = 1`, and resolves `alice`’s `ch-1`), sequential/concurrent approvals from distinct bases satisfy a 2-of-2 quorum at `F_eval`, a producer’s `withdrawn` attempt (`Neutral`/`Retracted` polarity) cancels only their own prior `Positive` approval without blocking a satisfied 2-of-3 quorum, and advancing `review frontier` preserves technical observations. Preserve existing `merge/1` and `release/1` behavior. |
-| G4 · Modify and return *(gated on G0–G3; G1b and upstream Echo observed `matcher`/`compute_footprint` gate required for untrusted candidates / first release)* | G0–G3, G1b and upstream Echo observed `matcher`/`compute_footprint` gate (for untrusted candidates / first release), RFC 0018 | Desk. Materialize the successor via human/editor edit in an isolated worktree (no automated AST-to-Rust synthesis), rebuild, rerun all 3,498 cases and the returned challenge while encapsulating RFC 0018 CBOR and Axio JCS blobs verbatim. Demonstrate approval invalidation on successor submission and a target moving before installation. Untrusted third-party candidates and first-release readiness require closing both Gate G1b (sandboxing + identical-namespace post-expansion injection) and the separate upstream Echo observed-`matcher`/`compute_footprint` gate (until that upstream Echo gate lands on trusted local fixtures, edits touching `matcher` or `compute_footprint` fail closed to **Unobserved seam** / **Verification unavailable**). |
+| G3 · Independent verdict *(optional early start; frozen fixtures only)* | Upstream Axio `axio.patch.*` PR | Axio. Evaluate the immutable code/scenario `Subject` (with `review frontier` in `Evaluation` context via normative frontier-admitted causal-subgraph projection — per-principal `Review` `(V_P, parents)` and per-`challenge_id` `Challenges` `(V_C, parents)` carrying content-addressed `event_id` and explicit causal `parents: [event_id, ...]` with zero scalar `attempt` compression — and no PR number) and `axio.patch.receipt/1`. Verify exact receipt bytes and reject malformed DAGs (cycles, self-loops, duplicate `event_id`s or dangling `parents` → `axio.patch.error/1`). Deny the first fix, stale revision, omitted challenge, wrong integration, **cross-principal `Review` non-erasure (Reviewer A’s unresolved `Adverse` event is never erased by Reviewer B’s causally later or deeper `Positive` approval)**, **earlier-frontier blocking objection after frontier advance (`F1` → `F2`)**, **partial quorum (1 of 2 required reviewers)**, and **multi-challenge non-erasure (`alice` accepting `ch-2` does not clear her unresolved blocking `ch-1`)**. Retain as **permanent Gate G3 conformance/regression fixtures** covering all five causal-evaluation invariants: (1) **asymmetric `(2+1)` unmerged concurrent `Challenges` objection (`G1`)** (`e0(alice, Adv) -> e1(alice, Adv) -> e2(bob[dismiss], Pos)` concurrent with unseen `e0 -> e3(carol, Adv)` → `Unknown / evidence.contradiction`, never `Met`), (2) **multi-device `(2+1)` concurrent `Review`** (`a1(Adv) -> a2(Pos)` concurrent with offline `d1(Adv)` → `Unknown / evidence.contradiction`, resolving cleanly to `Positive` once merged), (3) **merged-diamond liveness (`G3` positive control)** (`e0(alice, Adv) -> {e1(alice, Adv), e3(carol, Adv)} -> e2(bob[dismiss], Pos, parents=[e1, e3])` → `Met` with zero artificial deadlock), (4) **unauthorized tail (`G4`) and unauthorized dismissal controls** (unauthorized `eve` after `carol`’s unseen `Adverse` yields `Unknown / evidence.contradiction` alongside `bob`’s concurrent dismissal, unauthorized `eve` alone after `alice`’s `Adverse` yields `Failed / evidence.adverse`, and unauthorized `eve` concurrent with `bob`’s valid dismissal yields `Met` with no unprivileged DoS), (5) **withdrawn challenge dismissal (`1E`) and multi-dismisser clearance** (`alice: Adv -> bob[dismiss]: Pos -> bob: withdrawn (Neutral)` → `Failed / evidence.adverse`, never `Met`, whereas withdrawing `bob`’s dismissal when another active authorized clearance by `dave` covers `alice`’s objection remains `Met`), (6) **multi-device concurrent retraction** (`a1(alice, Adv) -> p0(bob[dismiss], Pos) -> { p1(bob[dismiss], Pos) || n1(bob[dismiss], withdrawn/Neutral) }` → `Unknown / evidence.contradiction`, resolving cleanly to `Met` or `Failed` once merged), (7) **multi-actor ordinary-reviewer preservation (sequential and concurrent)** (`alice` and `carol` both emit `Adverse` without dismiss grant; `alice` self-accepting leaves `carol` `Failed / evidence.adverse`), (8) **sticky-`Adverse` and withdrawn-only controls** (`Adverse -> withdrawn` stays blocking on `Review`, withdrawn-only `Challenges` with zero `Adverse` events and passing rerun yields `Met`, and `withdrawn` on `Review` cancels only the producer’s own causally preceding `Positive` approval without blocking a satisfied 2-of-3 quorum), and (9) **permutation invariance** (equivalent causal histories under arbitrary event-list and `parents`-list serializations produce identical evaluations and receipts). Also verify sequential/concurrent approvals from distinct bases satisfy a 2-of-2 quorum at `F_eval`, advancing `review frontier` preserves technical observations, and existing `merge/1` and `release/1` behavior is unchanged. |
+| G4 · Modify and return *(gated on G0–G3; G1b and upstream Echo observed `matcher`/`compute_footprint` gate required for untrusted candidates / first release)* | G0–G3, G1b and upstream Echo observed `matcher`/`compute_footprint` gate (for untrusted candidates / first release), RFC 0018 | Desk. Materialize the successor via human/editor edit in an isolated worktree (no automated AST-to-Rust synthesis), rebuild, rerun all 3,498 cases and the returned challenge while encapsulating RFC 0018 CBOR and Axio JCS blobs verbatim. Demonstrate approval invalidation on successor submission and a target moving before installation. Untrusted third-party candidates and first-release readiness require closing both Gate G1b (sandboxing + identical-namespace post-expansion injection) and the separate upstream Echo observed-`matcher`/`compute_footprint` gate (until that upstream Echo gate lands on trusted local fixtures, edits touching `matcher` or `compute_footprint` bodies, any transitive constant, macro or helper callee reachable from them, or any edit whose call-graph/macro reachability cannot be proved disjoint fail closed to **Unobserved seam** / **Verification unavailable**). |
 | G5 · Second domain *(gated on G0–G4; G1b and upstream Echo observed `matcher`/`compute_footprint` gate for release)* | G0–G4, G1b and upstream Echo observed `matcher`/`compute_footprint` gate (for release), merged #140, RFC 0019 | Desk and Echo. Review a chat policy change from RFC 0019 using the same submission, source, discussion and decision contracts. Prove an eligibility change can leave the winner unchanged (in Desk #140 at `11c8e061`, chat bid eligibility runs inside observed `execute_resolve_bids` rather than `matches_resolve_bids`, so G5’s trusted chat fixture does not depend on upstream `matcher` hooks, while general instrumented Echo applications in untrusted G4 and the first release remain gated on the upstream Echo observed-`matcher`/`compute_footprint` gate). |
 
 G2 and G3 can start with frozen fixtures. Require G0 before investing in the complete
