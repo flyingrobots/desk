@@ -4,7 +4,7 @@ James Ross ratified these five Editor’s Editions without amendment on December
 
 | RFC | Decision record | First implementation check |
 | --- | --- | --- |
-| [0015 · WARP Drive](0015-warp-drive.md) | [Accepted](adr-warp-drive.md) | W00 · Import A, fork C, edit the original to B and preserve all three versions. |
+| [0015 · WARP Drive](0015-warp-drive.md) | [Accepted](adr-warp-drive.md) | W00 · Capture the UTF-8 BOM/CRLF byte fixture A and read an existing small attachment from the actual host as a project control (followed in W01–W06 / W04 by the import-A, fork-C, observe-B round trip). |
 | [0016 · Six projects from Ambyte](0016-ambyte-integrations.md) | [Accepted](adr-ambyte-integrations.md) | A08 · Grant one outline, withhold its body and revoke access before a second disclosure. |
 | [0014 · Agent capability discovery](0014-agent-capability-discovery.md) | [Accepted](adr-agent-capability-discovery.md) | D13 · Compare the active parser, F6 and both authoring prompts. |
 | [0012 · Witnessed Studio effects](0012-witnessed-studio-effects.md) | [Accepted](adr-witnessed-studio-effects.md) | D18 · Verify a single note and repeat with the player missing. |

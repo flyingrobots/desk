@@ -37,6 +37,10 @@ A larger prompt would preserve the current mismatches. Trying an operation to di
 
 ## Appendices
 
+### Reproduction path note
+
+RFC 0014’s reproduction appendix writes `node probe-capabilities.mjs /path/to/trusted/desk` without a directory prefix; the reviewed RFC bytes remain unmodified to preserve its bound SHA-256 above. In this repository the script lives at `evidence/probe-capabilities.mjs`: run `node evidence/probe-capabilities.mjs /path/to/trusted/desk` from the repository root, or run `node probe-capabilities.mjs /path/to/trusted/desk` with `evidence/` as the working directory. See [Desk and Studio observations](../../evidence/README.md) for the full reproduction steps.
+
 ### Colophon
 
 Codex prepared this decision record on December 18, 2026.

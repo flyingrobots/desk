@@ -23,7 +23,7 @@ This decision binds to RFC SHA-256 `757754959bf35171cae79bf7c9f9043939ad14b35920
 1. Maintain RFC 0011’s project isolation. Require explicit host grants for preview, transfer and disclosure. Keep sandboxing and the existing read and write controls in force.
 2. Keep file I/O outside deterministic evaluation. Bind import origin and attachment in one project commit. Record the export request before release and the observed outcome separately. Replay must issue zero host writes.
 3. Restrict publication to trusted supported roots with stable handles, exact-byte verification, no-replace publication and explicit durability reporting. Refuse unsupported platforms. An uncertain result requires reconciliation and never licenses automatic retry.
-4. Preserve the three versions in the opening example through cold restart. Require the RFC’s limits, authority, conflict, disclosure and interruption checks at the candidate revision before enabling either command.
+4. Preserve A and C, their ancestry and B’s recorded digest from the opening example through cold restart with transfers disabled and without the original directory (retaining B’s contents is not required). Require the RFC’s limits, authority, conflict, disclosure and interruption checks at the candidate revision before enabling either command.
 5. Defer replacement on disk, background synchronization, mounts, binary storage and replication. Project successor imports require the stale-head controls in the RFC. Each later extension must document its incremental authority and failure modes.
 
 ## Consequences

@@ -15,9 +15,10 @@
 
 ## Reproduce locally
 
-Use clean, trusted checkouts of the two pins above. From the directory containing `desk/` and `studio/`, set `KIT` to the extracted evidence directory. The checksum command is for Linux. The Node scripts require Node 24.
+Use clean, trusted checkouts of the two pins above. From the directory containing `desk/` and `studio/`, set `KIT` to an absolute path to the extracted evidence directory (for example, `KIT="$PWD/evidence"`, or `KIT="$PWD/desk/evidence"` when using this repository’s `evidence/` directory). `KIT` must be an absolute path so `(cd desk && node "$KIT/desk-probe.mjs" && node "$KIT/jam-probe.mjs")` still resolves both probes after changing into `desk/`. The checksum command is for Linux. The Node scripts require Node 24.
 
 ```sh
+KIT="$PWD/evidence"
 sha256sum -c "$KIT/input-files.sha256"
 (cd desk && node "$KIT/desk-probe.mjs" && node "$KIT/jam-probe.mjs")
 node "$KIT/probe-capabilities.mjs" "$PWD/desk"
@@ -25,6 +26,8 @@ node "$KIT/studio/probe.mjs" "$PWD/desk" "$PWD/studio"
 node "$KIT/studio/host.mjs" "$PWD/desk"
 python3 -B "$KIT/drive-model/drive_model.py"
 ```
+
+To run only the RFC 0014 capability probe from a Desk repository root without setting `KIT`, specify the `evidence/` path: `node evidence/probe-capabilities.mjs /path/to/trusted/desk` (or run `node probe-capabilities.mjs /path/to/trusted/desk` from `evidence/`). RFC 0014’s reproduction appendix omits the `evidence/` prefix; its reviewed bytes remain unmodified to preserve its ADR SHA-256 binding.
 
 The bundled files ending in `results.txt` or `results.json` preserve observed output. See the [native regression instructions](studio/README.md) for the separate Rust case. The Linux model requires a supported local filesystem. Its byte fixture is deliberately small and does not purport to be a compilable score.
 
