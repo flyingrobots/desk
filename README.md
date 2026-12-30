@@ -22,7 +22,7 @@ That’s a concurrency protocol hiding in a conversation. It decides who can pos
 
 ## Run locally
 
-Desk is still in *“Works on my machine™”* territory. Build from source with Git, Node.js and npm, Bun, rustup, and a local Parley-vous checkout. You’ll need access to the pinned Studio and Echo repositories as well.
+Desk is still in *“Works on my machine™”* territory. Build from source with Git, Node.js and npm, Bun, rustup, and a local Parley-vous checkout. Cargo fetches the pinned Studio and Echo repositories automatically (you’ll need access to both), while Parley-vous currently uses a local checkout.
 
 From the root of a Desk checkout, set `PARLEY_VOUS_ROOT` to your Parley-vous checkout if it lives somewhere other than `~/git/parley-vous`. The [records guide](docs/topics/records/README.md) lists a tested revision.
 
@@ -33,7 +33,13 @@ npm ci
 npm run build
 ```
 
-**Before starting**, check your active profile file if it exists: Desk reads `DESK_AGENTS_CONFIG` when set, otherwise `$XDG_CONFIG_HOME/desk/agents.json` when `XDG_CONFIG_HOME` is an absolute path, and `~/.config/desk/agents.json` otherwise. Every configured profile joins automatically. A message without a mention can send up to the last 15 room messages to every configured agent for bidding. Start without profiles to try the editor offline.
+**Before starting**, check your active profile file if it exists: Desk reads `DESK_AGENTS_CONFIG` when set, otherwise `$XDG_CONFIG_HOME/desk/agents.json` when `XDG_CONFIG_HOME` is an absolute path, and `~/.config/desk/agents.json` otherwise. Keep only profiles and endpoints you trust with shared chat history in that file:
+
+- Every configured profile joins automatically, and OpenAI-compatible (`openai`) profiles without an explicit `models` list query `GET ${baseUrl}/models` on startup.
+- Bidding can send up to the last 15 room messages (including persisted `chat.jsonl` turns) to every configured profile — both on unmentioned prompts and during follow-up bidding after an `@mention`ed reply completes (unless that reply ends with `@earthling` on its own final line).
+- Replying turns receive up to 120,000 characters of `chat.jsonl`, which is shared across projects unless `DESK_CHAT_LOG` is set.
+
+Start without profiles to try the editor offline; if you already have a profile file, point `DESK_AGENTS_CONFIG` at a temporary file containing `{"agents":[]}` instead of modifying it.
 
 ```sh
 npm start
@@ -43,7 +49,7 @@ npm start
 
 1. Press `i` and type a draft.
 2. Press `Esc`, then `i` again. Your draft should still be there.
-3. Press `Enter`. With no profiles, the submitted text flashes in the workspace. With agents connected, it goes to the room and chat turns are logged to `~/.local/state/desk/chat.jsonl`.
+3. Press `Enter`. With no profiles, the submitted text flashes in the workspace. With agents connected, it goes to the room and chat turns are logged to `DESK_CHAT_LOG` when set, otherwise `$XDG_STATE_HOME/desk/chat.jsonl` when `XDG_STATE_HOME` is an absolute path, or `~/.local/state/desk/chat.jsonl`.
 4. Press `Ctrl+C` to quit.
 
 To try the interruption case without a model, run the [floor tests](test/group-chat.test.mjs) after building.
@@ -66,13 +72,13 @@ Once Codex publishes the tool, give the second Kitten a different schedule.
 @agy Use focus-time for 90 available minutes and two hours of meetings.
 ```
 
-The first schedule leaves **165 minutes free**. The second is **30 minutes over budget**. Press `F6` to check which release they used. Desk checks the [Ambyte](https://github.com/ambyte-lang/ambyte) package, verifier report, runtime and release identity on reuse. The two schedules give you a way to check the math yourself.
+The first schedule leaves **165 minutes free**. The second is **30 minutes over budget**. To verify which release `@agy` ran, open the chat log with `Ctrl+L` or click **`[ agy · Project ]`** above `@agy`’s avatar (or check **F5 → Agent Output** or `F7` before pressing `F6`). Press `F6` to inspect retained releases and original authorship on the shared tool shelf; `F6` switches **Agent Output** to `Desk tools`, so check `@agy`’s run first. Desk checks the [Ambyte](https://github.com/ambyte-lang/ambyte) package, verifier report, runtime and release identity on reuse. The two schedules give you a way to check the math yourself.
 
 ## Why is there a synthesizer?
 
 Because I’m trying to get the agents to jam together.
 
-Open [Synth Studio](docs/topics/sdk-and-lawpacks/README.md#playback) with `F8`. Ask a Kitten to loop a saved track by its project path. Desk reads the revision visible when the turn began. A stopped or failed turn can’t change playback. If you interrupt the bassist, you can hear whether the old groove keeps playing.
+Audio playback in [Synth Studio](docs/topics/sdk-and-lawpacks/README.md) requires macOS with `/usr/bin/afplay` and native player binaries built separately from `npm run build` (`cargo build --locked --release --bin desk-ambient --bin desk-synth --bin desk-jam`); looping a saved track by project path also requires the `std.files` toolchain and an existing `.json` track in the project. Open Synth Studio with `F8` and ask a Kitten to loop a saved track by its project path. Desk reads the revision visible when the turn began. A stopped or failed turn can’t change playback. If you interrupt the bassist, you can hear whether the old groove keeps playing.
 
 Here’s [an experiment I want to build](https://github.com/flyingrobots/desk/issues/142). At bar 16, the drummer drops out. Rewind to that moment, keep the drummer playing this time, and let the rest of the band respond. Keep both performances. Start listening at bar 15.
 
@@ -82,7 +88,7 @@ Here’s [an experiment I want to build](https://github.com/flyingrobots/desk/is
 
 Desk is an **instrumented studio for deterministic collaboration with nondeterministic participants**. The models can surprise you. You can still check which project revision a change started from and what Desk committed.
 
-Press `Ctrl+P` to open Records. For Echo draft and project commits, [Parley-vous receipts](docs/topics/records/README.md) record commit IDs, state roots and worldline ticks while leaving draft and project text out of the tick records. The chat log is separate.
+Press `Ctrl+P` to open Records. For Echo draft and project commits, [Parley-vous receipts](docs/topics/records/README.md) write `desk.echo.tick@1.0.0` records with commit IDs, state roots and worldline ticks while omitting draft and project text. Those Parley-vous records are distinct from the per-project `tick.json` files under `projects/<project>` on the project shelf (which store file attachment data) and from the separate chat log.
 
 ## Where to go next
 
