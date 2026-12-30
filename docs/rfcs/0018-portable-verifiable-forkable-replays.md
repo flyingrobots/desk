@@ -12,42 +12,49 @@ related: [0011-ambyte-project-files.md, 0008-witnessed-delegation-and-handoff.md
 # RFC 0018 · Portable, Verifiable, Forkable Replays
 
 A ball passes through a wall. QA presses **Report bug**. A developer on another machine
-opens the attachment, sees the ball pass through the wall and drags it back to the instant
-before impact. They change one predicate. Two balls now follow the same path until one
-bounces and the other sails through. Scrub either direction. The two worlds stay in sync.
+opens the attachment, sees the ball pass through the wall at step 31 and inspects the
+transition from preceding cut 30 (cursor 30, entry 29). They change one predicate. Two balls
+now follow the same path until one bounces and the other sails through. Scrub either
+direction. The two worlds stay in sync.
 
-Press **Create regression test**. The ticket now contains the inputs that broke the game,
-the rule that failed and a check the next build can run.
+Press **Create regression test** and attach the exported file so the ticket contains the
+inputs that broke the game, the rule that failed and a check the next build can run.
 
 > What if every application had a save game? And what if you could attach it to a ticket?
 
 ## Decision requested
 
-Approve a Desk experiment with a Rust application on Echo, an independent offline checker
-and a browser viewer. Start with a fixed, instrumented simulation and a portable data file.
-Keep the first implementation under `experiments/portable-replay/`. Propose shared Echo
-interfaces upstream only after demonstrating which operations cannot be expressed through
-the pinned public host. Require a second consumer before stabilizing a general format.
+Adopt this RFC as the experiment plan under `experiments/portable-replay/` and authorize
+**Gate G0** (the headless Rust collision fixture and rule intervention on pinned Echo) as the
+first implementation step. Implementation code lands in separate pull requests rather than
+this RFC pull request. Gates G1–G6 (portable handoff, branching, inspector, browser viewer,
+CI regression and public rehearsal) remain conditional on recorded exit evidence and explicit
+go/no-go approval at each gate. Propose shared Echo interfaces upstream only after
+demonstrating which operations cannot be expressed through the pinned public host. Require
+a second consumer ([RFC 0017](0017-listen-to-a-counterfactual.md)) before stabilizing a
+general format.
 
-The acceptance test is a handoff. A second person receives only the exported file and a
-compatible, independently installed viewer. With the sender offline and no source checkout,
-they reproduce the failure, change the rule, save the child and send it back. The sender
-can verify the relationship without trusting the recipient’s screen recording.
+The acceptance test across the full staged experiment is a handoff. A second person receives
+only the exported file and a compatible, independently installed viewer. With the sender
+offline and no source checkout, they reproduce the failure, change the rule, save the child
+and send it back. The sender can verify the relationship without trusting the recipient’s
+screen recording.
 
-This is a proposal. All new type names, controls, commands and performance targets below
-are design choices. No general process snapshot, arbitrary code hot reload, automatic
-GitHub posting or universal replay guarantee is assumed.
+This is a proposal (`visibility: private` applies to this draft RFC; any G6 external fixture
+or report publication requires separate publication review). All new type names, controls,
+commands and performance targets below are design choices. No general process snapshot,
+arbitrary code hot reload, automatic GitHub posting or universal replay guarantee is assumed.
 
 ## The ninety-second demonstration
 
 | Time | What the developer does | What the system must actually do |
 | --- | --- | --- |
-| 0–15 s | Boost the ball through the wall. Press Report bug. | Seal the run and download a real attachment. Keep the failing state visible. |
+| 0–15 s | Boost the ball through the wall. Press Report bug. | Seal the run (in the browser Wasm viewer or native Desk capture) and download a real attachment. Keep the failing state visible. |
 | 15–30 s | Open that file in a clean viewer on a second machine. | Re-execute from origin without the creator’s cache. Mark the first failing step. |
-| 30–45 s | Drag backward. Select the ball. | Show the old position, boost, candidate position, wall and predicate with their source steps. Fade unrelated animation. |
-| 45–65 s | Delete one comparison in the rule editor. | Evaluate a new rule from the preceding cut. Draw both results on one time axis. |
-| 65–80 s | Sweep back and forth through impact. Create regression test. | Preserve A. Export the child, invariant and reproducible comparison. |
-| 80–90 s | Open the child on a phone. Change the boost. | Produce a third lineage with a different input. Label the changed assumption. |
+| 30–45 s | Drag backward to step 31. Select the ball. | Show the transition from cut 30 (cursor 30, entry 29) into step 31: old position, boost, candidate position, wall and predicate with their source steps. Fade unrelated animation. |
+| 45–65 s | Delete one comparison in the rule editor while inspecting step 31. | Fork from preceding cut 30 (entry 29), commit the rule edit as its own entry 30 in child B, and re-evaluate step 31 (entry 31 in B) under the new rule. Align A and B by step-to-cut index on one time axis. |
+| 65–80 s | Sweep back and forth through impact. Create regression test. | Preserve A. Export child B, invariant and reproducible comparison from the viewer. |
+| 80–90 s | Open child B on a phone. Change the boost for step 31. | Fork grandchild C from B’s post-rule-edit cut (entry 30 in B) as a single input edit on top of B’s rule edit, carrying the transitive `C -> B -> A` support closure. Label the changed assumption. |
 
 No introductory architecture screen. Put **What changed?** next to the playhead.
 Show a vertical contact marker and the numeric gap, with keyboard step, jump to failure,
@@ -77,20 +84,26 @@ matches [Desk’s draft host](../../experiments/echo-draft/Cargo.toml) and the
 
 | Existing evidence | Reuse | Remaining work |
 | --- | --- | --- |
-| [Provenance store](https://github.com/flyingrobots/echo/blob/845b53191fa487233b6e99f51af0c02551cdb06b/crates/warp-core/src/provenance_store.rs) | `ProvenanceService::replay_worldline_state_at` restores a validated base or checkpoint and applies a suffix. `fork` copies an inclusive prefix and rewrites local parent references. | Supply a valid base, retain patches, bind the original parent separately and establish a runnable child host. Copying history alone does not install a different rule. |
+| [Provenance store](https://github.com/flyingrobots/echo/blob/845b53191fa487233b6e99f51af0c02551cdb06b/crates/warp-core/src/provenance_store.rs) | `ProvenanceService::replay_worldline_state_at` restores a validated base or checkpoint and applies a suffix. `fork` copies an inclusive prefix and rewrites local parent references. | Supply a valid base, retain patches, bind the original parent separately and establish a runnable child host. Copying history alone does not install a different rule. At `845b5319`, `TrustedRuntimeHost::fork_local_operation_strand_v1` (`trusted_runtime_host/retained_strands.rs`) hard-codes `tip.worldline_tick` (cannot fork historical entry 29), `WorldlineRuntime::fork_strand` (`coordinator.rs`) has no WAL-writing wrapper on `TrustedRuntimeHost`, and neither `rewrite_entry_for_fork` nor `fork_strand` rewrites `tick_receipt` or migrates `receipt_correlations` onto `child_worldline_id`. |
 | [Checkpoint and fork tests](https://github.com/flyingrobots/echo/blob/845b53191fa487233b6e99f51af0c02551cdb06b/crates/warp-core/tests/checkpoint_fork_tests.rs) | Compare full and checkpoint recovery. Test divergent suffixes with an unchanged original. | The divergence fixture copies a prefix manually. Exercise the actual service and a fresh recipient process. |
 | [Runtime WAL](https://github.com/flyingrobots/echo/blob/845b53191fa487233b6e99f51af0c02551cdb06b/docs/topics/WAL.md) | Distinguish durable acceptance, pending submissions and decided ticks. Use committed evidence for the export boundary. | The documented checkpoint-publication and topology transaction builders are test-only at this revision. Start at genesis. Do not depend on production checkpoint publication. |
 | [Causal anchors](https://github.com/flyingrobots/echo/blob/845b53191fa487233b6e99f51af0c02551cdb06b/crates/warp-core/src/causal_anchor.rs) and [retained reading boundary](https://github.com/flyingrobots/echo/blob/845b53191fa487233b6e99f51af0c02551cdb06b/docs/adr/0020-retained-reading-storage-and-proof-boundary.md) | Name an export basis and its support. Preserve separate byte, reading and commitment identities. | Walk and pin dependencies. Check actual availability in a clean store. An export anchor alone cannot establish source authenticity. |
-| [Receipt history](https://github.com/flyingrobots/echo/blob/845b53191fa487233b6e99f51af0c02551cdb06b/crates/warp-core/src/causal_receipt_history.rs) | Walk bounded pages at a fixed frontier. Carry completeness and obstruction evidence. | Traverse every required page. Unbound or legacy attribution cannot support a complete causal explanation. Add application-level value dependencies. |
+| [Receipt history](https://github.com/flyingrobots/echo/blob/845b53191fa487233b6e99f51af0c02551cdb06b/crates/warp-core/src/causal_receipt_history.rs) | Walk bounded pages at a fixed frontier. Carry completeness and obstruction evidence. | Traverse every required page. Unbound or legacy attribution cannot support a complete causal explanation. Add application-level value dependencies. Note that `CausalReceiptHistory` validates `worldline_id` on receipts, which currently conflicts with unrewritten forked prefixes at `845b5319`. |
 | [Wasm surface](https://github.com/flyingrobots/echo/blob/845b53191fa487233b6e99f51af0c02551cdb06b/crates/warp-wasm/src/lib.rs) | Existing intent dispatch and observations provide host patterns. | Bind a dedicated deterministic simulation and a separate reader. The editor ABI does not supply a game. |
 
-[Desk PR #140](https://github.com/flyingrobots/desk/pull/140) is an open experiment at
-the inspected revision. Its [manifest](https://github.com/flyingrobots/desk/blob/11c8e0613ea1963374afef7108530f318ea0d6ff/experiments/group-chat-graph-model/rust-kernel/src/portable_bundle/bundle_manifest.rs),
-[external policy](https://github.com/flyingrobots/desk/blob/11c8e0613ea1963374afef7108530f318ea0d6ff/experiments/group-chat-graph-model/rust-kernel/src/verifier/trusted_policy.rs) and
-[cold chat re-execution](https://github.com/flyingrobots/desk/blob/11c8e0613ea1963374afef7108530f318ea0d6ff/experiments/group-chat-graph-model/rust-kernel/src/verifier/check_chat_reexec.rs) are the closest precedent.
+[Desk PR #140](https://github.com/flyingrobots/desk/pull/140) (merged into `main` at
+`d93cccd3` with inspected commit `11c8e061` unchanged) provides the closest precedent: its
+[manifest](https://github.com/flyingrobots/desk/blob/11c8e0613ea1963374afef7108530f318ea0d6ff/experiments/group-chat-graph-model/rust-kernel/src/portable_bundle/bundle_manifest.rs),
+[external policy](https://github.com/flyingrobots/desk/blob/11c8e0613ea1963374afef7108530f318ea0d6ff/experiments/group-chat-graph-model/rust-kernel/src/verifier/trusted_policy.rs),
+[cold chat re-execution](https://github.com/flyingrobots/desk/blob/11c8e0613ea1963374afef7108530f318ea0d6ff/experiments/group-chat-graph-model/rust-kernel/src/verifier/check_chat_reexec.rs)
+and portable bundle tests (`portable_bundle_tests.rs`, which already pin that writer
+resumption on a WAL-restored `TrustedRuntimeHost` fails closed with
+`RuntimeError::AdmissionCoverageUnestablished` because
+`WorldlineRuntime::attest_complete_witnessed_submissions` is `pub(crate)`).
 Reuse the separation between envelope, recovery and domain checks. The chat award law,
-participant seeds and director configuration belong to that profile. Keep its existing
-format readable. Do not require that PR to merge or silently extend its schema.
+participant seeds and director configuration belong to that profile. Do not modify or
+silently extend `experiments/group-chat-graph-model`’s chat bundle format;
+`experiments/portable-replay/` is not required to decode PR #140 chat bundles for Gates G0–G6.
 
 ### The cut that can ruin the demo
 
@@ -104,22 +117,33 @@ committed entry per simulation step and no setup entries, the first 30 steps giv
 | Which entry should I pass to fork? | Entry 29 |
 | Which transition should I re-evaluate? | Entry 30, simulation step 31 |
 
-At cursor zero create a fresh genesis instance. Never subtract from zero. Real bootstrap,
-administrative or rejected work can invalidate the one-to-one mapping. Record an explicit
-step-to-cut index and resolve the actual entry from it. Reject a missing cut, wrong line,
+At cursor zero create a fresh genesis instance. Never subtract from zero. An admitted rule
+edit is committed as its own Echo entry immediately after cut 30 (entry 30 in child B,
+shifting simulation step 31 to entry 31 in B, giving 37 committed entries in B vs 36 in A).
+This lets a grandchild C fork from B’s post-rule-edit cut (entry 30 in B) with a single
+input edit while preserving B’s rule edit. Real bootstrap, administrative, rule-edit or
+rejected work invalidates a 1:1 entry-to-step mapping. Record an explicit step-to-cut index,
+resolve the actual entry from it, and align synchronized scrubbing across A, B and C via the
+step-to-cut index rather than raw entry indices. Reject a missing cut, wrong line,
 out-of-range cursor or split transaction. Test empty, first, middle and tip cuts.
 
 ## A falsifiable collision fixture
 
-Simulate the horizontal axis with checked signed integers. Draw a circle of radius 2
+Simulate the horizontal axis with checked signed 64-bit integers (`i64`, transported
+canonically across the Wasm/JS boundary via `BigInt` or exact 64-bit integers rather than
+lossy 53-bit `Number`). Reject arithmetic overflow deterministically with an explicit
+`Arithmetic overflow` status; never wrap or saturate. Draw a circle of radius 2
 at a fixed height. The wall spans x = 108 through 110. Contact from the left occurs at
-center x = 106 and the far contact boundary is 112. The ball starts at x = 10 with
-velocity +3. Advance one logical step per recorded command. Display speed is independent.
+center x = 106 (`near = 106`) and the far contact boundary is 112 (`far = 112`). The ball
+starts at x = 10 with velocity +3. Advance one logical step per recorded command. Display
+speed is independent.
 
 Steps 1–30 coast. At step 31 apply a +11 impulse before integration. Coast through
 step 36. There is one wall and no left boundary. The first version accepts only a
 left-side approach, positive impact velocity and at most one impact per step.
-Apply collision logic only for motion toward the wall from the left. Moving away is free.
+The host-side left-approach guard is `x <= near && v_in > 0` (inclusive of exact contact
+`x == 106`), and the allowed-side invariant is `x <= near` (`x <= 106`). Apply collision
+logic only when `x <= near && v_in > 0`. Moving away is free.
 
 ```diff
 - hit = candidate >= near && candidate <= far
@@ -140,25 +164,39 @@ Exact contact reverses velocity. Use the same integrator in both branches.
 
 The original predicate tests endpoint overlap. A fast ball can finish completely beyond
 the wall. A check for overlap at the final position would miss the same bug. Require that
-the center remains on the allowed side after every step. Independently advance the ball
-one unit at a time, reversing at contact, and compare position and velocity. The oracle
-cannot call the edited predicate. Record the first violation even if the ball later returns.
+the center remains on the allowed side (`x <= near`, i.e., `x <= 106`) after every step.
+Independently advance the ball one unit at a time, checking contact (`pos == near && dir > 0`)
+**both before and after** each unit move so the oracle handles both exact-contact arrivals
+(`x + v == 106`) and exact-contact departures (`x == 106, v > 0`), and compare position and
+velocity. The oracle cannot call the edited predicate. Record the first violation even if
+the ball later returns.
 
-For the bounded arithmetic test enumerate x = 0…105 and incoming displacement 0…32.
-Zero is a stationary control. Of 3,498 pairs, A should disagree on 325 and B on zero.
-Include exact contact, one unit past the far boundary, motion away and invalid arithmetic.
+The initial JavaScript check enumerated `x = 0…105` and incoming displacement `0…32`
+(3,498 pairs: A disagreed on 325, B on 0). Because `x = 106` is a reachable exact-contact
+state, G0 must extend the bounded Rust arithmetic test to `x = 0…106` and incoming
+displacement `0…32` (3,531 pairs, confirming zero disagreements for B and the A disagreement
+count including `x = 106` during G0 execution) and include a two-step exact-contact arrival
+followed by a positive boost (`step 31 boost = +3 -> (106, -6)`, `step 32 boost = +10 ->
+(102, -4)`), alongside one unit past the far boundary, motion away and checked-`i64`
+overflow rejection. Zero is a stationary control.
 This is a deliberately narrow swept collision example. Diagonal trajectories, moving
 walls, multiple contacts and a general physics engine are out of scope.
 
 ### Make the edit real
 
-Build a small typed expression editor for the hit predicate. Accept the three named
-integer values, comparisons, conjunction and parentheses. Parse to a bounded canonical
-syntax tree. Display the normalized edit. Reject unknown identifiers, unsupported syntax
-and excessive depth. Preserve the last good branch with a visible stale marker on error.
-The host contains a fixed audited evaluator. The rule tree is versioned data committed
-to the application state. An admitted edit changes that tree before the next step.
-No uploaded source, dynamic libraries or arbitrary Wasm execute.
+Build a small typed expression editor for the hit predicate. Its v1 grammar accepts only:
+
+- the three named `i64` identifiers `candidate`, `near` and `far` (no integer literals in v1),
+- comparison operators `<`, `<=`, `==`, `!=`, `>=` and `>`,
+- logical conjunction `&&` (no `||` or `!` in v1), and
+- parentheses `(` `)` for grouping.
+
+Parse to a bounded canonical syntax tree. Display the normalized edit. Reject unknown
+identifiers, unsupported syntax and excessive depth. Preserve the last good branch with a
+visible stale marker on error. The host contains a fixed audited evaluator. The rule tree is
+versioned data committed to the application state as its own Echo entry after the cut. An
+admitted edit changes that tree before the next simulation step. No uploaded source, dynamic
+libraries or arbitrary Wasm execute.
 
 This makes changing the predicate a genuine rule intervention without promising Rust
 hot reload. Separately run the candidate product build from genesis in CI. A successful
@@ -208,8 +246,12 @@ new performance, as in [the jam proposal](https://github.com/flyingrobots/desk/p
 
 Propose a single canonical CBOR envelope, `ReplayBundleV1`, with a versioned media
 identifier. Use `.replay.cbor` during the experiment to avoid conflating the file with a
-raw WARP representation. The GitHub adapter may wrap the unchanged bytes in a ZIP for
-attachment. Manual download and attach is sufficient. No GitHub token belongs in the viewer.
+raw WARP representation. The GitHub adapter may wrap the unchanged bytes in a single-entry
+`.zip` for attachment. Both the offline checker and browser viewer accept raw `.replay.cbor`
+files and may directly unwrap a single-entry `.zip`, bounding the **decompressed** CBOR
+payload to the profile limit (8 MiB for the ball demo) and rejecting multi-entry archives,
+nested archives, zip bombs and path traversal. Manual download and attach is sufficient.
+No GitHub token belongs in the viewer.
 
 | Record | Minimum contents |
 | --- | --- |
@@ -219,31 +261,37 @@ attachment. Manual download and attach is sufficient. No GitHub token belongs in
 | Ingress | Ordered commands, nondeterministic observations, admission dispositions and release points |
 | Evidence | Committed WAL material, receipt coordinates, step-to-cut index, patch references where needed and expected per-step semantic values |
 | Explanation | Entity and field IDs, input origins, rule revision, operation IDs, read versions, computed values and write versions |
-| Intervention | Parent bundle ID and exact source cut, child identity, expected old value, typed replacement, change class and suffix input policy |
+| Intervention | Topology discriminant (`parent_continuation` for `A -> B` or `sibling_pair` for common-parent pairs like RFC 0017), immediate parent bundle ID and exact source cut, optional `baseline_suffix_ref` (`original_suffix_id` in `sibling_pair` profiles), child worldline/branch identity (distinct from content-addressed `bundle ID`), optional content-addressed `ParentWitness` (required for **Re-executed branch**), expected old value, typed replacement, change class and suffix input policy |
 | Regression | Scenario interval, invariant identity, expected baseline failure, comparison scope and candidate evidence references |
 | Objects | Typed content IDs, lengths, canonical bytes and transitive references, including actual assets needed for offline replay |
 
 Specify integer field tags, fixed digest domains, lengths, ordering, required fields and
 test vectors before freezing v1. Use the existing Echo identity types where applicable.
 Hash canonical record bodies without self IDs. Derive the bundle ID over the manifest
-including sorted object identities and lengths. Store any external endorsement separately.
-No child ID participates in its own parent. Reject duplicates, ambiguous encodings,
-dangling references, cycles in the dependency index and unknown required features.
+including sorted object identities and lengths (so `Intervention` and its `ParentWitness`
+are bound inside `bundle ID`, while any external endorsement stays separate outside the
+manifest hash). No child ID participates in its own parent. Reject duplicates, ambiguous
+encodings, dangling references, cycles in the dependency index and unknown required features.
 
-A portable child must carry its parent support closure, including enough original material
-to replay A. A thin link to a remote parent is explicitly a dependent reference. The
-receiver can reconstruct a portable export from it only after resolving and checking
-every missing object. The initial viewer ships the approved runtime separately.
-Portability means no sender-local dependencies under a named compatible runtime.
-An unavailable runtime yields inspection only where independently supported.
+A portable child must carry its transitive parent support closure — including enough
+original material to replay every ancestor hop (`B` and `A` for a grandchild `C -> B -> A`).
+Each hop carries one `Intervention` against its immediate parent bundle ID and exact cut.
+A thin link to a remote parent is explicitly a dependent reference. The receiver can
+reconstruct a portable export from it only after resolving and checking every missing object.
+The initial viewer ships the approved runtime separately. Portability means no sender-local
+dependencies under a named compatible runtime. An unavailable runtime yields inspection only
+where independently supported.
 
 ### Trust and disclosure
 
 Treat an attachment as data. The reader accepts only locally installed, allowlisted
-profiles. For the demo cap raw input at 8 MiB, 4,096 objects, depth 32, 256 logical
-steps and 64 predicate nodes. Check lengths before allocation and bound total decoded
-work. Run evaluation in a cancellable worker without filesystem, network, process,
-credential or effect capabilities. Do not fetch missing URLs. Render labels as text.
+profiles. For the ball-demo profile cap raw (and `.zip`-decompressed) input at 8 MiB,
+4,096 objects, depth 32, 256 logical steps and 64 predicate nodes; this 8 MiB cap is a
+ball-demo profile limit rather than a global `ReplayBundleV1` ceiling (allowing audio
+profiles such as RFC 0017 to declare their own bounded limits). Check lengths before
+allocation and bound total decoded work. Run evaluation in a cancellable worker without
+filesystem, network, process, credential or effect capabilities. Do not fetch missing URLs.
+Render labels as text.
 
 The first public fixture contains synthetic state only. Preview the disclosure inventory
 before export. Private adapters exclude credentials, host paths, chat and unrelated
@@ -252,50 +300,85 @@ produce a separately identified synthetic reproduction. Never claim original rep
 a substituted input. A shared link requires a distinct publication action.
 
 A recipient can verify that a supplied run is internally reproducible without knowing
-who captured it. To establish identity with the filed report, obtain an expected digest
-or trusted tip independently of the file, for example from a trusted issue record.
+who captured it. To establish identity with the filed report, supply an expected digest
+or trusted tip independently of the file (via an explicit CLI flag or viewer trust-anchor
+field, for example from a trusted issue record).
 An author-controlled file and matching author-controlled digest alone cannot prove the
 event occurred on a particular machine. Keep source attribution separate from execution.
 
 ## Recipient algorithm
 
-1. Decode within limits, inventory the closure and select compatible local profiles.
-   Compare any external anchor. Keep errors scoped to the affected claims.
+1. Decode within limits (unwrapping a single-entry `.zip` safely if present), inventory the
+   closure and select compatible local profiles. Compare any externally supplied trust
+   anchor. Keep errors scoped to the affected claims.
 2. Restore committed history read-only. Validate frame order, committed boundaries,
    receipt parents and basis. Resolve each displayed cut against its worldline.
-3. Start a second isolated host from the trusted profile and declared genesis. Submit
-   only ingress. Never install the supplied poststates as computed results. Compare
-   each outcome, receipt and root where identities match. Record the first divergence
-   with expected and actual values. An incomplete suffix cannot pass.
+3. Start a second isolated host from the trusted profile and declared genesis. On a
+   same-build replay, initialize the isolated host with the bundle’s declared `WorldlineId`
+   and genesis/basis identity (mirroring PR #140’s `restore_host.rs` pattern) and assert
+   exact outcome, receipt and state-root equality — never minting a fresh `WorldlineId` that
+   silently downgrades same-build verification to projection-only checks. Submit only
+   ingress. Never install the supplied poststates as computed results. Record the first
+   divergence with expected and actual values. An incomplete suffix cannot pass.
 4. Run the independent invariant over every step. A successfully reproduced bug shows
    **Replay matched** and **Wall crossed at step 31** together. This is success for
    reproduction and failure for the application.
-5. For a child, resolve the original parent by its full coordinate. Verify the unchanged
-   prefix and recompute the exact permitted tree edit or input edit. Re-run the suffix
-   and validate its own commitments. Reject any extra edit, even with consistent outputs.
-6. Return structured results for integrity, source binding, reconstruction, execution,
-   explanation coverage, intervention and invariant. Each has a status, reason and first
-   relevant coordinate. Run all independent checks. Mark blocked dependents explicitly.
+5. For a child (or multi-hop grandchild `C -> B -> A`), recursively resolve each immediate
+   parent by its full coordinate and `parent_bundle_id`. For each hop, verify the unchanged
+   prefix (and, for a **Re-executed branch**, validate full prefix ingress, genesis, rule
+   revision and cut commit/state-root coordinates against the manifest-hashed `ParentWitness`
+   rather than cut-30 semantic projection alone), recompute the single permitted tree edit
+   or input edit, re-run the suffix and validate its commitments. Reject any single hop that
+   combines rule and input edits or adds an unpermitted edit, even with consistent outputs.
+6. Return structured results for `integrity`, `source binding`, `reconstruction`,
+   `execution`, `explanation coverage`, `intervention` and `invariant`. Each channel reports
+   a canonical status (`PASS`, `PARTIAL`, `MISMATCH`, `UNVERIFIED`, `BLOCKED`,
+   `NOT_APPLICABLE`), a reason and the first relevant coordinate. Run all independent checks.
+   Mark blocked dependents explicitly.
 
-Compare state under a named projection for different worldlines or builds. The child
-has a different identity and may have a different commit sequence because of the edit.
-Do not demand identical commit hashes across worlds. Compare the prefix in the source
+Compare state under a named canonical-value projection strictly for explicitly declared
+cross-worldline or cross-build comparisons (including native Rust vs Wasm builds from the
+same commit, which are treated as distinct target builds compared on canonical simulation
+values unless bit-for-bit Echo state-root/receipt parity across targets is separately
+measured and claimed). The child has a different identity and commit sequence because of the
+edit. Do not demand identical commit hashes across worlds. Compare the prefix in the source
 coordinate system and compare the child’s rewritten references under the declared mapping.
 Record first input, rule, state and invariant differences separately. A same-build mismatch
 must never be hidden by switching to a weaker projection.
 
 ### Fork mechanics and fallback
 
-First prove whether the current host can continue a prefix copied by the provenance
-service with a coherent inbox, receipts, authority and durable child history. Test cold
-recovery of both lines. Do not mutate a live host’s backing store behind its scheduler.
+On pinned Echo `845b5319` and Desk `main` (`d93cccd3`), four inspectable constraints prevent
+native non-tip durable continuation:
 
-If the public API cannot do that, start a second isolated host at genesis, execute the
-unchanged prefix, compare its semantic projection at the named parent and admit the edit
-before the next simulation action. Seal a parent witness outside the run and label it
-**Re-executed branch**. This is sufficient for the demo. Withhold the claim of a native
-Echo continuation until the host can bind and recover that parent. An upstream request
-should include the smallest failing two-lineage recovery fixture.
+1. `TrustedRuntimeHost::fork_local_operation_strand_v1`
+   (`crates/warp-core/src/trusted_runtime_host/retained_strands.rs`) hard-codes
+   `tip.worldline_tick` and cannot fork historical entry 29 of a 36-entry run.
+2. `WorldlineRuntime::fork_strand` (`crates/warp-core/src/coordinator.rs`) supports non-tip
+   `fork_tick` but has no WAL-writing wrapper on `TrustedRuntimeHost` (calling it through
+   `into_parts()`/`runtime_mut()` bypasses WAL durability).
+3. Merged Desk PR #140 (`portable_bundle_tests.rs`) already pinned that recipient writer
+   resumption on a WAL-restored `TrustedRuntimeHost` fails closed with
+   `RuntimeError::AdmissionCoverageUnestablished` (`WorldlineRuntime::attest_complete_witnessed_submissions`
+   is `pub(crate)`).
+4. `rewrite_entry_for_fork` (`provenance_store.rs`) and `fork_strand` (`coordinator.rs`) do
+   not rewrite `tick_receipt` or migrate `receipt_correlations` onto `child_worldline_id`,
+   conflicting with `CausalReceiptHistory`’s `worldline_id` checks.
+
+Gate G2 therefore baselines on **Re-executed branch** for pinned Echo `845b5319` rather than
+treating native continuation as an open G2 experiment, and records those four constraints as
+the concrete upstream Echo gap checklist (accompanied by the smallest failing two-lineage
+recovery fixture). Do not mutate a live host’s backing store behind its scheduler.
+
+To construct a **Re-executed branch**, start a second isolated host at genesis, replay the
+resolved parent’s declared genesis, rule revision and exact prefix ingress through the named
+cut (never relying on cut-30 semantic-projection equality alone), and admit the edit as its
+own committed entry before the next simulation action. Seal a content-addressed
+`ParentWitness` binding `parent_bundle_id`, `parent_worldline_id`, `parent_cut_entry`,
+`parent_cut_commit_hash`, `parent_cut_state_root` and `prefix_ingress_digest` **inside the
+child’s `Intervention` record and `Manifest` hash** (outside Echo’s native child WAL, not
+outside the bundle’s content-addressed manifest) and label it **Re-executed branch**. Withhold
+the claim of a native Echo continuation until Echo can bind and recover that parent natively.
 
 ### Why did the ball move?
 
@@ -314,7 +397,9 @@ hit = false        x[31] = 114       allowed = false
 Instrument the evaluator to emit this trace and have the reader recompute it. Traverse
 last-writer edges backward from the selected field. Use receipt parents for transaction
 ancestry. A footprint can identify potential interference but cannot explain which
-comparison returned false. Missing field evidence yields **Partial explanation**.
+comparison returned false. Distinguish missing field evidence (**Partial explanation**,
+status `PARTIAL`) from contradictory or tampered explanation values (**Explanation mismatch /
+Tampered**, status `MISMATCH`).
 An unrelated decorative spinner must never enter the slice. Find the earliest failure
 by scanning the bounded trace, since violations need not be monotonic.
 
@@ -322,13 +407,19 @@ by scanning the bounded trace, since violations need not be monotonic.
 
 Export an immutable original fixture, profile, input tape and independently reviewed
 invariant. A generated test references an installed runner and declarative data only.
-CI runs two lanes with fresh state and disabled effects.
+CI runs two lanes with fresh state and disabled effects using a **declarative rule-tree
+baseline** model for the G5 ball fixture:
 
-- **Baseline** must reproduce A, including the expected first failure at step 31.
-  A missing failure, incomplete replay or incompatible build invalidates the fixture.
-- **Candidate** runs the actual candidate from genesis on the unchanged tape. Require
-  full coverage, oracle agreement and zero violations. A changed schema needs an
-  explicit reviewed mapping. Shortening the run or weakening the invariant fails.
+- **Baseline** executes the installed runner against the fixture’s immutable buggy rule tree
+  (stored as declarative data inside the fixture) on the unchanged input tape, proving the
+  fixture and invariant still detect step-31 failure even after the collision fix lands on
+  `main`. Disclose explicitly that this data-level Baseline validates rule-tree regressions
+  rather than arbitrary non-tree Rust code bugs; a schema bump requires explicit reviewed
+  fixture re-anchoring or retirement rather than silent skipping. A missing failure,
+  incomplete replay or incompatible profile invalidates the fixture.
+- **Candidate** runs the actual candidate product build’s compiled default rule from genesis
+  on the unchanged tape. Require full coverage, oracle agreement and zero violations.
+  Shortening the run or weakening the invariant fails.
 
 Emit a comparison receipt binding the original ID, candidate build, input digest,
 invariant version, covered range, first divergence and result. A future Axio adapter
@@ -338,9 +429,9 @@ matrix. A green fixture cannot establish global collision correctness.
 ## The flight handoff
 
 A developer bookmarks a verified cut, selected entity, active invariant, annotations and
-an uncommitted hypothesis. Keep this workspace overlay outside the simulation. A coworker
-can open that exact view offline, reproduce the run and return a child referencing the
-original. Preserve conflicting hypotheses as siblings. Opening the file never merges them.
+an uncommitted hypothesis. **Workspace overlays are deferred post-G6**; when introduced,
+they live in an optional non-simulation sidecar excluded from simulation hashes so opening
+the overlay preserves conflicting hypotheses as siblings and never merges them.
 
 The ball profile supports continuation only at settled step boundaries with an empty
 pending queue. A general resumable profile additionally needs scheduler and timer state,
@@ -353,54 +444,59 @@ an OS process, a model’s hidden state or the sender’s credentials.
 ## Delivery gates
 
 Each gate requires executable evidence. Record the revision, build profile, commands,
-fixture IDs, results and any missing observations. Keep implementation work separate
-from this design decision.
+fixture IDs, results and any missing observations. Implementation code lands in separate
+PRs; this RFC authorizes **Gate G0** first, and advancing past G0 requires recorded exit
+evidence and explicit maintainer authorization for each subsequent gate.
 
 | Gate | Depends on | Exit evidence |
 | --- | --- | --- |
-| G0 · Two runs | None | Headless Rust fixture on the pinned Echo host. Run A, discard the host, re-execute from inputs and change the predicate on a fresh run. Check step 31, all 3,498 oracle cases and the cursor conversion. |
-| G1 · Handoff | G0 | Export from committed evidence. A second process with an empty store and network disabled reproduces A solely from the file and approved runtime. Record every external access. |
-| G2 · Branch | G1 | Child export reopens independently. Parent survives unchanged. Verify the single edit, reject a second change, and report whether native continuation or prefix re-execution worked. |
-| G3 · Inspector | G0 | Recompute the field trace. Click the ball, exclude the spinner and identify the failed comparison. Handle missing evidence honestly. |
-| G4 · Browser | G2, G3 | Native producer and Wasm reader agree on canonical simulation values. Demonstrate synchronized seek, a live expression edit and an unannounced input change on another device. |
-| G5 · Regression | G2 | Original fails, candidate passes and a deliberately reverted candidate fails again. Export the comparison receipt. |
-| G6 · Public rehearsal | G4, G5 | A second person completes the ninety-second sequence from a newly generated report. A returned child verifies offline. Publish measured results before claiming portability. |
+| G0 · Two runs | None | Headless Rust fixture on the pinned Echo host. Run A, discard the host, re-execute from inputs and change the predicate on a fresh run. Check step 31, the extended 3,531-pair oracle matrix (`x = 0…106, d = 0…32`), the two-step exact-contact arrival + positive-boost test, checked-`i64` overflow rejection and cursor conversion. |
+| G1 · Handoff | G0 | Export from committed evidence (including single-entry `.zip` safety bounds). A second process with an empty store, declared `WorldlineId` restoration and network disabled reproduces A solely from the file and approved runtime. Record every external access. |
+| G2 · Branch | G1 | Baselined on **Re-executed branch** for Echo `845b5319` with manifest-hashed `ParentWitness`. Child export reopens independently; parent survives unchanged; verify single edit and 2-hop chained `C -> B -> A` verification; reject single-hop double edits and substituted parents; publish the four-item upstream Echo gap fixture. |
+| G3 · Inspector | G0 | Recompute the field trace headlessly. Query the ball entity via the inspector API, exclude the spinner, identify the failed comparison and distinguish **Partial explanation** (`PARTIAL`) from tampered **Explanation mismatch** (`MISMATCH`). |
+| G4 · Browser | G2, G3 | Native producer and Wasm reader agree on canonical simulation values. Demonstrate pointer-click ball inspection, synchronized step-to-cut seek, a live expression edit, verifiable child-bundle and regression export from the browser/Wasm viewer, and a 2-hop chained boost change (`C -> B -> A`) on another device. |
+| G5 · Regression | G2 | Declarative rule-tree Baseline fails at step 31, compiled Candidate passes, and a G5 calibration run with a deliberately reverted candidate (temporary revert or mutant check, not a permanent failing commit on `main`) fails again. Export the comparison receipt. |
+| G6 · Public rehearsal | G4, G5 | A second person completes the ninety-second sequence from a newly generated report (after separate publication review). A returned child verifies offline. Publish measured results before claiming portability. |
 
 Render cached, validated projections while scrubbing. Never re-execute a network request
 on pointer movement. Key caches by bundle, branch, profile and cut. Cancel obsolete
-evaluations and reject late results by generation. Target a warm seek within one 60 Hz
-frame and a warm branch update under 100 ms at p95 on a named reference laptop. Measure
-100 seeks and 100 edits, excluding no failed samples. Report cold import, peak memory,
-bundle size, browser versions and mobile timings separately. If computation lags, show
-the last verified result and an explicit pending indicator.
+evaluations and reject late results by generation. Measure 100 seeks and 100 edits (excluding
+no failed samples) as non-blocking G6 benchmark targets — aiming for warm seek within one
+60 Hz frame and warm branch update under 100 ms at p95 on a named reference laptop — and
+report cold import, peak memory, bundle size, browser versions and mobile timings separately.
+If computation lags, show the last verified result and an explicit pending indicator.
 
 ### Required negative controls
 
-| Intervention in the test harness | Expected result |
-| --- | --- |
-| Drop an ingress item, duplicate a step or truncate a committed suffix | Incomplete or mismatched execution at the first affected coordinate |
-| Apply recorded patches while disabling the collision rule | Reconstruction may pass. Independent execution must fail. |
-| Fork at entry 30 instead of 29 in the simple fixture | Parent already includes the failing step. Reject the claimed cut. |
-| Substitute a different parent with identical projected values | Parent binding fails even if both pictures match. |
-| Change the boost as well as the predicate and recompute every output | Child is internally consistent. Single-edit verification fails. |
-| Tamper with the explanation alone or omit a receipt page | No complete explanation claim. Preserve independent results. |
-| Remove the renderer, an asset or the external trust anchor | Distinct runtime, closure or attribution status. No silent download. |
-| Replay with mock email, deployment and payment sinks | Zero external effects. A historical grant cannot enable resume. |
-| Seek rapidly while two edits finish in reverse order | Only the latest branch can replace the displayed result. |
-| Freeze the ball, remove the wall or skip the last step to pass CI | Oracle, immutable fixture or coverage check fails. |
+| Intervention in the test harness | Gate | Expected result |
+| --- | --- | --- |
+| Drop an ingress item, duplicate a step or truncate a committed suffix | G0, G1 | Incomplete or mismatched execution at the first affected coordinate |
+| Apply recorded patches while disabling the collision rule | G0, G1 | Reconstruction may pass. Independent execution must fail. |
+| Fork at entry 30 instead of 29 in the simple fixture | G0, G2 | Parent already includes the failing step. Reject the claimed cut. |
+| Substitute a different parent with identical projected values (e.g., distinct prefix boosts reaching `(100, +3)` at cut 30) | G2 | Parent binding fails against `ParentWitness` even if both cut-30 projections match. |
+| Change the boost as well as the predicate in a single hop and recompute every output | G2 | Child is internally consistent. Single-edit verification fails (`C -> B -> A` requires two separate hops). |
+| Tamper with the explanation alone or omit a receipt page | G3 | Distinct statuses: **Explanation mismatch / Tampered** (`MISMATCH`) vs **Partial explanation** (`PARTIAL`). Preserve independent results. |
+| Remove the renderer, an asset or the external trust anchor | G1, G4 | Distinct runtime, closure or attribution status. No silent download. |
+| Replay with mock email, deployment and payment sinks; attempt resume with historical grant | Post-G6 (first side-effecting / resumable profile) | Zero external effects. A historical grant cannot enable resume. Out of scope for the G0–G6 pure-input ball profile. |
+| Seek rapidly while two edits finish in reverse order | G4 | Only the latest branch can replace the displayed result. |
+| Freeze the ball, remove the wall or skip the last step to pass CI | G5 | Oracle, immutable fixture or coverage check fails. |
 
 ### Scope and stopping rules
 
 If a clean second host cannot reproduce A, stop and preserve the earliest divergent
-transition. If native and Wasm execution differ, publish the mismatch and narrow the
-supported runtime matrix. If only playback works, call it playback. No prerecorded choice
-may substitute for a new branch. Keep GitHub automation, hosted sharing, arbitrary Rust
-editing, general-purpose checkpoints and cross-application standardization off the critical path.
+transition. If native and Wasm execution differ on canonical simulation values, publish the
+mismatch and narrow the supported runtime matrix. If only playback works, call it playback.
+No prerecorded choice may substitute for a new branch. Keep GitHub automation, hosted
+sharing, arbitrary Rust editing, general-purpose checkpoints and cross-application
+standardization off the critical path.
 
-Use the [bar-16 jam](https://github.com/flyingrobots/desk/issues/142) as the second
-consumer. Share closure validation, parent binding, intervention accounting and offline
-reporting. Keep audio frames, mixer continuity and listening criteria in the music profile.
-If the two domains cannot share a field without weakening its meaning, keep it local.
+Use the [bar-16 jam](https://github.com/flyingrobots/desk/issues/142)
+([RFC 0017](0017-listen-to-a-counterfactual.md)) as the second consumer. Share closure
+validation, parent binding, intervention accounting (via the `parent_continuation` vs
+`sibling_pair` topology discriminant and optional `baseline_suffix_ref` / `original_suffix_id`)
+and offline reporting. Keep audio frames, mixer continuity, profile-specific size limits and
+listening criteria in the music profile. If the two domains cannot share a field without
+weakening its meaning, keep it local.
 
 ### Colophon
 
