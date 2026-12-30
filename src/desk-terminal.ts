@@ -13,9 +13,31 @@ import { openDraftEngine } from './open-draft-engine.js';
 import { createDeskInputNormalizer, createDeskPasteReader } from './ui/terminal-keys.js';
 import type { TickArtifactSink } from './echo-draft-engine.js';
 import type { AmbientPort } from './node-ambient.js';
+import type { BootPort, DeskSession } from './ports/boot-port.js';
 
 const RESET_MOUSE_TRACKING = '\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l';
 const ENABLE_SGR_BUTTON_TRACKING = '\x1b[?1006h\x1b[?1002h';
+
+export async function runDeskLifecycle(
+  runApp: (ports: BootPort) => Promise<void>,
+  boot: (signal: AbortSignal) => Promise<DeskSession>,
+  cleanup: () => void,
+): Promise<void> {
+  const bootAbort = new AbortController();
+  let pendingBoot: Promise<DeskSession> | undefined;
+  try {
+    await runApp({
+      boot: () => {
+        pendingBoot = boot(bootAbort.signal);
+        return pendingBoot;
+      },
+    });
+  } finally {
+    bootAbort.abort();
+    await pendingBoot?.catch(() => undefined);
+    cleanup();
+  }
+}
 
 export async function runDesk(emitTick: TickArtifactSink): Promise<void> {
   const base = initDefaultContext();
@@ -42,14 +64,17 @@ export async function runDesk(emitTick: TickArtifactSink): Promise<void> {
   let ambient: AmbientPort | undefined;
   const interactive = base.mode === 'interactive';
   if (interactive) base.io.write('\x1b[>1u\x1b[>4;1m');
-  try {
-    await run(createDeskApplication(ctx, { boot: async () => {
+  await runDeskLifecycle(
+    (ports) => run(createDeskApplication(ctx, ports), { ctx, mouse: true, mouseMode: 'drag' }),
+    async (signal) => {
       engine = openDraftEngine(emitTick);
       const [agents, speech, openedAmbient] = await Promise.all([
-        openAgents(undefined, emitTick), openSpeech(), openAmbient(),
+        openAgents(undefined, emitTick, { signal }), openSpeech(), openAmbient(),
       ]);
       ambient = openedAmbient;
-      const flybys = await openFlybyMeshes(agents.profiles.flatMap(p => p.mesh ? [p.mesh] : []));
+      const flybys = signal.aborted
+        ? []
+        : await openFlybyMeshes(agents.profiles.flatMap(p => p.mesh ? [p.mesh] : []));
       return {
         engine,
         readHistory: readParleyHistory,
@@ -62,11 +87,12 @@ export async function runDesk(emitTick: TickArtifactSink): Promise<void> {
         ambient,
         openJim,
       };
-    } }), { ctx, mouse: true, mouseMode: 'drag' });
-  } finally {
-    ambient?.stop();
-    pasteBus.dispose();
-    engine?.dispose();
-    if (interactive) base.io.write('\x1b[?2004l\x1b[<1u\x1b[>4;0m');
-  }
+    },
+    () => {
+      ambient?.stop();
+      pasteBus.dispose();
+      engine?.dispose();
+      if (interactive) base.io.write('\x1b[?2004l\x1b[<1u\x1b[>4;0m');
+    },
+  );
 }

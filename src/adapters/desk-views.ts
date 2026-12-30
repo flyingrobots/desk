@@ -59,6 +59,7 @@ const quitConfirmKeys: InputHandler<KeyMsg, DeskViewAction> = {
 
 const returnConfirmKeys: InputHandler<KeyMsg, DeskViewAction> = {
   handle(msg) {
+    if (msg.ctrl && !msg.alt && !msg.shift && msg.key === 'c') return { type: 'quit-confirm' };
     if (isShellQuitConfirmAccept(msg)) return { type: 'return-title-accept' };
     if (isShellQuitConfirmDismiss(msg)) return { type: 'return-title-dismiss' };
     return undefined;

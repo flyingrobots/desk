@@ -1,7 +1,7 @@
 import type { BijouContext, LayoutNode, Surface } from '@flyingrobots/bijou';
 import {
   activeRuntimeView, compositeSurface, createRuntimeRetainedLayouts, createRuntimeViewStack,
-  isKeyMsg, isPulseMsg, isResizeMsg, popRuntimeView, pushRuntimeView, quit, renderShellQuitOverlay,
+  isKeyMsg, isMouseMsg, isPulseMsg, isResizeMsg, popRuntimeView, pushRuntimeView, quit, renderShellQuitOverlay,
   replaceTopRuntimeView, routeRuntimeInput,
   type App, type Cmd, type CommandPaletteState, type KeyMsg, type Overlay, type RuntimeViewStack, type ViewOutput,
 } from '@flyingrobots/bijou-tui';
@@ -42,7 +42,9 @@ function cosmosEscapeClosesWorkspace(model: CosmosScreenModel): boolean {
     || model.composerProgress > 0
     || model.editorLayer !== undefined
     || model.view !== 'workspace'
-    || model.studio.progress > 0;
+    || model.studio.progress > 0
+    || model.studio.spec.visible
+    || model.focus.active === 'jim';
 }
 
 interface PreludeModel extends OverlayState {
@@ -72,6 +74,10 @@ function isBootReady(msg: DeskMessage): msg is BootReady {
 
 function isBootFailed(msg: DeskMessage): msg is BootFailed {
   return typeof msg === 'object' && msg !== null && 'type' in msg && msg.type === 'boot.failed';
+}
+
+function isPasteMsg(msg: DeskMessage): boolean {
+  return typeof msg === 'object' && msg !== null && 'type' in msg && msg.type === 'terminal.paste';
 }
 
 function bootError(error: unknown): string {
@@ -112,7 +118,10 @@ export function createDeskApplication(
     const stack = placeScreen(model.stack, { id: 'cosmos', screen: 'COSMOS' }, 'REPLACE');
     const views = replaceTopRuntimeView(model.views, cosmosView());
     if (cosmos !== undefined && savedCosmos !== undefined) {
-      if (savedCosmos.settings.ambientMusic) ready.ambient?.start();
+      if (savedCosmos.settings.ambientMusic) {
+        ready.ambient?.start();
+        if (savedCosmos.studio.mix !== undefined) ready.ambient?.setParams(savedCosmos.studio.mix);
+      }
       const restored = savedCosmos.columns === model.columns && savedCosmos.rows === model.rows
         ? savedCosmos
         : { ...savedCosmos, ...cosmos.update({ type: 'resize', columns: model.columns, rows: model.rows }, savedCosmos)[0] };
@@ -176,10 +185,15 @@ export function createDeskApplication(
 
   function openQuitConfirm(model: DeskApplicationModel): DeskApplicationModel {
     if (model.quitConfirm === true) return model;
+    let base: DeskApplicationModel = model;
+    if (base.commands !== undefined) base = closeCommands(base);
+    if (base.screen === 'cosmos' && base.returnTitleConfirm === true) {
+      base = closeReturnConfirm(base);
+    }
     return {
-      ...model,
+      ...base,
       quitConfirm: true,
-      views: pushRuntimeView(model.views, quitConfirmView()),
+      views: pushRuntimeView(base.views, quitConfirmView()),
     };
   }
 
@@ -297,6 +311,11 @@ export function createDeskApplication(
           return [model, []];
         }
       }
+      if (isMouseMsg(msg) || isPasteMsg(msg)) {
+        if (model.screen !== 'cosmos' || activeRuntimeView(model.views)?.kind !== 'cosmos') {
+          return [model, []];
+        }
+      }
       if (model.screen === 'cosmos') {
         if (cosmos === undefined) return [model, []];
         if (isBootReady(msg) || isBootFailed(msg)) return [model, []];
@@ -316,7 +335,9 @@ export function createDeskApplication(
         pendingTitleTime = 0;
         session = msg.session;
         const stack = placeScreen(model.stack, { id: 'title', screen: 'TITLE' }, 'STACK');
-        const views = pushRuntimeView(model.views, titleView());
+        const views = model.quitConfirm === true
+          ? pushRuntimeView(pushRuntimeView(popRuntimeView(model.views).stack, titleView()), quitConfirmView())
+          : pushRuntimeView(model.views, titleView());
         return [{
           screen: 'title',
           stack,
@@ -325,6 +346,7 @@ export function createDeskApplication(
           rows: model.rows,
           elapsed: model.elapsed,
           session: msg.session,
+          ...(model.quitConfirm === true ? { quitConfirm: true } : {}),
         }, []];
       }
       if (isBootFailed(msg) && model.screen === 'boot') {
@@ -339,6 +361,20 @@ export function createDeskApplication(
         const elapsed = model.elapsed + pendingTitleTime;
         pendingTitleTime = 0;
         return [{ ...model, elapsed }, []];
+      }
+      if (model.screen === 'title' && cosmos !== undefined && savedCosmos !== undefined) {
+        if (isBootReady(msg) || isBootFailed(msg)) return [model, []];
+        const [nextSaved, commands] = cosmos.update(msg, savedCosmos);
+        savedCosmos = {
+          ...nextSaved,
+          screen: 'cosmos',
+          stack: savedCosmos.stack,
+          views: savedCosmos.views,
+          commands: undefined,
+          quitConfirm: undefined,
+          returnTitleConfirm: undefined,
+        };
+        return [model, commands];
       }
       return [model, []];
     },

@@ -4,11 +4,11 @@ Desk starts on a boot screen, then an animated contour title screen. Press **Ent
 
 ## Open cosmos
 
-Launch paints a Bijou contour field while Desk loads the engine, agents, speech, and meshes. When boot finishes, the same field stays on the title screen with a rasterized **DESK** wordmark and **Press Enter**. Press `Esc` or `Ctrl+C` on the title screen to open a quit prompt; `Y` or Enter quits, and `N`, `Esc`, or `Q` returns to the title screen. Press `Ctrl+K` to open **Commands**. After Enter, cosmos keeps the controls on this page.
+Launch paints a Bijou contour field while Desk loads the engine, agents, speech, and meshes. When boot finishes, the same field stays on the title screen with a rasterized **DESK** wordmark and **Press Enter**. Press `Esc` or `Ctrl+C` on the title screen to open a quit prompt; `Y` or Enter quits, and `N`, `Esc`, or `q` returns to the title screen. Press `Ctrl+K` to open **Commands**. After Enter, cosmos keeps the controls on this page.
 
 ## Commands
 
-Press `Ctrl+K` to open the Bijou command palette as a modal titled **Commands**. On the title screen it offers **Quit Desk**. In cosmos it offers **Return to title screen** first, then **Quit Desk**. Choose **Return to title screen** to open a confirm dialog; `Y` or Enter leaves cosmos and shows the title screen, and `N`, `Esc`, or `Q` stays in cosmos. Enter on the title screen then restores the workspace. Choose **Quit Desk** to open the quit confirm dialog. `Ctrl+P` still toggles Records in cosmos. Press `Esc` to close the palette without running a command. In idle cosmos, `Esc` opens the same return-to-title confirm dialog. If Records, Settings, the prompt, or another workspace panel is open, `Esc` closes that panel first.
+Press `Ctrl+K` to open the Bijou command palette as a modal titled **Commands**. On the title screen it offers **Quit Desk**. In cosmos it offers **Return to title screen** first, then **Quit Desk**. Choose **Return to title screen** to open a confirm dialog; `Y` or Enter leaves cosmos and shows the title screen, and `N`, `Esc`, or `q` stays in cosmos. Enter on the title screen then restores the workspace. Choose **Quit Desk** to open the quit confirm dialog. `Ctrl+P` still toggles Records in cosmos. Press `Esc` to close the palette without running a command. In idle cosmos, `Esc` opens the same return-to-title confirm dialog. If Records, Settings, the prompt, or another workspace panel is open, `Esc` closes that panel first.
 
 ## Write a draft
 

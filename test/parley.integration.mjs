@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -84,6 +84,58 @@ test('discovery publishes the result schema and invalid arguments emit diagnosti
   assert.equal(records(failure.stderr)[0].code, 'startup.arguments_invalid');
 });
 
+test('CLI applies parsed --engine and --history-days options and rejects invalid option values', async (t) => {
+  // status --engine rust-wasm overrides default echo-wasm even when DESK_ECHO_PILOT is unset/1.
+  const rustOverride = invoke(t, ['status', '--engine', 'rust-wasm'], '1');
+  assert.equal(rustOverride.status, 0, rustOverride.stderr);
+  const [, rustResult] = records(rustOverride.stdout);
+  assert.equal(rustResult.engine, 'rust-wasm');
+
+  if (existsSync(echoBuild)) {
+    const echoOverride = invoke(t, ['status', '--engine', 'echo-wasm'], '0');
+    assert.equal(echoOverride.status, 0, echoOverride.stderr);
+    const [, echoResult] = records(echoOverride.stdout);
+    assert.equal(echoResult.engine, 'echo-wasm');
+  }
+
+  // Invalid --engine emits structured diagnostic JSON Lines and exit 3.
+  const badEngine = invoke(t, ['status', '--engine', 'bogus'], '0');
+  assert.equal(badEngine.status, 3);
+  assert.deepEqual(records(badEngine.stdout), []);
+  assert.equal(records(badEngine.stderr)[0].code, 'startup.arguments_invalid');
+
+  // Invalid --history-days emits structured diagnostic JSON Lines and exit 3.
+  const badDays = invoke(t, ['open', '--history-days', '0'], '0');
+  assert.equal(badDays.status, 3);
+  assert.deepEqual(records(badDays.stdout), []);
+  assert.equal(records(badDays.stderr)[0].code, 'startup.arguments_invalid');
+
+  // open --history-days 3 applies retention of 3 days (pruning a 5-day-old segment).
+  const { deskMain } = await import('../scripts/desk-cli.mjs');
+  const cwd = scratch(t);
+  const historyDir = join(cwd, 'history');
+  mkdirSync(historyDir, { recursive: true });
+  const staleDate = new Date(Date.now() - 5 * 86_400_000).toISOString().slice(0, 10);
+  const staleSegment = join(historyDir, `${staleDate}.jsonl`);
+  writeFileSync(staleSegment, '{}\n', 'utf8');
+
+  const prevInTTY = process.stdin.isTTY;
+  const prevOutTTY = process.stdout.isTTY;
+  const prevCwd = process.cwd();
+  process.stdin.isTTY = true;
+  process.stdout.isTTY = true;
+  process.chdir(cwd);
+  try {
+    const status = await deskMain(['open', '--history-days', '3'], historyDir, async () => {});
+    assert.equal(status, 0);
+  } finally {
+    process.chdir(prevCwd);
+    process.stdin.isTTY = prevInTTY;
+    process.stdout.isTTY = prevOutTTY;
+  }
+  assert.equal(existsSync(staleSegment), false, 'expected --history-days 3 to prune 5-day-old segment');
+});
+
 const expectAvailable = spawnSync('expect', ['-v']).status === 0;
 test('live Desk writes one Parley-vous artifact per Echo commit even after a publication gap', {
   skip: !existsSync(echoBuild) || !expectAvailable,
@@ -113,6 +165,17 @@ test('live Desk writes one Parley-vous artifact per Echo commit even after a pub
       timeout { exit 89 }
       eof { exit 88 }
     }
+    expect {
+      -exact "Press Enter" {}
+      timeout { exit 87 }
+      eof { exit 86 }
+    }
+    send -- "\r"
+    expect {
+      -exact "Chat" {}
+      timeout { exit 85 }
+      eof { exit 84 }
+    }
     send -- "i"
     expect {
       -exact "▏" {}
@@ -133,11 +196,17 @@ test('live Desk writes one Parley-vous artifact per Echo commit even after a pub
     }
     send -- "\003"
     expect {
-      eof {}
+      -exact "Quit" {}
       timeout { exit 98 }
+      eof { exit 99 }
+    }
+    send -- "y"
+    expect {
+      eof {}
+      timeout { exit 100 }
     }
     exit [lindex [wait] 3]
-  `], { cwd, env, encoding: 'utf8', timeout: 15_000 });
+  `], { cwd, env, encoding: 'utf8', timeout: 15_000, maxBuffer: 16 * 1024 * 1024 });
   assert.ifError(child.error);
   assert.equal(child.status, 0, (child.stdout + child.stderr).slice(-1600));
   assert.ok(!child.stdout.includes('desk.echo.tick'), 'protocol records must stay off the screen');
