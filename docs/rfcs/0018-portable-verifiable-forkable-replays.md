@@ -31,7 +31,7 @@ this RFC pull request. Gates G1–G6 (portable handoff, branching, inspector, br
 CI regression and public rehearsal) remain conditional on recorded exit evidence and explicit
 go/no-go approval at each gate. Propose shared Echo interfaces upstream only after
 demonstrating which operations cannot be expressed through the pinned public host. Require
-a second consumer ([RFC 0017](0017-listen-to-a-counterfactual.md)) before stabilizing a
+a second consumer ([RFC 0017](https://github.com/flyingrobots/desk/pull/144)) before stabilizing a
 general format.
 
 The acceptance test across the full staged experiment is a handoff. A second person receives
@@ -165,11 +165,18 @@ Exact contact reverses velocity. Use the same integrator in both branches.
 The original predicate tests endpoint overlap. A fast ball can finish completely beyond
 the wall. A check for overlap at the final position would miss the same bug. Require that
 the center remains on the allowed side (`x <= near`, i.e., `x <= 106`) after every step.
-Independently advance the ball one unit at a time, checking contact (`pos == near && dir > 0`)
-**both before and after** each unit move so the oracle handles both exact-contact arrivals
-(`x + v == 106`) and exact-contact departures (`x == 106, v > 0`), and compare position and
-velocity. The oracle cannot call the edited predicate. Record the first violation even if
-the ball later returns.
+Independently verify position and velocity without calling the edited predicate. Use a
+one-unit-at-a-time stepping oracle — checking contact (`pos == near && dir > 0`) **both
+before and after** each unit move so it handles both exact-contact arrivals (`x + v == 106`)
+and exact-contact departures (`x == 106, v > 0`) — as the bounded G0 calibration reference
+over the test matrix. For runtime verification over arbitrary checked-`i64` / `BigInt`
+inputs (Step 4, browser viewer and CI), run an equivalent `O(1)` independent
+piecewise-linear collision oracle using checked `i64` arithmetic (testing
+`x <= near && v_in > 0 && candidate >= near` with checked reflection `2 * near - candidate`
+and `-v_in`, handling `v_in = i64::MIN` without signed `.abs()` overflow and rejecting
+arithmetic overflow deterministically) that is proven equivalent to the unit-step reference
+across G0’s bounded matrix; never run an unbounded `O(|v_in|)` stepping loop on untrusted
+attachments. Record the first violation even if the ball later returns.
 
 The initial JavaScript check enumerated `x = 0…105` and incoming displacement `0…32`
 (3,498 pairs: A disagreed on 325, B on 0). Because `x = 106` is a reachable exact-contact
@@ -286,9 +293,12 @@ where independently supported.
 
 Treat an attachment as data. The reader accepts only locally installed, allowlisted
 profiles. For the ball-demo profile cap raw (and `.zip`-decompressed) input at 8 MiB,
-4,096 objects, depth 32, 256 logical steps and 64 predicate nodes; this 8 MiB cap is a
-ball-demo profile limit rather than a global `ReplayBundleV1` ceiling (allowing audio
-profiles such as RFC 0017 to declare their own bounded limits). Check lengths before
+4,096 objects, depth 32, 256 logical steps and 64 predicate nodes, and require `O(1)`
+per-step evaluator and oracle work so total decoded work is strictly `O(steps)` even on
+adversarial `i64` inputs (any profile that uses a literal unit-stepping loop at runtime must
+declare and enforce an explicit per-step `|v_in|` magnitude cap before looping); this 8 MiB
+cap is a ball-demo profile limit rather than a global `ReplayBundleV1` ceiling (allowing
+audio profiles such as RFC 0017 to declare their own bounded limits). Check lengths before
 allocation and bound total decoded work. Run evaluation in a cancellable worker without
 filesystem, network, process, credential or effect capabilities. Do not fetch missing URLs.
 Render labels as text.
@@ -325,16 +335,32 @@ event occurred on a particular machine. Keep source attribution separate from ex
    reproduction and failure for the application.
 5. For a child (or multi-hop grandchild `C -> B -> A`), recursively resolve each immediate
    parent by its full coordinate and `parent_bundle_id`. For each hop, verify the unchanged
-   prefix (and, for a **Re-executed branch**, validate full prefix ingress, genesis, rule
-   revision and cut commit/state-root coordinates against the manifest-hashed `ParentWitness`
-   rather than cut-30 semantic projection alone), recompute the single permitted tree edit
-   or input edit, re-run the suffix and validate its commitments. Reject any single hop that
-   combines rule and input edits or adds an unpermitted edit, even with consistent outputs.
+   prefix: for a **Re-executed branch**, separate (a) **manifest and bundle record binding**
+   (valid across both same-build and cross-build native Rust ↔ Wasm verification) —
+   validating that the manifest-hashed `ParentWitness` matches the resolved parent bundle’s
+   declared `parent_bundle_id`, `parent_worldline_id`, `parent_cut_entry`,
+   `parent_cut_commit_hash`, `parent_cut_state_root` and `prefix_ingress_digest`, and
+   replaying the parent’s exact genesis, rule revision and ordered admitted prefix stream
+   through `parent_cut_entry` (never relying on cut-30 semantic projection alone) — from
+   (b) **locally recomputed Echo commit/state-root equality** against `ParentWitness`, which
+   is asserted on same-build replays (and on cross-target replays only once bit-for-bit Echo
+   parity is separately measured and claimed); on explicitly declared cross-build comparisons
+   (such as native Rust vs Wasm before root parity is claimed), assert canonical
+   simulation-value equality across the replayed prefix and suffix while keeping the
+   bundle-recorded `ParentWitness` identity check intact. Recompute the single permitted tree
+   edit or input edit, re-run the suffix and validate its commitments. Reject any single hop
+   that combines rule and input edits or adds an unpermitted edit, even with consistent
+   outputs.
 6. Return structured results for `integrity`, `source binding`, `reconstruction`,
    `execution`, `explanation coverage`, `intervention` and `invariant`. Each channel reports
    a canonical status (`PASS`, `PARTIAL`, `MISMATCH`, `UNVERIFIED`, `BLOCKED`,
-   `NOT_APPLICABLE`), a reason and the first relevant coordinate. Run all independent checks.
-   Mark blocked dependents explicitly.
+   `NOT_APPLICABLE`), a reason and the first relevant coordinate. Map `Arithmetic overflow`
+   and `Input required` to `execution: BLOCKED` (with explicit reason codes), an expected
+   baseline wall crossing on A to `execution: PASS` with `invariant: MISMATCH` (distinguished
+   from an unexpected candidate failure by `Regression`), and an omitted external trust
+   anchor to `source binding: UNVERIFIED` (reserving `NOT_APPLICABLE` for channels
+   inapplicable to the bundle class, such as `intervention` on a root run A). Run all
+   independent checks. Mark blocked dependents explicitly.
 
 Compare state under a named canonical-value projection strictly for explicitly declared
 cross-worldline or cross-build comparisons (including native Rust vs Wasm builds from the
@@ -371,14 +397,20 @@ the concrete upstream Echo gap checklist (accompanied by the smallest failing tw
 recovery fixture). Do not mutate a live host’s backing store behind its scheduler.
 
 To construct a **Re-executed branch**, start a second isolated host at genesis, replay the
-resolved parent’s declared genesis, rule revision and exact prefix ingress through the named
-cut (never relying on cut-30 semantic-projection equality alone), and admit the edit as its
-own committed entry before the next simulation action. Seal a content-addressed
-`ParentWitness` binding `parent_bundle_id`, `parent_worldline_id`, `parent_cut_entry`,
-`parent_cut_commit_hash`, `parent_cut_state_root` and `prefix_ingress_digest` **inside the
-child’s `Intervention` record and `Manifest` hash** (outside Echo’s native child WAL, not
-outside the bundle’s content-addressed manifest) and label it **Re-executed branch**. Withhold
-the claim of a native Echo continuation until Echo can bind and recover that parent natively.
+resolved parent’s declared genesis, initial rule revision and exact ordered admitted prefix
+stream through the named cut (including any mid-prefix committed rule-edit entries, such as
+entry 30 in child B when forking grandchild C, never relying on cut-30 semantic-projection
+equality alone), and then either admit a rule edit as its own committed entry before the next
+simulation action (37 entries in B) or substitute the edited command at the target simulation
+step for an input edit (37 entries in C). Seal a content-addressed `ParentWitness` binding
+the resolved immediate parent bundle’s recorded `parent_bundle_id`, `parent_worldline_id`,
+`parent_cut_entry`, `parent_cut_commit_hash`, `parent_cut_state_root` and
+`prefix_ingress_digest` (covering that complete ordered admitted prefix stream through
+`parent_cut_entry`) **inside the child’s `Intervention` record and `Manifest` hash** (outside
+Echo’s native child WAL, not outside the bundle’s content-addressed manifest) — enabling
+cross-build verifiers to validate parent identity without claiming unmeasured cross-target
+Echo root parity — and label it **Re-executed branch**. Withhold the claim of a native Echo
+continuation until Echo can bind and recover that parent natively.
 
 ### Why did the ball move?
 
@@ -450,7 +482,7 @@ evidence and explicit maintainer authorization for each subsequent gate.
 
 | Gate | Depends on | Exit evidence |
 | --- | --- | --- |
-| G0 · Two runs | None | Headless Rust fixture on the pinned Echo host. Run A, discard the host, re-execute from inputs and change the predicate on a fresh run. Check step 31, the extended 3,531-pair oracle matrix (`x = 0…106, d = 0…32`), the two-step exact-contact arrival + positive-boost test, checked-`i64` overflow rejection and cursor conversion. |
+| G0 · Two runs | None | Headless Rust fixture on the pinned Echo host. Run A, discard the host, re-execute from inputs and change the predicate on a fresh run. Check step 31, the extended 3,531-pair oracle matrix (`x = 0…106, d = 0…32`) confirming equivalence between the unit-step reference and the `O(1)` runtime oracle, the two-step exact-contact arrival + positive-boost test, non-overflowing large-boost (`i64::MAX / 2`) and `v_in = i64::MIN` termination without panic, checked-`i64` overflow rejection and cursor conversion. |
 | G1 · Handoff | G0 | Export from committed evidence (including single-entry `.zip` safety bounds). A second process with an empty store, declared `WorldlineId` restoration and network disabled reproduces A solely from the file and approved runtime. Record every external access. |
 | G2 · Branch | G1 | Baselined on **Re-executed branch** for Echo `845b5319` with manifest-hashed `ParentWitness`. Child export reopens independently; parent survives unchanged; verify single edit and 2-hop chained `C -> B -> A` verification; reject single-hop double edits and substituted parents; publish the four-item upstream Echo gap fixture. |
 | G3 · Inspector | G0 | Recompute the field trace headlessly. Query the ball entity via the inspector API, exclude the spinner, identify the failed comparison and distinguish **Partial explanation** (`PARTIAL`) from tampered **Explanation mismatch** (`MISMATCH`). |
@@ -472,7 +504,7 @@ If computation lags, show the last verified result and an explicit pending indic
 | --- | --- | --- |
 | Drop an ingress item, duplicate a step or truncate a committed suffix | G0, G1 | Incomplete or mismatched execution at the first affected coordinate |
 | Apply recorded patches while disabling the collision rule | G0, G1 | Reconstruction may pass. Independent execution must fail. |
-| Fork at entry 30 instead of 29 in the simple fixture | G0, G2 | Parent already includes the failing step. Reject the claimed cut. |
+| Fork at entry 30 instead of 29 in the simple fixture | G0, G2 | Parent already includes the failing step. Reject the claimed cut (in G0 via cursor-to-entry conversion and cut-precedence checks without requiring native Echo `fork`; in G2 via `ParentWitness` validation). |
 | Substitute a different parent with identical projected values (e.g., distinct prefix boosts reaching `(100, +3)` at cut 30) | G2 | Parent binding fails against `ParentWitness` even if both cut-30 projections match. |
 | Change the boost as well as the predicate in a single hop and recompute every output | G2 | Child is internally consistent. Single-edit verification fails (`C -> B -> A` requires two separate hops). |
 | Tamper with the explanation alone or omit a receipt page | G3 | Distinct statuses: **Explanation mismatch / Tampered** (`MISMATCH`) vs **Partial explanation** (`PARTIAL`). Preserve independent results. |
@@ -491,7 +523,7 @@ sharing, arbitrary Rust editing, general-purpose checkpoints and cross-applicati
 standardization off the critical path.
 
 Use the [bar-16 jam](https://github.com/flyingrobots/desk/issues/142)
-([RFC 0017](0017-listen-to-a-counterfactual.md)) as the second consumer. Share closure
+([RFC 0017](https://github.com/flyingrobots/desk/pull/144)) as the second consumer. Share closure
 validation, parent binding, intervention accounting (via the `parent_continuation` vs
 `sibling_pair` topology discriminant and optional `baseline_suffix_ref` / `original_suffix_id`)
 and offline reporting. Keep audio frames, mixer continuity, profile-specific size limits and
