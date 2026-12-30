@@ -34,8 +34,17 @@ Press `Ctrl+P` to toggle the Parley-vous Records panel next to the workspace. Yo
 
 See [receipts and history](../records/README.md) for the data behind the Records panel.
 
+## Project Echo WARP lifecycle
+
+Desk’s `Project` runtime binds agent-produced WARP attachments directly to Echo’s authoritative worldline WAL through the native `desk-project-host` bridge (`rust/project-host/`), with zero standalone `warp-receipts.jsonl` sidecar.
+
+- **Explicit lifecycle states (`unopened | ready | refused`):** Call `open()` to open and cryptographically verify Echo’s filesystem WAL (`.echo-warp-wal/`) before invoking `attachWarpRevision()`, `readWarpProjection()`, or read-only `echo.warp@1` / `echo.warp.atom@1` lawpack reads. Pre-open calls fail closed with `NotReady` instead of returning an empty tick-0 view.
+- **Corruption invalidation:** If `open()`, `verify()`, or any subsequent read or write detects corrupted Echo WAL or provenance history, the `Project` transitions to `refused`, clears all cached projection state, and blocks both reads and writes until explicit `recover()` succeeds against valid Echo history.
+- **Exclusive writer-head ownership:** Echo’s filesystem WAL holds an exclusive OS writer lease per project root. Competing handles or processes fail closed with `WriterHeadBusy` rather than interleaving conflicting commits.
+- **Compatibility:** Existing `std.files@1` workflows (`read()`, `transact()`, `change()`) remain non-breaking while healthy and fail closed if the handle enters `refused`.
+
 ## Colophon
 
-Updated for group-chat workspace controls and drawer shortcuts on 2026-12-20. Agent-updated documentation; pending human editorial review.
+Updated for Echo-owned Project WARP lifecycle and fail-closed readiness gating on 2026-12-30. Agent-updated documentation; pending human editorial review.
 
 [All Desk guides](../../README.md)
