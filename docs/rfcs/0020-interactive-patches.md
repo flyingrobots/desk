@@ -498,6 +498,8 @@ recommendation without rewriting the old receipt.
 
 ## Axio evaluates the proposal independently
 
+> **Provisional notice ([`flyingrobots/desk#150`](https://github.com/flyingrobots/desk/issues/150)):** The inline evaluator specification in this section is **provisional** historical design input while Axio ratifies the extracted causal-evidence kernel ([`flyingrobots/axio#134`](https://github.com/flyingrobots/axio/issues/134)) and patch acceptance profile ([`flyingrobots/axio#136`](https://github.com/flyingrobots/axio/issues/136)). Axio owns causal evidence evaluation; Desk will replace this inline evaluator text with the pinned consumer amendment in [`flyingrobots/desk#154`](https://github.com/flyingrobots/desk/issues/154) after [`flyingrobots/axio#143`](https://github.com/flyingrobots/axio/issues/143) completes independent G3 corpus replay. The historical RFC 0020 text below (from baseline blob `f670fa46a2bab4b32723f302803f572c97aaf50a`, merged in `4f63396`) is preserved verbatim for migration traceability alongside the [Gate G3 transfer manifest and evidence index](0020-g3-transfer-manifest.md). The interim single-observation summary fallback below is **unavailable for implementation** (see notice immediately preceding it).
+
 Propose `axio.patch.input/1`, `axio.patch.receipt/1`, `axio.patch.error/1` and
 `axio.patch.eval/1` (matching Axio’s `axio.<domain>.receipt/1` convention alongside the
 existing `merge/1` and non-PR `release/1` profiles in `axio-core/src/release.rs`). Reuse
@@ -701,6 +703,8 @@ invariance across serialization orderings of events and parent lists:
     4. Else (every `challenge_id` in scope has zero uncleared and zero contested `Adverse`
        objections and passing required reruns, including an empty challenge set when no
        required challenges exist) → aggregate is **`Met` / `evidence.satisfied`**.
+
+> **Unavailable for implementation ([`flyingrobots/desk#150`](https://github.com/flyingrobots/desk/issues/150)):** Do **not** implement the interim single-observation summary fallback below. Desk must not collapse a causal review history into a frontier-summary vote or ship a fallback verdict in place of Axio’s causal evaluator. This paragraph is retained verbatim solely as historical record from baseline blob `f670fa46a2bab4b32723f302803f572c97aaf50a` until [`flyingrobots/desk#154`](https://github.com/flyingrobots/desk/issues/154) removes it.
 
 (If an interim prototype keeps Axio v1’s single-observation evaluator instead, Desk’s
 trusted review-frontier adapter must aggregate the entire git-warp frontier into one
