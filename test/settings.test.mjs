@@ -142,3 +142,35 @@ test('the Display setting and tilde toggle the same FPS meter', async (t) => {
   assert.equal(runtime.model.settings.fpsVisible, false);
   assert.doesNotMatch(row(runtime.frame, 0), /FPS/u);
 });
+
+test('F2 Agents section lists room agents and per-agent model choices with no Local preview mode', async (t) => {
+  const ctx = initDefaultContext();
+  const engine = { subscribeToDraft: () => ({ dispose() {} }) };
+  const profiles = [
+    { id: 'codex', command: 'codex', args: ['-m', '{model}'], input: 'stdin', models: ['gpt-5', 'gpt-5-mini'] },
+    { id: 'local', command: '', args: [], input: 'stdin', transport: 'openai', models: ['qwen-7b', 'llama-8b'] },
+  ];
+  const runtime = await testRuntime(createDeskApp(ctx, engine, undefined, {
+    profiles,
+    start() { return { dispose() {} }; },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 48);
+  await runtime.press('\x1bOQ');
+  await runtime.pulse(0.25);
+
+  const allText = () => Array.from({ length: 48 }, (_, y) => row(runtime.frame, y)).join('\n');
+  assert.doesNotMatch(allText(), /Local preview/u);
+  assert.doesNotMatch(allText(), /Agent for new prompts/u);
+  assert.match(allText(), /codex, local/u);
+  assert.match(allText(), /@codex model/u);
+  assert.match(allText(), /@local model/u);
+
+  // Navigate down to @codex model (row 12) and @local model (row 13) and cycle both.
+  for (let i = 0; i < 12; i += 1) await runtime.press('\x1b[B');
+  await runtime.press('\x1b[C');
+  assert.equal(runtime.model.settings.modelChoices?.get('codex'), 'gpt-5-mini');
+  await runtime.press('\x1b[B');
+  await runtime.press('\x1b[C');
+  assert.equal(runtime.model.settings.modelChoices?.get('local'), 'llama-8b');
+});

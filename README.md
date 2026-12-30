@@ -14,12 +14,12 @@ It's not *that* bad to get running. The main friction you'll encounter is in wra
 
 ## Try the editor
 
-Once it's running, Desk boots, shows the animated contour title screen, and waits for **Enter**. That opens **cosmos**, the existing workspace. You can then test the prompt without setting up an agent account:
+Once it's running, Desk boots, shows the animated contour title screen, and waits for **Enter**. That opens **cosmos**, the workspace. You can then test the composer even before adding an agent profile:
 
 1. Press `Enter` on the title screen to open cosmos.
 2. Press `i` and type a draft.
 3. Press `Esc` to close the prompt, then `i` again to bring your text back.
-4. Open **F2 → Agents**, select **Local preview**, and press `Enter` in the prompt to test a submission.
+4. Press `Enter` in the prompt to submit your draft. With zero profiles configured, Desk flashes the submitted draft in the workspace; once at least one agent profile is configured in `~/.config/desk/agents.json`, all room agents join the persistent group chat automatically and log turns to `~/.local/state/desk/chat.jsonl`.
 5. Press `Ctrl+C` to open the quit confirm, then `Y` or Enter to quit.
 
 ## Where to go next

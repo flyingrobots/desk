@@ -205,13 +205,13 @@ test('split bracketed paste enters a multiline draft without sending it', async 
   await runtime.settle();
   assert.deepEqual(keys, []);
   assert.equal(runtime.model.text, lines.join('\n'));
-  assert.equal(runtime.model.queuedMessages.length, 0);
+  assert.equal(runtime.model.typingAgent, undefined);
   assert.deepEqual(commands.map(({ type }) => type), ['draft.replace']);
   reader.write('\r');
   assert.deepEqual(keys, ['\r']);
 });
 
-test('Ctrl+X aborts speech and clears pending turns and queued messages', async (t) => {
+test('Ctrl+X aborts speech and cancels pending debounced or typing turns', async (t) => {
   const ctx = initDefaultContext();
   let publishDraft;
   let emitAgent;
@@ -250,16 +250,17 @@ test('Ctrl+X aborts speech and clears pending turns and queued messages', async 
   await runtime.press('i');
   await runtime.press('a');
   await runtime.press('\r');
+  await runtime.pulse(4.5);
   emitAgent({ type: 'agent.ended', response: 'Speaking.' });
   await runtime.settle();
   assert.ok(signal);
+  assert.equal(signal.aborted, false);
+  await runtime.press('\x18');
+  assert.equal(signal.aborted, true);
   await runtime.press('i');
   await runtime.press('b');
   await runtime.press('\r');
-  assert.equal(runtime.model.queuedMessages.length, 1);
   await runtime.press('\x18');
-  assert.equal(signal.aborted, true);
-  assert.equal(runtime.model.queuedMessages.length, 0);
   emitAgent({ type: 'agent.ended', response: 'Late reply.' });
   await runtime.pulse(5);
   assert.equal(runtime.model.flash, undefined);
