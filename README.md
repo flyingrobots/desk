@@ -37,7 +37,7 @@ npm run build
 
 - Every configured profile joins automatically, and OpenAI-compatible (`openai`) profiles without an explicit `models` list query `GET ${baseUrl}/models` on startup.
 - Bidding can send up to the last 15 room messages (including persisted `chat.jsonl` turns) to every configured profile — both on unmentioned prompts and during follow-up bidding after an `@mention`ed reply completes (unless that reply ends with `@earthling` on its own final line).
-- Replying turns receive up to 120,000 characters of `chat.jsonl`, which is shared across projects unless `DESK_CHAT_LOG` is set.
+- Replying turns include recent `chat.jsonl` history (up to 120,000 characters, or the full newest entry if it exceeds that limit on `stdin` and `openai` profiles) and advertise `DESK_CHAT_SEARCH`, which lets a replying agent run up to 2 searches (up to 50 matches each) across the entire `chat.jsonl` log from line 1 to EOF (shared across projects unless `DESK_CHAT_LOG` is set).
 
 Start without profiles to try the editor offline; if you already have a profile file, point `DESK_AGENTS_CONFIG` at a temporary file containing `{"agents":[]}` instead of modifying it.
 
@@ -78,7 +78,7 @@ The first schedule leaves **165 minutes free**. The second is **30 minutes over 
 
 Because I’m trying to get the agents to jam together.
 
-Audio playback in [Synth Studio](docs/topics/sdk-and-lawpacks/README.md) requires macOS with `/usr/bin/afplay` and native player binaries built separately from `npm run build` (`cargo build --locked --release --bin desk-ambient --bin desk-synth --bin desk-jam`); looping a saved track by project path also requires the `std.files` toolchain and an existing `.json` track in the project. Open Synth Studio with `F8` and ask a Kitten to loop a saved track by its project path. Desk reads the revision visible when the turn began. A stopped or failed turn can’t change playback. If you interrupt the bassist, you can hear whether the old groove keeps playing.
+Audio playback in [Synth Studio](docs/topics/sdk-and-lawpacks/README.md) requires macOS with `/usr/bin/afplay` and native player binaries built separately from `npm run build` (`cargo build --locked --release --bin desk-ambient --bin desk-synth --bin desk-jam`); looping a saved track by project path also requires the [`std.files`](docs/topics/projects/README.md#prepare-the-local-toolchain) toolchain and an existing `.json` track in the project. Open Synth Studio with `F8` and ask a Kitten to loop a saved track by its project path. Desk reads the revision visible when the turn began. A stopped or failed turn can’t change playback. If you interrupt the bassist, you can hear whether the old groove keeps playing.
 
 Here’s [an experiment I want to build](https://github.com/flyingrobots/desk/issues/142). At bar 16, the drummer drops out. Rewind to that moment, keep the drummer playing this time, and let the rest of the band respond. Keep both performances. Start listening at bar 15.
 
@@ -88,7 +88,7 @@ Here’s [an experiment I want to build](https://github.com/flyingrobots/desk/is
 
 Desk is an **instrumented studio for deterministic collaboration with nondeterministic participants**. The models can surprise you. You can still check which project revision a change started from and what Desk committed.
 
-Press `Ctrl+P` to open Records. For Echo draft and project commits, [Parley-vous receipts](docs/topics/records/README.md) write `desk.echo.tick@1.0.0` records with commit IDs, state roots and worldline ticks while omitting draft and project text. Those Parley-vous records are distinct from the per-project `tick.json` files under `projects/<project>` on the project shelf (which store file attachment data) and from the separate chat log.
+Press `Ctrl+P` to open Records. For Echo draft and project commits, [Parley-vous receipts](docs/topics/records/README.md) write `desk.echo.tick@1.0.0` records with commit IDs, state roots and worldline ticks while omitting draft and project text. Those Parley-vous records are distinct from the per-project `tick.json` files under `projects/<project>` on the local pure-tools shelf (which store file attachment data) and from the separate chat log.
 
 ## Where to go next
 
