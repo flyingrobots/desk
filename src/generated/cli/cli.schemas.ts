@@ -98,18 +98,104 @@ export const resultSchemas: readonly ResultSchemaEntry[] = [
     version: "1.0.0",
     rootType: "DeskEchoTick",
     schema: {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://flyingrobots.dev/desk/schemas/desk.echo.tick/1.0.0",
       "type": "object",
-      "additionalProperties": false,
+      "required": [
+        "event",
+        "posture",
+        "commitId",
+        "stateRootBefore",
+        "stateRootAfter",
+        "worldlineTickAfter",
+        "basisDigestBefore",
+        "basisDigestAfter",
+        "basisTickBefore",
+        "startByte",
+        "endByte",
+        "insertedBytes",
+        "_schema",
+        "t",
+        "seq",
+        "run"
+      ],
       "properties": {
         "event": {
-          "type": "string"
+          "const": "result"
+        },
+        "posture": {
+          "const": "committed"
+        },
+        "commitId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "stateRootBefore": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "stateRootAfter": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "worldlineTickAfter": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "basisDigestBefore": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "basisDigestAfter": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "basisTickBefore": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,19})$"
+        },
+        "startByte": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "endByte": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "insertedBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "_schema": {
+          "type": "object",
+          "required": [
+            "id",
+            "version"
+          ],
+          "properties": {
+            "id": {
+              "const": "desk.echo.tick"
+            },
+            "version": {
+              "const": "1.0.0"
+            }
+          },
+          "additionalProperties": false
+        },
+        "t": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "run": {
+          "type": "string",
+          "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
         }
       },
-      "required": [
-        "event"
-      ],
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "title": "DeskEchoTick"
+      "additionalProperties": false
     },
   },
   {
@@ -117,22 +203,57 @@ export const resultSchemas: readonly ResultSchemaEntry[] = [
     version: "1.0.0",
     rootType: "DeskEngineStatus",
     schema: {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://flyingrobots.dev/desk/schemas/desk.engine.status/1.0.0",
       "type": "object",
-      "additionalProperties": false,
+      "required": [
+        "event",
+        "engine",
+        "_schema",
+        "t",
+        "seq",
+        "run"
+      ],
       "properties": {
-        "engine": {
-          "type": "string"
-        },
         "event": {
-          "type": "string"
+          "const": "result"
+        },
+        "engine": {
+          "enum": [
+            "rust-wasm",
+            "echo-wasm"
+          ]
+        },
+        "_schema": {
+          "type": "object",
+          "required": [
+            "id",
+            "version"
+          ],
+          "properties": {
+            "id": {
+              "const": "desk.engine.status"
+            },
+            "version": {
+              "const": "1.0.0"
+            }
+          },
+          "additionalProperties": false
+        },
+        "t": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "run": {
+          "type": "string",
+          "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
         }
       },
-      "required": [
-        "engine",
-        "event"
-      ],
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "title": "DeskEngineStatus"
+      "additionalProperties": false
     },
   },
 ];

@@ -34,17 +34,18 @@ interface OverlayState {
 }
 
 function cosmosEscapeClosesWorkspace(model: CosmosScreenModel): boolean {
-  return model.settings.open
-    || model.history.open
-    || model.chat.open
-    || model.project.open
-    || model.palette !== undefined
-    || model.composerProgress > 0
-    || model.editorLayer !== undefined
-    || model.view !== 'workspace'
-    || model.studio.progress > 0
-    || model.studio.spec.visible
-    || model.focus.active === 'jim';
+  const active = model.focus.active;
+  if (active === 'jim') return true;
+  if (active === 'settings' && model.settings.open) return true;
+  if (active === 'palette' && model.palette !== undefined) return true;
+  if (active === 'chat' && model.chat.open) return true;
+  if (active === 'history' && model.history.open) return true;
+  if (active === 'studio' && model.studio.spec.visible) return true;
+  if (model.view === 'theme-playground') return true;
+  if (model.view === 'agent-output' && model.editorLayer === undefined) return true;
+  if (model.editorLayer !== undefined) return true;
+  if (active === 'main' && model.project.open) return true;
+  return false;
 }
 
 interface PreludeModel extends OverlayState {
@@ -118,13 +119,20 @@ export function createDeskApplication(
     const stack = placeScreen(model.stack, { id: 'cosmos', screen: 'COSMOS' }, 'REPLACE');
     const views = replaceTopRuntimeView(model.views, cosmosView());
     if (cosmos !== undefined && savedCosmos !== undefined) {
-      if (savedCosmos.settings.ambientMusic) {
-        ready.ambient?.start();
-        if (savedCosmos.studio.mix !== undefined) ready.ambient?.setParams(savedCosmos.studio.mix);
-      }
-      const restored = savedCosmos.columns === model.columns && savedCosmos.rows === model.rows
-        ? savedCosmos
-        : { ...savedCosmos, ...cosmos.update({ type: 'resize', columns: model.columns, rows: model.rows }, savedCosmos)[0] };
+      const [resumed] = cosmos.update({ type: 'cosmos.resume' }, savedCosmos);
+      const resumedScreen: CosmosScreenModel = {
+        ...savedCosmos,
+        ...resumed,
+        screen: 'cosmos',
+        stack,
+        views,
+        commands: undefined,
+        quitConfirm: undefined,
+        returnTitleConfirm: undefined,
+      };
+      const restored = resumedScreen.columns === model.columns && resumedScreen.rows === model.rows
+        ? resumedScreen
+        : { ...resumedScreen, ...cosmos.update({ type: 'resize', columns: model.columns, rows: model.rows }, resumedScreen)[0] };
       savedCosmos = undefined;
       return [{ ...restored, screen: 'cosmos', stack, views, commands: undefined, quitConfirm: undefined, returnTitleConfirm: undefined }, []];
     }
@@ -150,8 +158,15 @@ export function createDeskApplication(
   }
 
   function returnToTitle(model: CosmosScreenModel): PreludeModel {
-    savedCosmos = { ...model, commands: undefined, quitConfirm: undefined, returnTitleConfirm: undefined };
-    session?.ambient?.stop();
+    const suspended = cosmos === undefined ? model : cosmos.update({ type: 'cosmos.suspend' }, model)[0];
+    savedCosmos = {
+      ...model,
+      ...suspended,
+      screen: 'cosmos',
+      commands: undefined,
+      quitConfirm: undefined,
+      returnTitleConfirm: undefined,
+    };
     pendingTitleTime = 0;
     return {
       screen: 'title',
@@ -251,7 +266,7 @@ export function createDeskApplication(
         return model.screen === 'cosmos' ? [closeReturnConfirm(model), []] : [model, []];
       case 'palette-key': {
         if (model.commands === undefined) return [model, []];
-        if (action.key.ctrl && !action.key.alt && action.key.key === 'c') {
+        if (action.key.ctrl && !action.key.alt && !action.key.shift && action.key.key === 'c') {
           return [openQuitConfirm(closeCommands(model)), []];
         }
         const updated = updateDeskCommands(model.commands, action.key);
@@ -357,10 +372,26 @@ export function createDeskApplication(
       }
       if (isPulseMsg(msg)) {
         pendingTitleTime += Math.min(msg.dt, 0.12);
-        if (pendingTitleTime < TITLE_FRAME_SECONDS) return [model, []];
-        const elapsed = model.elapsed + pendingTitleTime;
-        pendingTitleTime = 0;
-        return [{ ...model, elapsed }, []];
+        let nextModel: PreludeModel = model;
+        if (pendingTitleTime >= TITLE_FRAME_SECONDS) {
+          const elapsed = model.elapsed + pendingTitleTime;
+          pendingTitleTime = 0;
+          nextModel = { ...model, elapsed };
+        }
+        if (model.screen === 'title' && cosmos !== undefined && savedCosmos !== undefined) {
+          const [nextSaved, bgCommands] = cosmos.update({ type: 'cosmos.background_tick', dt: msg.dt }, savedCosmos);
+          savedCosmos = {
+            ...nextSaved,
+            screen: 'cosmos',
+            stack: savedCosmos.stack,
+            views: savedCosmos.views,
+            commands: undefined,
+            quitConfirm: undefined,
+            returnTitleConfirm: undefined,
+          };
+          return [nextModel, bgCommands];
+        }
+        return [nextModel, []];
       }
       if (model.screen === 'title' && cosmos !== undefined && savedCosmos !== undefined) {
         if (isBootReady(msg) || isBootFailed(msg)) return [model, []];

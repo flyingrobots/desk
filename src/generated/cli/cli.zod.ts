@@ -11,13 +11,43 @@ export const StatusArgsSchema = z.strictObject({
   engine: z.string().exactOptional(),
 });
 
+const parleyRunIdSchema = z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+const hex64Schema = z.string().regex(/^[0-9a-f]{64}$/);
+const uint64StringSchema = z.string().regex(/^(0|[1-9][0-9]{0,19})$/);
+const nonNegativeIntSchema = z.number().int().min(0);
+
 export const DeskEchoTickSchema = z.strictObject({
-  event: z.string(),
+  event: z.literal("result"),
+  posture: z.literal("committed"),
+  commitId: hex64Schema,
+  stateRootBefore: hex64Schema,
+  stateRootAfter: hex64Schema,
+  worldlineTickAfter: uint64StringSchema,
+  basisDigestBefore: hex64Schema,
+  basisDigestAfter: hex64Schema,
+  basisTickBefore: uint64StringSchema,
+  startByte: nonNegativeIntSchema,
+  endByte: nonNegativeIntSchema,
+  insertedBytes: nonNegativeIntSchema,
+  _schema: z.strictObject({
+    id: z.literal("desk.echo.tick"),
+    version: z.literal("1.0.0"),
+  }),
+  t: nonNegativeIntSchema,
+  seq: nonNegativeIntSchema,
+  run: parleyRunIdSchema,
 });
 
 export const DeskEngineStatusSchema = z.strictObject({
-  engine: z.string(),
-  event: z.string(),
+  event: z.literal("result"),
+  engine: z.enum(["rust-wasm", "echo-wasm"]),
+  _schema: z.strictObject({
+    id: z.literal("desk.engine.status"),
+    version: z.literal("1.0.0"),
+  }),
+  t: nonNegativeIntSchema,
+  seq: nonNegativeIntSchema,
+  run: parleyRunIdSchema,
 });
 
 export const commandArgSchemas = {

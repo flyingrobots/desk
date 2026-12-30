@@ -8,7 +8,7 @@ Launch paints a Bijou contour field while Desk loads the engine, agents, speech,
 
 ## Commands
 
-Press `Ctrl+K` to open the Bijou command palette as a modal titled **Commands**. On the title screen it offers **Quit Desk**. In cosmos it offers **Return to title screen** first, then **Quit Desk**. Choose **Return to title screen** to open a confirm dialog; `Y` or Enter leaves cosmos and shows the title screen, and `N`, `Esc`, or `q` stays in cosmos. Enter on the title screen then restores the workspace. Choose **Quit Desk** to open the quit confirm dialog. `Ctrl+P` still toggles Records in cosmos. Press `Esc` to close the palette without running a command. In idle cosmos, `Esc` opens the same return-to-title confirm dialog. If Records, Settings, the prompt, or another workspace panel is open, `Esc` closes that panel first.
+Press `Ctrl+K` to open the Bijou command palette as a modal titled **Commands**. On the title screen it offers **Quit Desk**. In cosmos it offers **Return to title screen** first, then **Quit Desk**. Choose **Return to title screen** to open a confirm dialog; `Y` or Enter leaves cosmos and shows the title screen, and `N`, `Esc`, or `q` stays in cosmos. Enter on the title screen then restores the workspace. Choose **Quit Desk** to open the quit confirm dialog. `Ctrl+P` still toggles Records in cosmos. Press `Esc` to close the palette without running a command. In idle cosmos, `Esc` opens the same return-to-title confirm dialog. If the prompt, a focused panel, an alternate view, or the project drawer is open, `Esc` closes it first.
 
 ## Write a draft
 

@@ -9,12 +9,37 @@ export interface StatusArgs {
 }
 
 export interface DeskEchoTick {
-  readonly event: string;
+  readonly event: "result";
+  readonly posture: "committed";
+  readonly commitId: string;
+  readonly stateRootBefore: string;
+  readonly stateRootAfter: string;
+  readonly worldlineTickAfter: string;
+  readonly basisDigestBefore: string;
+  readonly basisDigestAfter: string;
+  readonly basisTickBefore: string;
+  readonly startByte: number;
+  readonly endByte: number;
+  readonly insertedBytes: number;
+  readonly _schema: {
+    readonly id: "desk.echo.tick";
+    readonly version: "1.0.0";
+  };
+  readonly t: number;
+  readonly seq: number;
+  readonly run: string;
 }
 
 export interface DeskEngineStatus {
-  readonly engine: string;
-  readonly event: string;
+  readonly event: "result";
+  readonly engine: "rust-wasm" | "echo-wasm";
+  readonly _schema: {
+    readonly id: "desk.engine.status";
+    readonly version: "1.0.0";
+  };
+  readonly t: number;
+  readonly seq: number;
+  readonly run: string;
 }
 
 export type CliArgs =

@@ -65,23 +65,56 @@ test('status checks the Echo/Wasm engine', { skip: !existsSync(echoBuild) }, (t)
   verifyStatus(t, 'echo-wasm', '1');
 });
 
-test('discovery publishes the result schema and invalid arguments emit diagnostic JSON Lines', (t) => {
+test('discovery publishes the result schema, supported flags, and diagnostic JSON Lines on invalid args', (t) => {
   for (const args of [['status', '--help'], ['--schema']]) {
     const discovery = invoke(t, args);
     assert.equal(discovery.status, 0, discovery.stderr);
     assert.deepEqual(records(discovery.stderr), []);
     assert.ok(records(discovery.stdout).some((record) => record.event === 'schema'
       && Object.values(record).some((value) => value?.$id === resultSchema.$id)));
+    assert.match(discovery.stdout, /--engine/u, `${args.join(' ')} must mention --engine`);
   }
+  const fullSchema = invoke(t, ['--schema']);
+  assert.match(fullSchema.stdout, /--history-days/u, '--schema must mention --history-days');
+
   const openHelp = invoke(t, ['open', '--help']);
   assert.equal(openHelp.status, 0, openHelp.stderr);
   assert.ok(records(openHelp.stdout).some((record) => record.event === 'schema'
     && Object.values(record).some((value) => value?.$id === tickSchema.$id)));
+  assert.match(openHelp.stdout, /--history-days/u, 'open --help must mention --history-days');
 
   const failure = invoke(t, ['status', 'unexpected']);
   assert.equal(failure.status, 3);
   assert.deepEqual(records(failure.stdout), []);
   assert.equal(records(failure.stderr)[0].code, 'startup.arguments_invalid');
+});
+
+test('--version prints the Desk version cleanly across CLI and deskMain including --human', async (t) => {
+  for (const args of [['--version'], ['--version', '--human']]) {
+    const child = invoke(t, args);
+    assert.equal(child.status, 0, `${args.join(' ')} stderr: ${child.stderr}`);
+    assert.equal(child.stdout, '0.1.0\n');
+    assert.equal(child.stderr, '');
+  }
+
+  const { deskMain } = await import('../scripts/desk-cli.mjs');
+  const cwd = scratch(t);
+  const historyDir = join(cwd, 'history');
+  mkdirSync(historyDir, { recursive: true });
+  let captured = '';
+  const origWrite = process.stdout.write.bind(process.stdout);
+  process.stdout.write = (chunk, ...rest) => {
+    captured += String(chunk);
+    return true;
+  };
+  let status;
+  try {
+    status = await deskMain(['--version'], historyDir, async () => {});
+  } finally {
+    process.stdout.write = origWrite;
+  }
+  assert.equal(status, 0);
+  assert.equal(captured, '0.1.0\n');
 });
 
 test('CLI applies parsed --engine and --history-days options and rejects invalid option values', async (t) => {
@@ -96,6 +129,42 @@ test('CLI applies parsed --engine and --history-days options and rejects invalid
     assert.equal(echoOverride.status, 0, echoOverride.stderr);
     const [, echoResult] = records(echoOverride.stdout);
     assert.equal(echoResult.engine, 'echo-wasm');
+  }
+
+  // Verify the selected engine is forwarded to the engine opener, not just echoed in the result record.
+  {
+    const { deskMain } = await import('../scripts/desk-cli.mjs');
+    const cwd = scratch(t);
+    const historyDir = join(cwd, 'engine-spy-history');
+    mkdirSync(historyDir, { recursive: true });
+    const prevPilot = process.env.DESK_ECHO_PILOT;
+    const prevCwd = process.cwd();
+    const origWrite = process.stdout.write.bind(process.stdout);
+    process.stdout.write = () => true;
+    process.chdir(cwd);
+    try {
+      const opened = [];
+      const spyOpen = (emitTick, engineKind) => {
+        opened.push(engineKind);
+        return openDraftEngine(emitTick, engineKind);
+      };
+
+      process.env.DESK_ECHO_PILOT = '1';
+      assert.equal(await deskMain(['status', '--engine', 'rust-wasm'], historyDir, async () => {}, spyOpen), 0);
+
+      if (existsSync(echoBuild)) {
+        process.env.DESK_ECHO_PILOT = '0';
+        assert.equal(await deskMain(['status', '--engine', 'echo-wasm'], historyDir, async () => {}, spyOpen), 0);
+        assert.deepEqual(opened, ['rust-wasm', 'echo-wasm']);
+      } else {
+        assert.deepEqual(opened, ['rust-wasm']);
+      }
+    } finally {
+      process.stdout.write = origWrite;
+      process.chdir(prevCwd);
+      if (prevPilot === undefined) delete process.env.DESK_ECHO_PILOT;
+      else process.env.DESK_ECHO_PILOT = prevPilot;
+    }
   }
 
   // Invalid --engine emits structured diagnostic JSON Lines and exit 3.

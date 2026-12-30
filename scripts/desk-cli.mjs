@@ -18,12 +18,12 @@ const tool = defineTool({
   version: '0.1.0',
   commands: {
     open: {
-      intent: 'Open Desk and record committed Echo ticks in shared history',
+      intent: 'Open Desk and record committed Echo ticks in shared history (options: --history-days <1..36500>)',
       effects: { reads: ['Desk Wasm bindings and module', 'terminal input'], writes: ['terminal display'], network: false, idempotent: false },
       emits: [{ ...tickType, schema: tickSchema }],
     },
     status: {
-      intent: 'Check that the selected Desk engine opens and supplies its initial draft',
+      intent: 'Check that the selected Desk engine opens and supplies its initial draft (options: --engine <echo-wasm|rust-wasm>)',
       effects: { reads: ['Desk Wasm bindings and module'], writes: [], network: false, idempotent: true },
       emits: [{ ...resultType, schema }],
     },
@@ -49,7 +49,7 @@ function splitParleyArgs(rawArgs) {
   return { hasDiscovery, deskTokens };
 }
 
-export async function deskMain(args, dir, runDesk) {
+export async function deskMain(args, dir, runDesk, openEngine) {
   const { hasDiscovery, deskTokens } = splitParleyArgs(args);
   let parsed;
   let optionError;
@@ -59,6 +59,10 @@ export async function deskMain(args, dir, runDesk) {
   if (!hasDiscovery) {
     const { parseDeskCli } = await import('../dist/cli/parse-desk-cli.js');
     parsed = parseDeskCli(deskTokens);
+    if (parsed.ok && parsed.value.kind === 'version' && !args.includes('--')) {
+      process.stdout.write(`${parsed.value.version}\n`);
+      return 0;
+    }
     if (parsed.ok && parsed.value.kind === 'command') {
       const { command, args: parsedArgs } = parsed.value.invocation;
       if (command === 'status' && parsedArgs.engine !== undefined) {
@@ -101,8 +105,8 @@ export async function deskMain(args, dir, runDesk) {
         return;
       }
 
-      const { openDraftEngine } = await import('../dist/open-draft-engine.js');
-      const engine = openDraftEngine(undefined, engineName);
+      const open = openEngine ?? (await import('../dist/open-draft-engine.js')).openDraftEngine;
+      const engine = open(undefined, engineName);
       try {
         let receivedDraft = false;
         const subscription = engine.subscribeToDraft(() => { receivedDraft = true; });
@@ -159,23 +163,9 @@ export async function deskMain(args, dir, runDesk) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { historyDirectory } = await import('../dist/parley-history.js');
   const rawArgs = process.argv.slice(2);
-  if (rawArgs.length === 1 && rawArgs[0] === '--version') {
-    const { parseDeskCli } = await import('../dist/cli/parse-desk-cli.js');
-    const parsed = parseDeskCli(rawArgs);
-    if (parsed.ok && parsed.value.kind === 'version') {
-      process.stdout.write(`${parsed.value.version}\n`);
-      process.exitCode = 0;
-    } else {
-      process.exitCode = await deskMain(rawArgs, historyDirectory(), async emitTick => {
-        const { runDesk } = await import('../dist/desk-terminal.js');
-        await runDesk(emitTick);
-      });
-    }
-  } else {
-    const args = rawArgs.length > 0 ? rawArgs : ['status'];
-    process.exitCode = await deskMain(args, historyDirectory(), async emitTick => {
-      const { runDesk } = await import('../dist/desk-terminal.js');
-      await runDesk(emitTick);
-    });
-  }
+  const args = rawArgs.length > 0 ? rawArgs : ['status'];
+  process.exitCode = await deskMain(args, historyDirectory(), async emitTick => {
+    const { runDesk } = await import('../dist/desk-terminal.js');
+    await runDesk(emitTick);
+  });
 }

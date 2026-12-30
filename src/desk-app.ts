@@ -67,6 +67,9 @@ type FloorEvent =
 
 type Message =
   | EditorEvent
+  | { type: 'cosmos.suspend' }
+  | { type: 'cosmos.resume' }
+  | { type: 'cosmos.background_tick'; readonly dt: number }
   | { type: 'studio.track_ended'; error?: string | undefined; restoreAmbient?: boolean | undefined; restoreTrackName?: string | undefined }
   | { type: 'studio.ambient_ended'; error: string }
   | { type: 'project.snapshot'; saving?: boolean; state?: ProjectState; error?: string }
@@ -161,6 +164,7 @@ export function createCosmosRuntime(
   let pendingStarTime = 0;
   let speechService = speech;
   let speechLifetime = new AbortController();
+  let audioSuspended = false;
   let activeToolGeneration = 0;
   let nextSpeechId = 0;
   let activeToolAgent: ReturnType<Agents['start']> | undefined;
@@ -513,11 +517,13 @@ export function createCosmosRuntime(
     }
     let studio = model.studio;
     if (settings.ambientMusic !== model.settings.ambientMusic) {
-      if (settings.ambientMusic) {
-        ambient?.start();
-        if (studio.mix) ambient?.setParams(studio.mix);
-      } else {
-        ambient?.stop();
+      if (!audioSuspended) {
+        if (settings.ambientMusic) {
+          ambient?.start();
+          if (studio.mix) ambient?.setParams(studio.mix);
+        } else {
+          ambient?.stop();
+        }
       }
       if (studio.customTrackPlaying) {
         studio = clearCustomTrack(studio);
@@ -748,7 +754,8 @@ export function createCosmosRuntime(
     const service = speechService;
     const speechId = ++nextSpeechId;
     const commands: Cmd<Message>[] = [];
-    if (flash !== undefined && engineName !== undefined && service !== undefined) {
+    const speechCmdLaunched = !audioSuspended && flash !== undefined && engineName !== undefined && service !== undefined;
+    if (speechCmdLaunched) {
       commands.push((emit) => {
         void service.speak(`desk-${speakerId}`, plainSpeech(msg.spoken ?? response), engineName, speechLifetime.signal,
           (level, progress) => emit({ type: 'speech.level', id: speechId, level, progress }),
@@ -775,24 +782,26 @@ export function createCosmosRuntime(
       switch (action.type) {
         case 'synth.stop':
           pendingTrack = undefined;
-          ambient?.stopTrack?.();
+          if (!audioSuspended) ambient?.stopTrack?.();
           if (nextStudio.customTrackPlaying) nextStudio = clearCustomTrack(nextStudio);
           break;
         case 'ambient.stop':
           pendingTrack = undefined;
-          ambient?.stop();
+          if (!audioSuspended) ambient?.stop();
           if (nextSettings.ambientMusic !== undefined) nextSettings = { ...nextSettings, ambientMusic: false };
           if (nextStudio.customTrackPlaying) nextStudio = clearCustomTrack(nextStudio);
           break;
         case 'ambient.start':
           pendingTrack = undefined;
-          ambient?.start();
-          if (nextStudio.mix) ambient?.setParams(nextStudio.mix);
+          if (!audioSuspended) {
+            ambient?.start();
+            if (nextStudio.mix) ambient?.setParams(nextStudio.mix);
+          }
           if (nextSettings.ambientMusic !== undefined) nextSettings = { ...nextSettings, ambientMusic: true };
           if (nextStudio.customTrackPlaying) nextStudio = clearCustomTrack(nextStudio);
           break;
         case 'ambient.set':
-          ambient?.setParams(action.params);
+          if (!audioSuspended) ambient?.setParams(action.params);
           nextStudio = { ...nextStudio, mix: { ...nextStudio.mix, ...action.params } };
           break;
         case 'studio.enter':
@@ -827,7 +836,7 @@ export function createCosmosRuntime(
         }
       }
     }
-    if (pendingTrack) {
+    if (pendingTrack && !audioSuspended) {
       const { action: { track }, overrideTrackName, overrideVisible } = pendingTrack;
       const previousAmbient = nextSettings.ambientMusic;
       const previousTrackName = nextStudio.spec.activeTrackName;
@@ -893,7 +902,6 @@ export function createCosmosRuntime(
       placement: 'UPPER_RIGHT',
     }, model.notificationTime);
     const view = msg.error !== undefined && !model.project.open && model.view === 'workspace' ? 'agent-output' : model.view;
-    const speechCmdLaunched = flash !== undefined && engineName !== undefined && service !== undefined;
     return [{
       ...model, view, settings: nextSettings, studio: nextStudio, notifications,
       focus: !nextStudio.spec.visible ? dismissView(model.focus, 'studio')
@@ -910,6 +918,49 @@ export function createCosmosRuntime(
         error: msg.error,
       },
     }, commands];
+  }
+
+  function advanceRoomClock(
+    model: Model,
+    dt: number,
+    commands: Cmd<Message>[],
+    onlyWhenActive: boolean,
+  ): Model {
+    let next = model;
+    let flashExpireSplitMs: { readonly beforeMs: number; readonly afterMs: number } | undefined;
+    if (model.flash !== undefined) {
+      const duration = model.flash.duration ?? PROMPT_FLASH_SECONDS;
+      const age = model.flash.age + dt;
+      const expires = model.flash.speechId === undefined && age >= duration;
+      if (expires && model.flash.reply === true) {
+        const beforeMs = Math.max(0, (duration - model.flash.age) * 1000);
+        const totalMs = Math.max(0, dt * 1000);
+        flashExpireSplitMs = { beforeMs, afterMs: Math.max(0, totalMs - beforeMs) };
+      }
+      next = { ...next, flash: expires ? undefined : { ...model.flash, age } };
+    }
+    const dtMs = Math.max(0, dt * 1000);
+    if (flashExpireSplitMs !== undefined) {
+      const { beforeMs, afterMs } = flashExpireSplitMs;
+      commands.push(async () => {
+        if (beforeMs > 0) await roomScheduler.advance(beforeMs);
+        room.setBotDebounceHold(false);
+        if (afterMs > 0) await roomScheduler.advance(afterMs);
+        return undefined;
+      });
+    } else if (
+      roomScheduler.hasPendingTimers()
+      || room.isBotDebounceHeld()
+      || (!onlyWhenActive && dtMs > 0)
+    ) {
+      const releaseHold = next.flash?.reply !== true && room.isBotDebounceHeld();
+      commands.push(async () => {
+        if (releaseHold) room.setBotDebounceHold(false);
+        if (dtMs > 0 || roomScheduler.hasPendingTimers()) await roomScheduler.advance(dtMs);
+        return undefined;
+      });
+    }
+    return next;
   }
 
   const app: App<Model, Message> = {
@@ -974,8 +1025,37 @@ export function createCosmosRuntime(
           cursor: Math.min(model.cursor, latestDraft.text.length),
         };
       }
+      if (msg.type === 'cosmos.suspend') {
+        audioSuspended = true;
+        speechLifetime.abort();
+        speechLifetime = new AbortController();
+        ambient?.stop();
+        const studio = model.studio.customTrackPlaying ? clearCustomTrack(model.studio) : model.studio;
+        const flash = model.flash?.speechId === undefined
+          ? model.flash
+          : {
+              text: model.flash.text,
+              ...(model.flash.reply ? { reply: true as const } : {}),
+              age: 0,
+              duration: PROMPT_FLASH_SECONDS,
+            };
+        return [{ ...model, studio, flash, speechLevel: undefined }, []];
+      }
+      if (msg.type === 'cosmos.resume') {
+        audioSuspended = false;
+        if (model.settings.ambientMusic) {
+          ambient?.start();
+          if (model.studio.mix !== undefined) ambient?.setParams(model.studio.mix);
+        }
+        return [model, []];
+      }
+      if (msg.type === 'cosmos.background_tick') {
+        const commands: Cmd<Message>[] = [];
+        const next = advanceRoomClock(model, msg.dt, commands, true);
+        return [next, commands];
+      }
       if (msg.type === 'jim.changed') return [{ ...model }, []];
-      if (isKeyMsg(msg) && msg.ctrl && msg.key === 'c') return [model, [quit()]];
+      if (isKeyMsg(msg) && msg.ctrl && !msg.shift && !msg.alt && msg.key === 'c') return [model, [quit()]];
       if (isKeyMsg(msg) && msg.ctrl && msg.key === 'x') return stopActiveWork(model);
       if (editor && model.focus.active === 'jim') {
         if (isKeyMsg(msg) && input.dispatch(msg) === 'jim') {
@@ -1030,35 +1110,7 @@ export function createCosmosRuntime(
           const age = model.reactionAge + msg.dt;
           next = { ...next, reactionAge: age < REACTION_SECONDS ? age : undefined };
         }
-        let flashExpireSplitMs: { readonly beforeMs: number; readonly afterMs: number } | undefined;
-        if (model.flash !== undefined) {
-          const duration = model.flash.duration ?? PROMPT_FLASH_SECONDS;
-          const age = model.flash.age + msg.dt;
-          const expires = model.flash.speechId === undefined && age >= duration;
-          if (expires && model.flash.reply === true) {
-            const beforeMs = Math.max(0, (duration - model.flash.age) * 1000);
-            const totalMs = Math.max(0, msg.dt * 1000);
-            flashExpireSplitMs = { beforeMs, afterMs: Math.max(0, totalMs - beforeMs) };
-          }
-          next = { ...next, flash: expires ? undefined : { ...model.flash, age } };
-        }
-        const dtMs = Math.max(0, msg.dt * 1000);
-        if (flashExpireSplitMs !== undefined) {
-          const { beforeMs, afterMs } = flashExpireSplitMs;
-          commands.push(async () => {
-            if (beforeMs > 0) await roomScheduler.advance(beforeMs);
-            room.setBotDebounceHold(false);
-            if (afterMs > 0) await roomScheduler.advance(afterMs);
-            return undefined;
-          });
-        } else if (dtMs > 0 || roomScheduler.hasPendingTimers() || room.isBotDebounceHeld()) {
-          const releaseHold = next.flash?.reply !== true && room.isBotDebounceHeld();
-          commands.push(async () => {
-            if (releaseHold) room.setBotDebounceHold(false);
-            if (dtMs > 0 || roomScheduler.hasPendingTimers()) await roomScheduler.advance(dtMs);
-            return undefined;
-          });
-        }
+        next = advanceRoomClock(next, msg.dt, commands, false);
         const progress = drawerProgress(next.project.open, next.project.progress, msg.dt);
         if (progress !== next.project.progress) next = { ...next, project: { ...next.project, progress } };
         const composerProgress = drawerProgress(model.editorLayer !== undefined, model.composerProgress, msg.dt);
@@ -1485,7 +1537,7 @@ export function createCosmosRuntime(
           return [{
             ...model,
             palette,
-            focus: focusView(underlying, 'main'),
+            focus: focusView(underlying, 'studio'),
             studio: { ...model.studio, spec: { ...model.studio.spec, visible: true } },
           }, []];
         }

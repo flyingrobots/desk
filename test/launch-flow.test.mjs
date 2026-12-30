@@ -684,3 +684,356 @@ test('runDeskLifecycle aborts and awaits in-flight boot before closing history',
   assert.equal(tickEmittedWhileOpen, true);
   assert.deepEqual(events, ['app-exited', 'boot-commit-tick', 'cleanup', 'history-closed']);
 });
+
+test('Esc closes Synth Stage opened from the F5 debug palette', async (t) => {
+  const runtime = await launch(t, async () => session());
+  await runtime.settle();
+  await runtime.press('\r');
+  assert.equal(runtime.model.screen, 'cosmos');
+
+  // Open F5 debug palette and select the first item (Synth Stage).
+  await runtime.press('\x1b[15~');
+  assert.ok(runtime.model.palette !== undefined, 'expected F5 debug palette to open');
+  await runtime.press('\r');
+  assert.equal(runtime.model.studio.spec.visible, true);
+  assert.equal(runtime.model.focus.active, 'studio', 'opening Synth Stage from F5 must focus studio');
+
+  // Esc must close the focused Synth Stage instead of being a no-op.
+  await runtime.press('\x1b');
+  assert.equal(runtime.model.studio.spec.visible, false);
+  assert.equal(runtime.model.returnTitleConfirm, undefined);
+});
+
+test('Esc opens return confirm when a drawer is open but focus moved back to main via Tab', async (t) => {
+  const cases = [
+    { name: 'Settings (F2)', open: '\x1bOQ', check: (m) => m.settings.open },
+    { name: 'Records (Ctrl+P)', open: '\x10', check: (m) => m.history.open },
+    { name: 'Chat (Ctrl+L)', open: '\x0c', check: (m) => m.chat.open },
+    { name: 'Studio (F8)', open: '\x1b[19~', check: (m) => m.studio.spec.visible },
+  ];
+  for (const c of cases) {
+    const runtime = await launch(t, async () => session());
+    await runtime.settle();
+    await runtime.press('\r');
+    await runtime.press(c.open);
+    assert.equal(c.check(runtime.model), true, `${c.name} should open`);
+    // Tab moves focus back to main while keeping the drawer open.
+    await runtime.press('\t');
+    assert.equal(runtime.model.focus.active, 'main', `${c.name} + Tab should focus main`);
+    await runtime.press('\x1b');
+    assert.equal(
+      runtime.model.returnTitleConfirm,
+      true,
+      `${c.name} + Tab + Esc must open return confirm instead of being a silent no-op`,
+    );
+    await runtime.teardown();
+  }
+});
+
+test('returning to title aborts active TTS and suppresses background audio and speech over title', async (t) => {
+  let emitAgent;
+  let notifyDraft;
+  const engine = {
+    subscribeToDraft(handler) {
+      notifyDraft = handler;
+      handler({ type: 'draft.changed', text: '', revision: 0n });
+      return { dispose() {} };
+    },
+    dispatch(action) {
+      if (action.type === 'draft.replace') {
+        notifyDraft?.({ type: 'draft.changed', text: action.text, revision: 1n });
+      }
+      if (action.type === 'prompt.submit') {
+        const event = { type: 'prompt.submitted', text: action.text ?? '' };
+        notifyDraft?.(event);
+        return event;
+      }
+    },
+  };
+  const agents = {
+    profiles: [{ id: 'codex', command: 'echo', args: [], input: 'stdin' }],
+    start(_profile, _prompt, onEvent) {
+      emitAgent = onEvent;
+      return { dispose() {} };
+    },
+    toolShelf: async () => 'tools',
+  };
+  const ambientEvents = [];
+  const ambient = {
+    available: true,
+    start() { ambientEvents.push('start'); },
+    stop() { ambientEvents.push('stop'); },
+    stopTrack() { ambientEvents.push('stopTrack'); },
+    setParams(params) { ambientEvents.push(`setParams:${JSON.stringify(params)}`); },
+    playTrack(_track, _onEnded) { ambientEvents.push('playTrack'); return true; },
+  };
+  const speakCalls = [];
+  const speech = {
+    engines: ['say'],
+    canInstallKokoro: false,
+    speak(_id, text, _engine, signal) {
+      const record = { text, aborted: false };
+      speakCalls.push(record);
+      return new Promise((resolve) => {
+        signal.addEventListener('abort', () => {
+          record.aborted = true;
+          resolve();
+        }, { once: true });
+      });
+    },
+  };
+
+  const runtime = await launch(t, async () => ({
+    engine,
+    agents,
+    ambient,
+    speech,
+    flybys: [],
+    bunnySeed: 0,
+  }));
+  await runtime.settle();
+  await runtime.press('\r');
+  assert.equal(runtime.model.screen, 'cosmos');
+
+  // 1. Trigger a tool run reply that starts active TTS while in cosmos.
+  await runtime.press('i');
+  for (const ch of '@codex /tool first') await runtime.press(ch);
+  await runtime.press('\r');
+  await runtime.settle();
+  emitAgent({ type: 'agent.ended', response: 'speaking in cosmos' });
+  await Promise.resolve();
+  assert.equal(speakCalls.length, 1);
+  assert.equal(speakCalls[0].aborted, false);
+
+  // Return to title while TTS is actively speaking: returnToTitle itself must abort TTS and stop ambient.
+  ambientEvents.length = 0;
+  await runtime.press('\x0b');
+  await runtime.press('\r');
+  await runtime.press('y');
+  assert.equal(runtime.model.screen, 'title');
+  assert.equal(speakCalls[0].aborted, true, 'returnToTitle must abort active TTS');
+  assert.deepEqual(ambientEvents, ['stop']);
+
+  // Re-enter cosmos, start a second tool run, and return to title before it completes.
+  ambientEvents.length = 0;
+  await runtime.press('\r');
+  assert.equal(runtime.model.screen, 'cosmos');
+  assert.equal(runtime.model.flash?.speechId, undefined, 'aborted speechId must not remain pinned on flash');
+  await runtime.press('i');
+  for (const ch of '@codex /tool second') await runtime.press(ch);
+  await runtime.press('\r');
+  await runtime.settle();
+  await runtime.press('\x0b');
+  await runtime.press('\r');
+  await runtime.press('y');
+  assert.equal(runtime.model.screen, 'title');
+
+  // Background reply finishes on title with speech + ambient.start + synth.play studio actions.
+  ambientEvents.length = 0;
+  emitAgent({
+    type: 'agent.ended',
+    response: 'finished on title',
+    studioActions: [
+      { type: 'ambient.start' },
+      { type: 'synth.play', track: { name: 'BgTrack', patches: [{ waveform: 'sine', cutoffHz: 800 }], notes: [] } },
+    ],
+  });
+  await runtime.settle();
+  assert.equal(runtime.model.screen, 'title');
+  assert.equal(speakCalls.length, 1, 'background reply on title must not fire speech.speak');
+  assert.deepEqual(ambientEvents, [], 'background reply on title must not fire ambient/synth audio');
+
+  // Re-entering cosmos restarts ambient at most once and never leaves customTrackPlaying stuck true.
+  await runtime.press('\r');
+  assert.equal(runtime.model.screen, 'cosmos');
+  assert.equal(ambientEvents.filter((e) => e === 'start').length, 1, 'ambient.start must fire once on restore');
+  assert.notEqual(runtime.model.studio.customTrackPlaying, true, 'suppressed background synth.play must not leave customTrackPlaying=true');
+});
+
+test('returning to title clears custom Synth Studio track state while preserving ambient toggle', async (t) => {
+  let emitAgent;
+  let notifyDraft;
+  const engine = {
+    subscribeToDraft(handler) {
+      notifyDraft = handler;
+      handler({ type: 'draft.changed', text: '', revision: 0n });
+      return { dispose() {} };
+    },
+    dispatch(action) {
+      if (action.type === 'draft.replace') {
+        notifyDraft?.({ type: 'draft.changed', text: action.text, revision: 1n });
+      }
+      if (action.type === 'prompt.submit') {
+        const event = { type: 'prompt.submitted', text: action.text ?? '' };
+        notifyDraft?.(event);
+        return event;
+      }
+    },
+  };
+  const agents = {
+    profiles: [{ id: 'codex', command: 'echo', args: [], input: 'stdin' }],
+    start(_profile, _prompt, onEvent) {
+      emitAgent = onEvent;
+      return { dispose() {} };
+    },
+    toolShelf: async () => 'tools',
+  };
+  const ambientOps = [];
+  const ambient = {
+    available: true,
+    start() { ambientOps.push('start'); },
+    stop() { ambientOps.push('stop'); },
+    stopTrack() { ambientOps.push('stopTrack'); },
+    setParams() { ambientOps.push('setParams'); },
+    playTrack(_track, _onEnded) {
+      // Simulates real node-ambient: stop() suppresses onEnded without emitting studio.track_ended.
+      ambientOps.push('playTrack');
+      return true;
+    },
+  };
+
+  const runtime = await launch(t, async () => ({
+    engine,
+    agents,
+    ambient,
+    flybys: [],
+    bunnySeed: 0,
+  }));
+  await runtime.settle();
+  await runtime.press('\r');
+
+  // Play a custom Synth Studio track via agent reply.
+  await runtime.press('i');
+  for (const ch of '@codex /tool play') await runtime.press(ch);
+  await runtime.press('\r');
+  await runtime.settle();
+  emitAgent({
+    type: 'agent.ended',
+    response: 'playing custom track',
+    studioActions: [
+      { type: 'synth.play', track: { name: 'Cosmic Drift', loop: true, patches: [{ waveform: 'saw', cutoffHz: 1200 }], notes: [] } },
+    ],
+  });
+  await runtime.settle();
+  assert.equal(runtime.model.studio.customTrackPlaying, true);
+  assert.equal(runtime.model.studio.looping, true);
+
+  // Return to title (stops custom track) and re-enter cosmos.
+  ambientOps.length = 0;
+  await runtime.press('\x0b');
+  await runtime.press('\r');
+  await runtime.press('y');
+  assert.equal(runtime.model.screen, 'title');
+  assert.deepEqual(ambientOps, ['stop']);
+
+  ambientOps.length = 0;
+  await runtime.press('\r');
+  assert.equal(runtime.model.screen, 'cosmos');
+  assert.equal(runtime.model.studio.customTrackPlaying, false, 'customTrackPlaying must be cleared on return to title');
+  assert.equal(runtime.model.studio.looping, false, 'looping must be cleared on return to title');
+
+  // Focus Studio with F8 and press Space: must start ambient playback cleanly instead of a no-op stopTrack().
+  await runtime.press('\x1b[19~');
+  assert.equal(runtime.model.focus.active, 'studio');
+  await runtime.press(' ');
+  assert.deepEqual(ambientOps, ['start']);
+});
+
+test('submitted group-chat turn advances through debounce and typing timers while on the title screen', async (t) => {
+  let emitAgent;
+  let startedCount = 0;
+  let notifyDraft;
+  const engine = {
+    subscribeToDraft(handler) {
+      notifyDraft = handler;
+      handler({ type: 'draft.changed', text: '', revision: 0n });
+      return { dispose() {} };
+    },
+    dispatch(action) {
+      if (action.type === 'draft.replace') {
+        notifyDraft?.({ type: 'draft.changed', text: action.text, revision: 1n });
+      }
+      if (action.type === 'prompt.submit') {
+        const event = { type: 'prompt.submitted', text: action.text ?? '' };
+        notifyDraft?.(event);
+        return event;
+      }
+    },
+  };
+  const agents = {
+    profiles: [{ id: 'codex', command: 'echo', args: [], input: 'stdin' }],
+    start(_profile, _prompt, onEvent) {
+      startedCount += 1;
+      emitAgent = onEvent;
+      return { dispose() {} };
+    },
+  };
+  const speakCalls = [];
+  const speech = {
+    engines: ['say'],
+    canInstallKokoro: false,
+    speak(_id, text) {
+      speakCalls.push(text);
+      return Promise.resolve();
+    },
+  };
+
+  const runtime = await launch(t, async () => ({
+    engine,
+    agents,
+    speech,
+    flybys: [],
+    bunnySeed: 0,
+  }));
+  await runtime.settle();
+  await runtime.press('\r');
+
+  // Submit a group-chat prompt (uses VirtualScheduler debounce + typing jitter).
+  await runtime.press('i');
+  for (const ch of '@codex hello from cosmos') await runtime.press(ch);
+  await runtime.press('\r');
+  await runtime.settle();
+  assert.equal(startedCount, 0, 'turn should still be in debounce before timers advance');
+
+  // Immediately return to title before debounce completes.
+  await runtime.press('\x0b');
+  await runtime.press('\r');
+  await runtime.press('y');
+  assert.equal(runtime.model.screen, 'title');
+
+  // Pulse while on title: VirtualScheduler must advance through debounce (300ms) + typing jitter (<= 2500ms).
+  for (let i = 0; i < 8 && startedCount === 0; i += 1) {
+    await runtime.pulse(0.5);
+  }
+  assert.equal(startedCount, 1, 'retained room scheduler must advance on title so generation starts');
+
+  // Complete the agent reply while still on title; speech must stay suppressed.
+  emitAgent({ type: 'agent.ended', response: 'reply generated while on title' });
+  await runtime.settle();
+  assert.equal(speakCalls.length, 0, 'speech must stay suppressed while on title');
+
+  // Re-enter cosmos and confirm the completed reply is visible in saved state.
+  await runtime.press('\r');
+  assert.equal(runtime.model.screen, 'cosmos');
+  assert.equal(runtime.model.agentRun?.running, false);
+  assert.match(runtime.model.flash?.text ?? '', /reply generated while on title/u);
+});
+
+test('modified Ctrl+C in cosmos does not bypass quit confirmation', async () => {
+  const ctx = initDefaultContext();
+  const app = createDeskApplication(ctx, { boot: async () => session() });
+  const [boot, bootCmds] = app.init();
+  const ready = await bootCmds[0](() => undefined, {});
+  const [title] = app.update(ready, boot);
+  const [cosmos] = app.update(enter, title);
+  assert.equal(cosmos.screen, 'cosmos');
+
+  for (const mod of [
+    { key: 'c', ctrl: true, shift: true, alt: false },
+    { key: 'c', ctrl: true, shift: false, alt: true },
+  ]) {
+    const [next, cmds] = app.update({ type: 'key', ...mod }, cosmos);
+    assert.equal(cmds.length, 0, `modified Ctrl+C (${JSON.stringify(mod)}) must not emit direct quit()`);
+    assert.equal(next.screen, 'cosmos');
+  }
+});
