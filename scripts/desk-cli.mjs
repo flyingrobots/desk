@@ -1,18 +1,48 @@
 import schema from '../schemas/desk.engine.status.v1.json' with { type: 'json' };
 import tickSchema from '../schemas/desk.echo.tick.v1.json' with { type: 'json' };
-import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { checkRecord, defineTool, historyDays, isHistoryFailure, main, openHistory, segmentName } from '../target/desk-parley/writer.mjs';
+import { defineTool, main } from 'parley-vous/write';
 
 const resultType = { id: 'desk.engine.status', version: '1.0.0' };
 const tickType = { id: 'desk.echo.tick', version: '1.0.0' };
-const { _schema, t, seq, run, ...tickProperties } = tickSchema.properties;
-const tickPayloadSchema = {
-  type: 'object',
-  properties: tickProperties,
-  required: Object.keys(tickProperties),
-  additionalProperties: false,
-};
+const HEX64 = /^[0-9a-f]{64}$/u;
+const UINT_STR = /^(0|[1-9][0-9]{0,19})$/u;
+const TICK_KEYS = new Set([
+  'event',
+  'posture',
+  'commitId',
+  'stateRootBefore',
+  'stateRootAfter',
+  'worldlineTickAfter',
+  'basisDigestBefore',
+  'basisDigestAfter',
+  'basisTickBefore',
+  'startByte',
+  'endByte',
+  'insertedBytes',
+]);
+
+function isNonNegativeSafeInt(value) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isValidTickPayload(payload) {
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return false;
+  const keys = Object.keys(payload);
+  if (keys.length !== TICK_KEYS.size || keys.some((key) => !TICK_KEYS.has(key))) return false;
+  return payload.event === 'result'
+    && payload.posture === 'committed'
+    && typeof payload.commitId === 'string' && HEX64.test(payload.commitId)
+    && typeof payload.stateRootBefore === 'string' && HEX64.test(payload.stateRootBefore)
+    && typeof payload.stateRootAfter === 'string' && HEX64.test(payload.stateRootAfter)
+    && typeof payload.worldlineTickAfter === 'string' && UINT_STR.test(payload.worldlineTickAfter)
+    && typeof payload.basisDigestBefore === 'string' && HEX64.test(payload.basisDigestBefore)
+    && typeof payload.basisDigestAfter === 'string' && HEX64.test(payload.basisDigestAfter)
+    && typeof payload.basisTickBefore === 'string' && UINT_STR.test(payload.basisTickBefore)
+    && isNonNegativeSafeInt(payload.startByte)
+    && isNonNegativeSafeInt(payload.endByte)
+    && isNonNegativeSafeInt(payload.insertedBytes);
+}
 const tool = defineTool({
   name: 'desk',
   version: '0.1.0',
@@ -33,60 +63,66 @@ const tool = defineTool({
 });
 
 export async function deskMain(args, dir, runDesk) {
-  const history = openHistory({
-    dir, path: join(dir, segmentName(Date.now())), source: 'env', days: historyDays(process.env),
-  });
-  if (isHistoryFailure(history)) throw new Error(history.problem);
   const engineName = args[0] !== 'open' && process.env.DESK_ECHO_PILOT === '0' ? 'rust-wasm' : 'echo-wasm';
-  try {
-    let interactive = false;
-    return await main(tool, ['desk', ...args], async (run) => {
-      if (interactive) {
-        if (run.dryRun) return;
+  let interactive = false;
+  let suppressStderr = false;
+  return await main(tool, ['desk', ...args], async (run) => {
+    if (interactive) {
+      if (run.dryRun) return;
+      try {
         await runDesk((artifact) => {
           const payload = { ...artifact, event: 'result' };
-          if (!checkRecord(payload, tickPayloadSchema).ok) throw new Error('Echo returned an invalid tick artifact.');
+          if (!isValidTickPayload(payload)) throw new Error('Echo returned an invalid tick artifact.');
           run.result(payload, tickType);
         });
-        return;
+      } catch (error) {
+        // Bijou tears down the alternate screen in runDesk's finally block (or fails
+        // before opening it), so restore stderr for parley-vous's uncaught.exception record.
+        suppressStderr = false;
+        throw error;
       }
+      return;
+    }
 
-      const { openDraftEngine } = await import('../dist/open-draft-engine.js');
-      const engine = openDraftEngine();
-      try {
-        let receivedDraft = false;
-        const subscription = engine.subscribeToDraft(() => { receivedDraft = true; });
-        subscription.dispose();
-        if (!receivedDraft) throw new Error('Desk did not publish its initial draft.');
-      } finally {
-        engine.dispose();
+    const { openDraftEngine } = await import('../dist/open-draft-engine.js');
+    const engine = openDraftEngine();
+    try {
+      let receivedDraft = false;
+      const subscription = engine.subscribeToDraft(() => { receivedDraft = true; });
+      subscription.dispose();
+      if (!receivedDraft) throw new Error('Desk did not publish its initial draft.');
+    } finally {
+      engine.dispose();
+    }
+
+    run.result({
+      event: 'result',
+      engine: engineName,
+    }, resultType);
+  }, {
+    env: { ...process.env, PARLEY_VOUS_HISTORY: dir },
+    stdout: {
+      write(line) {
+        // Bijou owns terminal stdout during an interactive run. Parley-vous retains
+        // the same records in the live receipt and shared history.
+        if (!interactive) process.stdout.write(line);
+      },
+    },
+    stderr: {
+      write(line) {
+        if (!suppressStderr) process.stderr.write(line);
+      },
+    },
+    resolved(args, command) {
+      if (args.length > 0) throw new Error(`desk ${command} takes no arguments.`);
+      if (command === 'open') {
+        if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('desk open requires an interactive terminal.');
+        interactive = true;
+        suppressStderr = true;
       }
-
-      run.result({
-        event: 'result',
-        engine: engineName,
-      }, resultType);
-    }, {
-      history,
-      stdout: {
-        write(line) {
-          // Bijou owns terminal stdout during an interactive run. Parley-vous retains
-          // the same records in the live receipt and shared history.
-          if (!interactive) process.stdout.write(line);
-        },
-      },
-      resolved(args, command) {
-        if (args.length > 0) throw new Error(`desk ${command} takes no arguments.`);
-        if (command === 'open') {
-          if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('desk open requires an interactive terminal.');
-          interactive = true;
-        }
-        return { command, args, engine: engineName };
-      },
-    });
-  } finally {
-    history.close();
-  }
+      return { command, args, engine: engineName };
+    },
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
