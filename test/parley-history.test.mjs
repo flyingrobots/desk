@@ -50,6 +50,34 @@ test('reads newest complete records across history segments and sees subsequent 
   assert.equal((await readParleyHistory()).records[0].title, 'enabled');
 });
 
+test('preserves legacy top-level tool and trims empty or whitespace tool values before falling back to producer.tool', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-history-tool-test-'));
+  const previous = process.env.PARLEY_VOUS_HISTORY;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PARLEY_VOUS_HISTORY;
+    else process.env.PARLEY_VOUS_HISTORY = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  process.env.PARLEY_VOUS_HISTORY = root;
+  const lines = [
+    JSON.stringify({ event: 'legacy-top', tool: 'legacy-desk' }),
+    JSON.stringify({ event: 'top-wins', tool: 'legacy-desk', producer: { tool: 'desk', v: '0.1.0', hostname: 'test' } }),
+    JSON.stringify({ event: 'empty-top', tool: '', producer: { tool: 'desk', v: '0.1.0', hostname: 'test' } }),
+    JSON.stringify({ event: 'ws-top', tool: '   ', producer: { tool: ' desk ', v: '0.1.0', hostname: 'test' } }),
+    JSON.stringify({ event: 'ws-only', tool: '   ', producer: { tool: '   ', v: '0.1.0', hostname: 'test' } }),
+  ];
+  await writeFile(join(root, '2026-12-16.jsonl'), `${lines.join('\n')}\n`);
+  const snapshot = await readParleyHistory();
+  assert.equal(snapshot.status, 'ready');
+  assert.deepEqual(snapshot.records.map(({ title }) => title), [
+    'ws-only',
+    'ws-top · desk',
+    'empty-top · desk',
+    'top-wins · legacy-desk',
+    'legacy-top · legacy-desk',
+  ]);
+});
+
 test('animates the history panel beside the editor and keeps older records anchored during live updates', async (t) => {
   const ctx = initDefaultContext();
   const engine = { subscribeToDraft: () => ({ dispose() {} }) };

@@ -32,10 +32,11 @@ function readRecord(key: string, line: string): HistoryRecord | undefined {
     if (typeof value !== 'object' || value === null || !('event' in value) || typeof value.event !== 'string') {
       return undefined;
     }
+    const topTool = 'tool' in value && typeof value.tool === 'string' ? value.tool.trim() : '';
     const producer = 'producer' in value ? value.producer : undefined;
     const producerTool = typeof producer === 'object' && producer !== null && 'tool' in producer && typeof producer.tool === 'string'
-      ? producer.tool : undefined;
-    const tool = 'tool' in value && typeof value.tool === 'string' ? value.tool : producerTool;
+      ? producer.tool.trim() : '';
+    const tool = topTool || producerTool || undefined;
     const stamp = '_schema' in value ? value._schema : undefined;
     const schema = typeof stamp === 'object' && stamp !== null && 'id' in stamp && typeof stamp.id === 'string'
       ? stamp.id : undefined;

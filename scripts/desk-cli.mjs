@@ -65,14 +65,22 @@ const tool = defineTool({
 export async function deskMain(args, dir, runDesk) {
   const engineName = args[0] !== 'open' && process.env.DESK_ECHO_PILOT === '0' ? 'rust-wasm' : 'echo-wasm';
   let interactive = false;
+  let suppressStderr = false;
   return await main(tool, ['desk', ...args], async (run) => {
     if (interactive) {
       if (run.dryRun) return;
-      await runDesk((artifact) => {
-        const payload = { ...artifact, event: 'result' };
-        if (!isValidTickPayload(payload)) throw new Error('Echo returned an invalid tick artifact.');
-        run.result(payload, tickType);
-      });
+      try {
+        await runDesk((artifact) => {
+          const payload = { ...artifact, event: 'result' };
+          if (!isValidTickPayload(payload)) throw new Error('Echo returned an invalid tick artifact.');
+          run.result(payload, tickType);
+        });
+      } catch (error) {
+        // Bijou tears down the alternate screen in runDesk's finally block (or fails
+        // before opening it), so restore stderr for parley-vous's uncaught.exception record.
+        suppressStderr = false;
+        throw error;
+      }
       return;
     }
 
@@ -100,11 +108,17 @@ export async function deskMain(args, dir, runDesk) {
         if (!interactive) process.stdout.write(line);
       },
     },
+    stderr: {
+      write(line) {
+        if (!suppressStderr) process.stderr.write(line);
+      },
+    },
     resolved(args, command) {
       if (args.length > 0) throw new Error(`desk ${command} takes no arguments.`);
       if (command === 'open') {
         if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('desk open requires an interactive terminal.');
         interactive = true;
+        suppressStderr = true;
       }
       return { command, args, engine: engineName };
     },
