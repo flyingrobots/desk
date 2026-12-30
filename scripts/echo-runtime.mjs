@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const revisions = new Set();
-for (const path of ['rust/bin/Cargo.lock', 'experiments/echo-draft/Cargo.lock']) {
+for (const path of ['rust/bin/Cargo.lock', 'experiments/echo-draft/Cargo.lock', 'rust/project-warp/Cargo.lock']) {
   const lock = readFileSync(join(root, path), 'utf8');
   const sources = lock.split('\n').filter(line => line.startsWith('source = "git+https://github.com/flyingrobots/echo.git?'));
   if (!sources.length) throw new Error('Missing Echo source in ' + path);
