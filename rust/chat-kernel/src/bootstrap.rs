@@ -255,6 +255,16 @@ pub fn bootstrap_room_engine(
         },
     );
 
+    let mut seen_participant_ids = std::collections::BTreeSet::new();
+    for seed in participants {
+        if !seen_participant_ids.insert(seed.participant_id.as_str()) {
+            return Err(KernelError::WireDecode {
+                boundary: "ParticipantSeed",
+                detail: format!("duplicate participant_id '{}'", seed.participant_id),
+            });
+        }
+    }
+
     let mut sorted_participants = participants.to_vec();
     sorted_participants.sort_by_key(|p| p.seat);
     let mut participant_ids = Vec::with_capacity(sorted_participants.len());

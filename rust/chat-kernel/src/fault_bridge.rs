@@ -53,13 +53,13 @@ pub struct GateA1InterventionSuiteV1 {
     pub rows: Vec<LyingBridgeInterventionOutcomeV1>,
     /// Headline live Lying Bridge inspection record (green parent check + red `derive_floor_award` check + focus withheld).
     pub headline_live_attempt: LyingBridgeAttemptReportV1,
-    /// Offline `VerificationReportV1` on `lying-permissive` (replay agrees, Check 4 `REJECTED` naming `expected=codex, observed=agy`).
+    /// Offline `VerificationReportV1` on `lying-permissive` (replay agrees, Check 7 `REJECTED` naming `expected=codex, observed=agy`).
     pub permissive_lying_offline_report: VerificationReportV1,
     /// Offline `VerificationReportV1` on `truncated` (`INCOMPLETE` naming missing retained state delta without claiming absence).
     pub truncated_retention_offline_report: VerificationReportV1,
     /// Offline `VerificationReportV1` on `agy-control` against its own out-of-band policy (`VERIFIED` focusing Agy's new lease).
     pub agy_legally_wins_verified_report: VerificationReportV1,
-    /// Offline `VerificationReportV1` on `agy-control` against the original wallet policy (`REJECTED` at historical anchor Check 6).
+    /// Offline `VerificationReportV1` on `agy-control` against the original wallet policy (`REJECTED` at historical anchor Check 9).
     pub agy_against_wallet_policy_rejected_report: VerificationReportV1,
 }
 

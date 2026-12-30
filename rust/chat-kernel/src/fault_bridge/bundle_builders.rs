@@ -19,7 +19,7 @@ use crate::verifier::{PrerequisiteOrder, build_honest_bundle_with_arrival_order}
 
 /// Builds the isolated non-demo `lying-permissive` bundle (real Codex `CausalTickReceiptRef` parent +
 /// canonical `agy` payload admitted with genuine fresh ticketing so ordinary `W_director` replay agrees
-/// while `echo-presentation-verify` Check 4 returns `REJECTED`).
+/// while `echo-presentation-verify` Check 7 returns `REJECTED`).
 ///
 /// # Errors
 ///

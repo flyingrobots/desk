@@ -61,6 +61,12 @@ fn cases_10_11_provenance_reopening_and_cold_replay_through_kernel_port() {
             .as_u64()
             .unwrap() as usize
     };
+    let seek_tip = pack_app_intent_eint_bytes(
+        desk_chat_kernel::protocol::APP_OP_SEEK_CUT,
+        &serde_json::json!({ "worldline_id": "w0", "cut_index": tip_idx }).to_string(),
+    )
+    .unwrap();
+    let _ = dispatch_intent_cbor(&seek_tip);
 
     // (a) Refused Codex reply ("Click the reply that never appeared")
     let refused_req = pack_query_observe_cbor_bytes(

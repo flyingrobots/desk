@@ -4,6 +4,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 mod bundle_manifest;
+mod cbor_bounds;
 mod cbor_codec;
 mod export;
 mod portability_report;

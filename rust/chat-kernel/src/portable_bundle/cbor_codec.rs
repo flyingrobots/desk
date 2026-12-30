@@ -13,6 +13,7 @@ use warp_core::causal_wal::{
 use super::bundle_manifest::{
     PortableWalCommitV1, PortableWalFrameV1, PresentationEvidenceBundleV1,
 };
+use super::cbor_bounds::validate_cbor_prealloc_bounds;
 use super::{
     MAX_BUNDLE_WAL_COMMITS, MAX_BUNDLE_WAL_FRAMES, MAX_PRESENTATION_BUNDLE_BYTES,
     PortableBundleError,
@@ -365,6 +366,7 @@ impl PresentationEvidenceBundleV1 {
                 limit: MAX_PRESENTATION_BUNDLE_BYTES,
             });
         }
+        validate_cbor_prealloc_bounds(bytes)?;
         let canonical = decode_canonical_cbor_v1(bytes)
             .map_err(|e| PortableBundleError::CanonicalCodec(e.to_string()))?;
         let json_val = canonical_to_json(&canonical);

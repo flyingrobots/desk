@@ -10,7 +10,7 @@ use echo_wasm_abi::kernel_port::{
 };
 
 use crate::ids::{domain_hash, worldline_bytes};
-use crate::observation::evaluate_query_bytes;
+use crate::observation::evaluate_query_bytes_at_coordinate;
 use crate::portable_bundle::{
     BridgeDiagnosticsSectionV1, PresentationEvidenceBundleV1, build_honest_scene_04_bundle_bytes,
 };
@@ -31,7 +31,13 @@ impl GroupChatKernel {
         let active_u = self.universe();
         let wl_name = self
             .resolve_worldline_name(&request.coordinate.worldline_id)
-            .unwrap_or_else(|| active_u.cursor.0.clone());
+            .ok_or_else(|| AbiError {
+                code: error_codes::INVALID_WORLDLINE,
+                message: format!(
+                    "unknown worldline '{}'",
+                    hex::encode(request.coordinate.worldline_id.as_bytes())
+                ),
+            })?;
         let branch = active_u.branches.get(&wl_name).ok_or_else(|| AbiError {
             code: error_codes::INVALID_WORLDLINE,
             message: format!("unknown worldline '{wl_name}'"),
@@ -247,8 +253,13 @@ impl GroupChatKernel {
                                 message: e.to_string(),
                             })?
                         }
-                        _ => evaluate_query_bytes(active_u, *query_id, vars_bytes)
-                            .map_err(|e| Self::map_err(&e))?,
+                        _ => evaluate_query_bytes_at_coordinate(
+                            active_u,
+                            (&wl_name, cut_index),
+                            *query_id,
+                            vars_bytes,
+                        )
+                        .map_err(|e| Self::map_err(&e))?,
                     };
                     let vars_digest = echo_wasm_abi::query_vars_digest_v1(vars_bytes);
                     let basis_digest = domain_hash(

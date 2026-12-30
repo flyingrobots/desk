@@ -2678,7 +2678,7 @@ async function main() {
     .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #27272a; padding-bottom: 14px; margin-bottom: 18px; }
     .title { font-size: 1.25rem; font-weight: 700; letter-spacing: -0.02em; }
     .subtitle { color: #a1a1aa; font-size: 0.86rem; margin-top: 4px; }
-    .badge { display: inline-block; padding: 4px 10px; border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.76rem; font-weight: 700; }
+    .badge { display: inline-block; padding: 4px 14px 4px 10px; border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.76rem; font-weight: 700; }
     .badge-fixture { background: #3f2b05; color: #fbbf24; border: 1px solid #b45309; }
     .badge-rejected { background: #450a0a; color: #fca5a5; border: 1px solid #dc2626; }
     .badge-pass { background: #052e16; color: #86efac; border: 1px solid #16a34a; }

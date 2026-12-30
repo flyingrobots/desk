@@ -63,7 +63,7 @@ pub struct DirectorConfigV1 {
     pub subject_branch: String,
     /// Expected subject genesis state root (`[u8; 32]`).
     pub expected_subject_genesis_root: Hash,
-    /// Role-based round selector (`ordinal = 2, consecutive_bots_before = 1`).
+    /// Role-based round selector (`ordinal = 3, consecutive_bots_before = 1`).
     pub selector: RoundSelectorV1,
     /// Scene start timestamp (`19,000` ms).
     pub scene_start_ms: u64,

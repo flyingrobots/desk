@@ -22,6 +22,10 @@ use crate::room_view::RoomSnapshot;
 
 /// Evaluates an application `ObservationProjection::Query` and returns lossless UTF-8 JSON bytes.
 ///
+/// When called directly without an `ObservationRequest`, omitted `CutQueryVars` coordinates fall
+/// back to `universe.cursor`. For `KernelPort::observe` calls with a resolved request coordinate,
+/// use [`evaluate_query_bytes_at_coordinate`].
+///
 /// # Errors
 ///
 /// Returns [`KernelError`] if query vars are malformed or the target coordinate is unknown.
@@ -30,26 +34,54 @@ pub fn evaluate_query_bytes(
     query_id: u32,
     vars_bytes: &[u8],
 ) -> Result<Vec<u8>, KernelError> {
+    evaluate_query_bytes_inner(universe, None, query_id, vars_bytes)
+}
+
+/// Evaluates an application `ObservationProjection::Query` bound to the resolved
+/// `(worldline_id, cut_index)` from `ObservationRequest::coordinate`.
+///
+/// Omitted `CutQueryVars` fields bind to `coordinate`, and any explicit `CutQueryVars` field that
+/// contradicts `coordinate` fails closed with [`KernelError::WireDecode`].
+///
+/// # Errors
+///
+/// Returns [`KernelError`] if query vars are malformed, contradict `coordinate`, or target an
+/// unknown coordinate.
+pub fn evaluate_query_bytes_at_coordinate(
+    universe: &ChatUniverse,
+    coordinate: (&str, usize),
+    query_id: u32,
+    vars_bytes: &[u8],
+) -> Result<Vec<u8>, KernelError> {
+    evaluate_query_bytes_inner(universe, Some(coordinate), query_id, vars_bytes)
+}
+
+fn evaluate_query_bytes_inner(
+    universe: &ChatUniverse,
+    requested_coordinate: Option<(&str, usize)>,
+    query_id: u32,
+    vars_bytes: &[u8],
+) -> Result<Vec<u8>, KernelError> {
     match query_id {
         QUERY_CHAT_ROOM => {
             let vars = parse_cut_vars(vars_bytes)?;
-            let (wl, cut_idx) = resolve_cursor(universe, &vars);
+            let (wl, cut_idx) = resolve_cut_coordinate(universe, requested_coordinate, &vars)?;
             to_json_bytes(&build_room_view(universe, &wl, cut_idx)?)
         }
         QUERY_CHAT_GRAPH => {
             let vars = parse_cut_vars(vars_bytes)?;
-            let (wl, cut_idx) = resolve_cursor(universe, &vars);
+            let (wl, cut_idx) = resolve_cut_coordinate(universe, requested_coordinate, &vars)?;
             to_json_bytes(&build_graph_views(universe, &wl, cut_idx)?)
         }
         QUERY_CHAT_DECISION => {
             let vars = parse_cut_vars(vars_bytes)?;
-            let (wl, cut_idx) = resolve_cursor(universe, &vars);
+            let (wl, cut_idx) = resolve_cut_coordinate(universe, requested_coordinate, &vars)?;
             let (_, cp) = universe.restore_warp_state_at_cut(&wl, cut_idx)?;
             to_json_bytes(&cp.decision)
         }
         QUERY_CHAT_FOOTPRINTS => {
             let vars = parse_cut_vars(vars_bytes)?;
-            let (wl, cut_idx) = resolve_cursor(universe, &vars);
+            let (wl, cut_idx) = resolve_cut_coordinate(universe, requested_coordinate, &vars)?;
             let (_, cp) = universe.restore_warp_state_at_cut(&wl, cut_idx)?;
             let contract_consistent = cp.decision.pairwise_independence.iter().all(|cell| {
                 let no_conflicts = cell.rw_conflicts.is_empty() && cell.ww_conflicts.is_empty();
@@ -71,7 +103,7 @@ pub fn evaluate_query_bytes(
         }
         QUERY_CHAT_PROVENANCE => {
             let vars = parse_cut_vars(vars_bytes)?;
-            let (wl, cut_idx) = resolve_cursor(universe, &vars);
+            let (wl, cut_idx) = resolve_cut_coordinate(universe, requested_coordinate, &vars)?;
             to_json_bytes(&build_provenance_view(
                 universe,
                 &wl,
@@ -98,12 +130,12 @@ pub fn evaluate_query_bytes(
         }
         QUERY_CHAT_COLD_REPLAY => {
             let vars = parse_cut_vars(vars_bytes)?;
-            let (wl, _) = resolve_cursor(universe, &vars);
+            let (wl, _) = resolve_cut_coordinate(universe, requested_coordinate, &vars)?;
             to_json_bytes(&universe.cold_replay_worldline(&wl)?)
         }
         QUERY_CHAT_RAW_LEDGER => {
             let vars = parse_cut_vars(vars_bytes)?;
-            let (wl, cut_idx) = resolve_cursor(universe, &vars);
+            let (wl, cut_idx) = resolve_cut_coordinate(universe, requested_coordinate, &vars)?;
             to_json_bytes(&build_raw_ledger_ground_truth(universe, &wl, cut_idx)?)
         }
         QUERY_CHAT_ENGINE_CONFLICT_CONTROL => to_json_bytes(&build_engine_conflict_control_view()?),
@@ -132,6 +164,37 @@ fn decode_cbor_or_json<T: serde::de::DeserializeOwned>(
         boundary,
         detail: err.to_string(),
     })
+}
+
+fn resolve_cut_coordinate(
+    universe: &ChatUniverse,
+    requested_coordinate: Option<(&str, usize)>,
+    vars: &CutQueryVars,
+) -> Result<(String, usize), KernelError> {
+    if let Some((req_wl, req_cut)) = requested_coordinate {
+        if let Some(var_wl) = &vars.worldline_id
+            && var_wl != req_wl
+        {
+            return Err(KernelError::WireDecode {
+                boundary: "CutQueryVars",
+                detail: format!(
+                    "CutQueryVars.worldline_id '{var_wl}' contradicts ObservationRequest coordinate '{req_wl}'"
+                ),
+            });
+        }
+        if let Some(var_cut) = vars.cut_index
+            && var_cut != req_cut
+        {
+            return Err(KernelError::WireDecode {
+                boundary: "CutQueryVars",
+                detail: format!(
+                    "CutQueryVars.cut_index {var_cut} contradicts ObservationRequest coordinate cut {req_cut} on '{req_wl}'"
+                ),
+            });
+        }
+        return Ok((req_wl.to_owned(), req_cut));
+    }
+    Ok(resolve_cursor(universe, vars))
 }
 
 fn resolve_cursor(universe: &ChatUniverse, vars: &CutQueryVars) -> (String, usize) {

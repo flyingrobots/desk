@@ -657,8 +657,12 @@ function renderPointerWitnessAtDisplayPlayhead(playheadMs) {
   }
 
   const stageRect = wrap.getBoundingClientRect();
+  const escapedNodeId =
+    typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(String(focus.target_graph_node_id))
+      : String(focus.target_graph_node_id).replace(/["\\]/g, "\\$&");
   const targetNode = document.querySelector(
-    `#graph-svg g.graph-node[data-node-id="${focus.target_graph_node_id}"] rect.node-rect`
+    `#graph-svg g.graph-node[data-node-id="${escapedNodeId}"] rect.node-rect`
   );
   const targetRect = targetNode ? targetNode.getBoundingClientRect() : null;
   const witness = evaluatePointerWitness(
