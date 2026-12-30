@@ -8,9 +8,9 @@ Desk is an experimental terminal workspace where you and several AI agents work 
 
 Say you ask for a bass line. Halfway through the answer, you add “Wait, leave the first four bars empty.” What happens if the agent ignores the interruption and finishes anyway?
 
-Desk drops the late reply. Both of your messages stay in the room. The next speaker gets the correction, and nobody has to paste it into three other terminals.
+Desk rejects the late reply from the room history, so it is never posted. Both of your messages stay in the room, and the next speaker gets the correction without anyone pasting it into three other terminals. That guard keeps stale replies out of the room history rather than rolling back the local chat log: if an interruption lands while the live runner is already appending a finished reply, the post is still suppressed, though that written line can remain in `chat.jsonl` for later agent context.
 
-The [group chat test](test/group-chat.test.mjs) deliberately makes an agent ignore cancellation. It checks that the stale answer never enters the chat history and that the fresh answer responds to both messages.
+The [group chat test](test/group-chat.test.mjs) exercises the floor controller by making an agent ignore cancellation. It checks that the stale answer never enters the room history and that the fresh answer responds to both messages.
 
 ## Who gets the floor?
 
@@ -33,7 +33,7 @@ npm ci
 npm run build
 ```
 
-**Before starting**, check `~/.config/desk/agents.json` if it exists. Every configured profile joins automatically. A message without a mention can send up to the last 15 room messages to every configured agent for bidding. Start without profiles to try the editor offline.
+**Before starting**, check your active profile file if it exists: Desk reads `DESK_AGENTS_CONFIG` when set, otherwise `$XDG_CONFIG_HOME/desk/agents.json` when `XDG_CONFIG_HOME` is an absolute path, and `~/.config/desk/agents.json` otherwise. Every configured profile joins automatically. A message without a mention can send up to the last 15 room messages to every configured agent for bidding. Start without profiles to try the editor offline.
 
 ```sh
 npm start
