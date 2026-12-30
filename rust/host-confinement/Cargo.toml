@@ -1,0 +1,16 @@
+[package]
+name = "desk-host-confinement"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+publish = false
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

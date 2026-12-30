@@ -6,6 +6,11 @@ rust-version = "1.100.1"
 license = "Apache-2.0"
 publish = false
 
+[workspace]
+members = [".", "rust/host-confinement"]
+default-members = [".", "rust/host-confinement"]
+exclude = ["rust/bin", "experiments/echo-draft"]
+
 [lib]
 path = "rust/src/lib.rs"
 crate-type = ["rlib", "cdylib"]
