@@ -37,7 +37,7 @@ npm run build
 
 - Every configured profile joins automatically, and OpenAI-compatible (`openai`) profiles without an explicit `models` list query `GET ${baseUrl}/models` on startup.
 - Bidding can send up to the last 15 room messages (including persisted `chat.jsonl` turns) to every configured profile — both on unmentioned prompts and during follow-up bidding after an `@mention`ed reply completes (unless that reply ends with `@earthling` on its own final line).
-- Replying turns include recent `chat.jsonl` history (up to 120,000 characters, or the full newest entry if it exceeds that limit on `stdin` and `openai` profiles) and advertise `DESK_CHAT_SEARCH`, which lets a replying agent run up to 2 searches (up to 50 matches each) across the entire `chat.jsonl` log from line 1 to EOF (shared across projects unless `DESK_CHAT_LOG` is set).
+- Replying turns include recent `chat.jsonl` history (up to 120,000 characters, or the full newest entry if it exceeds that limit on `stdin` and `openai` profiles) and advertise `DESK_CHAT_SEARCH`, which lets a replying agent run up to 2 searches (up to 50 matches each) across the entire `chat.jsonl` log from line 1 to EOF. The history is shared by every project that uses the same log path—one global file by default; set a distinct `DESK_CHAT_LOG` per project to keep histories separate.
 
 Start without profiles to try the editor offline; if you already have a profile file, point `DESK_AGENTS_CONFIG` at a temporary file containing `{"agents":[]}` instead of modifying it.
 
