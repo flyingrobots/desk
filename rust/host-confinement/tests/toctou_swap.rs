@@ -1,5 +1,5 @@
 //! Concurrent intermediate-directory symlink-swap TOCTOU regression tests (`F-4`).
-#![cfg(unix)]
+#![cfg(any(target_os = "macos", target_os = "linux"))]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

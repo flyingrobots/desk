@@ -30,9 +30,13 @@ enum RootLookupError {
 
 /// A set of open directory descriptors representing authorized host read roots.
 ///
-/// Each authorized root is opened once with `O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NONBLOCK`.
+/// Each authorized root is opened once with
+/// `O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY`.
 /// Reads traverse relative [`VirtualPath`] components strictly via `openat` with
-/// `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`, never re-resolving host path strings.
+/// `O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | O_NOCTTY`, never re-resolving host path
+/// strings.
+///
+/// Available only on Unix targets (`#[cfg(unix)]`).
 #[derive(Debug)]
 pub struct ConfinedRootSet {
     roots: Vec<OpenedRoot>,
@@ -44,11 +48,34 @@ impl ConfinedRootSet {
         Self { roots: Vec::new() }
     }
 
-    /// Opens each configured host root directory once as an `O_DIRECTORY | O_CLOEXEC` descriptor.
+    /// Opens each configured host root directory once as an
+    /// `O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY` descriptor.
     ///
     /// Absent [`RootPresence::Optional`] roots (`ENOENT`) are skipped without failing or breaking
     /// other valid roots. If zero roots remain open, every subsequent read fails closed with
     /// [`ConfinementError::NoAuthorizedRoots`].
+    ///
+    /// # Trust boundary and lifecycle
+    ///
+    /// `RootSpec` paths must come from trusted host configuration, not untrusted input. Each
+    /// configured root is opened via
+    /// `openat(AT_FDCWD, path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY)`
+    /// *without* `O_NOFOLLOW`: symlinks along or at the configured root path are followed once at
+    /// open time (supporting OS symlinked roots such as macOS `/tmp` → `/private/tmp`), and
+    /// relative paths resolve against the process current working directory (`CWD`) at open time.
+    /// `O_NOFOLLOW` confinement applies strictly to every component of the untrusted
+    /// [`VirtualPath`] traversed *within* an opened root descriptor.
+    ///
+    /// Under [`RootPresence::Optional`], any path whose open returns `ENOENT` — including an
+    /// absent directory, a dangling symlink, or an empty path (`""`) — is skipped without error.
+    ///
+    /// Opened descriptors pin their root directory inodes for the lifetime of the
+    /// `ConfinedRootSet`: creating a previously absent optional root later does not make it
+    /// visible, and renaming or replacing a root directory path on disk after `open` does not
+    /// redirect or revoke reads through the held descriptor until the `ConfinedRootSet` is dropped
+    /// or re-opened. Because roots and intermediate directories are opened with `O_RDONLY`,
+    /// configured root directories and traversed subdirectories require read and execute (`r-x`)
+    /// permissions.
     ///
     /// # Errors
     ///
@@ -83,8 +110,18 @@ impl ConfinedRootSet {
     /// Reads a regular file located at `path` within the authorized root set, capped at `max_bytes`.
     ///
     /// Searches active roots in configuration order. Only `ENOENT` continues to the next root;
-    /// any security or I/O rejection (symlink, hard link, FIFO, size limit, permission error)
-    /// fails closed immediately.
+    /// any security or I/O rejection (symlink, hard link, FIFO, device node, size limit,
+    /// permission error) fails closed immediately.
+    ///
+    /// # Semantics and limits
+    ///
+    /// The caller owns `max_bytes` ([`ByteLimit`]); this crate imposes no built-in default or
+    /// ceiling. Pre-read `fstat` checks (`RegularFile`, `nlink == 1`, `dev`, `ino`) are
+    /// point-in-time rather than snapshot-isolated against concurrent local writers, while the
+    /// streaming read loop still enforces `max_bytes` and records the exact `bytes.len()` actually
+    /// read in [`ConfinedFileMetadata::len`]. On platforms with a signed `dev_t`, negative
+    /// `st_dev` values reported by synthetic filesystems fall back to `0` in
+    /// [`ConfinedFileMetadata::dev`].
     ///
     /// # Errors
     ///
@@ -144,7 +181,8 @@ fn open_root_descriptor(
     root_index: usize,
     spec: &RootSpec,
 ) -> Result<Option<OwnedFd>, RootOpenError> {
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let flags =
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY;
     let fd = match retry_eintr(|| openat(CWD, spec.path(), flags, Mode::empty())) {
         Ok(fd) => fd,
         Err(Errno::NOENT) if spec.presence() == RootPresence::Optional => return Ok(None),
@@ -217,7 +255,8 @@ fn open_intermediate_dir(
 ) -> Result<OwnedFd, RootLookupError> {
     // Deliberately omit O_DIRECTORY on intermediate openat so macOS XNU and Linux
     // atomically report ELOOP for symlinks instead of ENOTDIR, then verify Directory via fstat.
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let flags =
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY;
     let next = match retry_eintr(|| openat(dir_fd, component, flags, Mode::empty())) {
         Ok(fd) => fd,
         Err(Errno::NOENT) => return Err(RootLookupError::NotFound),
@@ -270,7 +309,8 @@ fn open_leaf_file(
     path: &VirtualPath,
     leaf: &str,
 ) -> Result<OwnedFd, RootLookupError> {
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let flags =
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY;
     match retry_eintr(|| openat(parent_fd, leaf, flags, Mode::empty())) {
         Ok(fd) => Ok(fd),
         Err(Errno::NOENT) => Err(RootLookupError::NotFound),

@@ -5,6 +5,9 @@ use std::path::PathBuf;
 use crate::VirtualPath;
 
 /// Maximum number of bytes allowed when reading a confined host file.
+///
+/// This crate imposes no built-in default or maximum ceiling; callers own and must pin the
+/// byte ceiling appropriate to their host contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ByteLimit(usize);
 
@@ -20,16 +23,24 @@ impl ByteLimit {
     }
 }
 
-/// Whether a configured host root must exist when opening a [`crate::ConfinedRootSet`].
+/// Whether a configured host root must exist when opened by `ConfinedRootSet::open` (Unix only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RootPresence {
     /// The root must exist and be an accessible directory; missing roots fail closed.
     Required,
-    /// A missing root (`ENOENT`) is skipped without failing or breaking other valid roots.
+    /// Any root whose open returns `ENOENT` — including an absent directory, a dangling symlink,
+    /// or an empty path (`""`) — is skipped without failing or breaking other valid roots.
     Optional,
 }
 
 /// Configuration for a single authorized host root directory.
+///
+/// # Trust boundary
+///
+/// `RootSpec` paths must come from trusted host configuration, not untrusted input. On Unix,
+/// `ConfinedRootSet::open` opens each configured root once without `O_NOFOLLOW` (following
+/// symlinks along or at the root path and resolving relative paths against the process current
+/// working directory) and pins the resulting directory inode for the lifetime of the set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RootSpec {
     path: PathBuf,
@@ -65,11 +76,17 @@ impl RootSpec {
 }
 
 /// Descriptor-verified metadata captured from `fstat` on the opened confined file.
+///
+/// `fstat` checks (`RegularFile`, `nlink == 1`, `dev`, `ino`) are captured point-in-time before
+/// reading rather than snapshot-isolated against concurrent local writers. [`Self::len`] records
+/// the exact number of bytes actually read into [`ConfinedFile::bytes`] (bounded by the caller's
+/// [`ByteLimit`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConfinedFileMetadata {
-    /// Verified byte length read from the descriptor.
+    /// Verified byte length actually read from the descriptor (matches `bytes.len()`).
     pub len: u64,
-    /// Device identifier reported by `fstat`.
+    /// Device identifier reported by `fstat` (negative `st_dev` values on signed-`dev_t`
+    /// platforms fall back to `0`).
     pub dev: u64,
     /// Inode number reported by `fstat`.
     pub ino: u64,

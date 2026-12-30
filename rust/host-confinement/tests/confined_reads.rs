@@ -388,6 +388,61 @@ fn rejects_fifo_named_pipe_without_blocking() {
 }
 
 #[test]
+fn rejects_character_device_nodes_without_blocking() {
+    // Oracle: F-13 / AC-3 — character device nodes (/dev/null, /dev/zero) must be rejected
+    // immediately as non-regular files without blocking or reading unbounded bytes.
+    let roots = ConfinedRootSet::open([RootSpec::required("/dev")]).expect("open /dev root");
+
+    let started = Instant::now();
+    let null_leaf = read_confined_file(&roots, "null", ByteLimit::new(64));
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "/dev/null rejection took too long ({elapsed:?}), indicating blocking open"
+    );
+    assert!(
+        matches!(
+            null_leaf,
+            Err(ConfinementError::NotRegularFile {
+                kind: NonRegularFileKind::CharacterDevice,
+                ..
+            })
+        ),
+        "expected NotRegularFile(CharacterDevice) for /dev/null, got {null_leaf:?}"
+    );
+
+    let null_intermediate = read_confined_file(&roots, "null/child", ByteLimit::new(64));
+    assert!(
+        matches!(
+            &null_intermediate,
+            Err(ConfinementError::NotDirectoryComponent { component, .. })
+                if component == "null"
+        ),
+        "expected NotDirectoryComponent(null) for /dev/null/child, got {null_intermediate:?}"
+    );
+
+    if Path::new("/dev/zero").exists() {
+        let started_zero = Instant::now();
+        let zero_leaf = read_confined_file(&roots, "zero", ByteLimit::new(64));
+        let elapsed_zero = started_zero.elapsed();
+        assert!(
+            elapsed_zero < Duration::from_secs(1),
+            "/dev/zero rejection took too long ({elapsed_zero:?}), indicating blocking or unbounded read"
+        );
+        assert!(
+            matches!(
+                zero_leaf,
+                Err(ConfinementError::NotRegularFile {
+                    kind: NonRegularFileKind::CharacterDevice,
+                    ..
+                })
+            ),
+            "expected NotRegularFile(CharacterDevice) for /dev/zero, got {zero_leaf:?}"
+        );
+    }
+}
+
+#[test]
 fn rejects_directory_leaf_and_non_directory_intermediate_component() {
     let ws = TempWorkspace::new("dir-vs-file");
     let root = ws.mkdir("root");

@@ -89,7 +89,7 @@ mod tests {
     use std::io::{self, Cursor, Read};
 
     use super::read_bounded;
-    use crate::{ByteLimit, ConfinementError, VirtualPath};
+    use crate::{ByteLimit, ConfinementError, VirtualPath, VirtualPathError};
 
     struct CountingStream {
         remaining: usize,
@@ -132,10 +132,9 @@ mod tests {
     }
 
     #[test]
-    fn streaming_read_bounded_stops_at_max_bytes_plus_one_without_draining_stream() {
-        let Ok(path) = VirtualPath::parse("growing.bin") else {
-            return;
-        };
+    fn streaming_read_bounded_stops_at_max_bytes_plus_one_without_draining_stream()
+    -> Result<(), VirtualPathError> {
+        let path = VirtualPath::parse("growing.bin")?;
         let mut stream = CountingStream {
             remaining: 10 * 1024 * 1024,
             bytes_emitted: 0,
@@ -150,13 +149,12 @@ mod tests {
             }) if limit == ByteLimit::new(32)
         ));
         assert_eq!(stream.bytes_emitted, 33);
+        Ok(())
     }
 
     #[test]
-    fn streaming_read_bounded_accepts_exact_limit_and_zero_limit() {
-        let Ok(path) = VirtualPath::parse("exact.bin") else {
-            return;
-        };
+    fn streaming_read_bounded_accepts_exact_limit_and_zero_limit() -> Result<(), VirtualPathError> {
+        let path = VirtualPath::parse("exact.bin")?;
         let exact = read_bounded(Cursor::new(vec![b'k'; 16]), &path, ByteLimit::new(16));
         assert!(matches!(exact, Ok(ref bytes) if bytes.len() == 16));
 
@@ -168,13 +166,12 @@ mod tests {
             over_zero,
             Err(ConfinementError::SizeLimitExceeded { observed: 1, .. })
         ));
+        Ok(())
     }
 
     #[test]
-    fn streaming_read_bounded_retries_eintr_and_maps_would_block() {
-        let Ok(path) = VirtualPath::parse("signal.bin") else {
-            return;
-        };
+    fn streaming_read_bounded_retries_eintr_and_maps_would_block() -> Result<(), VirtualPathError> {
+        let path = VirtualPath::parse("signal.bin")?;
         let retried = read_bounded(
             InterruptedThenData {
                 interrupted: false,
@@ -187,5 +184,6 @@ mod tests {
 
         let blocked = read_bounded(WouldBlockReader, &path, ByteLimit::new(16));
         assert!(matches!(blocked, Err(ConfinementError::WouldBlock { .. })));
+        Ok(())
     }
 }
