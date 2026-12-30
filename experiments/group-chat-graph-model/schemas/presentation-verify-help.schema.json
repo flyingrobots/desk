@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "desk.exp.presentation_verify.help/1.0.0",
+  "title": "echo-presentation-verify structured help line",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["_schema", "kind", "program", "description", "report_schema", "subcommands", "flags", "exit_codes"],
+  "properties": {
+    "_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version"],
+      "properties": {
+        "id": { "const": "desk.exp.presentation_verify.help" },
+        "version": { "const": "1.0.0" }
+      }
+    },
+    "kind": { "const": "help" },
+    "program": { "const": "echo-presentation-verify" },
+    "description": { "type": "string" },
+    "subcommand": { "type": "string" },
+    "default_session_id": { "type": "string" },
+    "report_schema": { "const": "desk.exp.verification_report/v1" },
+    "subcommands": { "type": "array", "items": { "type": "string" } },
+    "flags": { "type": "array", "items": { "type": "string" } },
+    "exit_codes": { "type": "object", "additionalProperties": { "type": "string" } }
+  }
+}

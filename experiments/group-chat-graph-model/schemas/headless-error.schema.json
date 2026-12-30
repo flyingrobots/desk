@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "desk.exp.group_chat.error/1.0.0",
+  "title": "headless structured error line",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["_schema", "kind", "code", "message"],
+  "properties": {
+    "_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version"],
+      "properties": {
+        "id": { "const": "desk.exp.group_chat.error" },
+        "version": { "const": "1.0.0" }
+      }
+    },
+    "kind": { "const": "error" },
+    "code": { "type": "string", "minLength": 1 },
+    "message": { "type": "string", "minLength": 1 }
+  }
+}

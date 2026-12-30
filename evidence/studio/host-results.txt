@@ -1,0 +1,4 @@
+Mock synth absent, ambient present -> available=true, no spawn, no callback, undefined result
+Mock exit 0 -> onEnded(), stderr ignored
+Mock exit 1 -> onEnded(), stderr ignored
+Mock A at 80 BPM replaced by B at 120 BPM. Late A telemetry before B data -> playing=true, bpm=80

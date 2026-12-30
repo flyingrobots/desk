@@ -1,0 +1,5 @@
+Implicit file reads [{"op":"read","path":"plan.ambyte","revision":1}]
+No SDK • file writer advice remains
+No SDK • asked for source, required expression
+Full shelf • file writer advice remains
+No selection and 1,002 entries • advice to shrink selection remains
