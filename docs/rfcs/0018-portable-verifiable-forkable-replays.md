@@ -1,5 +1,5 @@
 ---
-title: "RFC 0014 · Portable, Verifiable, Forkable Replays"
+title: "RFC 0018 · Portable, Verifiable, Forkable Replays"
 summary: "Turn a QA report into a reproducible failure, an editable alternative history and a regression test."
 type: rfc
 status: proposed
@@ -9,7 +9,7 @@ created: 2026-12-20
 related: [0011-ambyte-project-files.md, 0008-witnessed-delegation-and-handoff.md]
 ---
 
-# RFC 0014 · Portable, Verifiable, Forkable Replays
+# RFC 0018 · Portable, Verifiable, Forkable Replays
 
 A ball passes through a wall. QA presses **Report bug**. A developer on another machine
 opens the attachment, sees the ball pass through the wall and drags it back to the instant
