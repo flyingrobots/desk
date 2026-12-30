@@ -561,13 +561,15 @@ function startChatAgent(
   };
 }
 
-async function discoverOpenAiModels(profile: AgentProfile): Promise<AgentProfile> {
-  if (profile.transport !== 'openai' || (profile.models !== undefined && profile.models.length > 0)) {
+async function discoverOpenAiModels(profile: AgentProfile, signal?: AbortSignal): Promise<AgentProfile> {
+  if (signal?.aborted || profile.transport !== 'openai' || (profile.models !== undefined && profile.models.length > 0)) {
     return profile;
   }
   const baseUrl = (profile.baseUrl ?? 'http://127.0.0.1:1234/v1').replace(/\/+$/u, '');
   try {
-    const res = await fetch(`${baseUrl}/models`, { signal: AbortSignal.timeout(800) });
+    const timeoutSignal = AbortSignal.timeout(800);
+    const requestSignal = signal !== undefined ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+    const res = await fetch(`${baseUrl}/models`, { signal: requestSignal });
     if (!res.ok) return profile;
     const json: unknown = await res.json();
     const data = isObject(json) && Array.isArray(json['data']) ? json['data'] : [];
@@ -694,7 +696,7 @@ function bidChatAgent(path: string): NonNullable<Agents['bid']> {
 export async function openAgents(
   capture?: CaptureInvocation,
   emitTick?: TickArtifactSink,
-  options?: { readonly sessionNonce?: string },
+  options?: { readonly sessionNonce?: string; readonly signal?: AbortSignal },
 ): Promise<Agents> {
   const tools = openPureTools(emitTick);
   const logPath = chatLogPath();
@@ -713,7 +715,7 @@ export async function openAgents(
   const path = configured ?? join(root, 'desk', 'agents.json');
   try {
     const config: unknown = JSON.parse(await readFile(path, 'utf8'));
-    const profiles = await Promise.all(parseAgentProfiles(config).map(discoverOpenAiModels));
+    const profiles = await Promise.all(parseAgentProfiles(config).map((profile) => discoverOpenAiModels(profile, options?.signal)));
     const rawDefaultAgent = isObject(config) ? config['defaultAgent'] : undefined;
     let validDefaultAgent: string | undefined;
     let staleDefaultWarning: string | undefined;
@@ -735,8 +737,9 @@ export async function openAgents(
       ...(validDefaultAgent !== undefined ? { defaultAgent: validDefaultAgent } : {}),
       ...(staleDefaultWarning !== undefined ? { configError: staleDefaultWarning } : {}),
     };
+    if (options?.signal?.aborted) return agents;
     try {
-      await syncKittensToWarp(profiles, tools.project, randomUUID());
+      await syncKittensToWarp(profiles, tools.project, randomUUID(), options?.signal);
       return agents;
     } catch (error) {
       const syncWarning = 'Kitten sync failed. ' + (error instanceof Error ? error.message : 'Project unavailable.');

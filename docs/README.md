@@ -4,7 +4,7 @@ Start with [installation and your first draft](../README.md). Choose a guide by 
 
 | Guide | What you can do |
 | --- | --- |
-| [Workspace controls](topics/workspace/README.md) | Edit drafts, change settings and switch panels |
+| [Workspace controls](topics/workspace/README.md) | Boot, the title screen, commands, cosmos, drafts, settings, and panels |
 | [Connect an agent](topics/kittens/README.md) | Configure a Kitten, select a model and manage shared chat and speech |
 | [Projects and shared tools](topics/projects/README.md) | Install the toolchain, fork revisions and publish a tool |
 | [SDKs and lawpacks](topics/sdk-and-lawpacks/README.md) | Choose a compiler profile and install the optional Studio bundles |

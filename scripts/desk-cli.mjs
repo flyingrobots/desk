@@ -48,12 +48,12 @@ const tool = defineTool({
   version: '0.1.0',
   commands: {
     open: {
-      intent: 'Open Desk and record committed Echo ticks in shared history',
+      intent: 'Open Desk and record committed Echo ticks in shared history (options: --history-days <1..36500>)',
       effects: { reads: ['Desk Wasm bindings and module', 'terminal input'], writes: ['terminal display'], network: false, idempotent: false },
       emits: [{ ...tickType, schema: tickSchema }],
     },
     status: {
-      intent: 'Check that the selected Desk engine opens and supplies its initial draft',
+      intent: 'Check that the selected Desk engine opens and supplies its initial draft (options: --engine <echo-wasm|rust-wasm>)',
       effects: { reads: ['Desk Wasm bindings and module'], writes: [], network: false, idempotent: true },
       emits: [{ ...resultType, schema }],
     },
@@ -62,8 +62,74 @@ const tool = defineTool({
   human: (record) => record.event === 'result' && 'engine' in record ? `Desk engine ready (${record.engine}).` : null,
 });
 
-export async function deskMain(args, dir, runDesk) {
-  const engineName = args[0] !== 'open' && process.env.DESK_ECHO_PILOT === '0' ? 'rust-wasm' : 'echo-wasm';
+const PARLEY_DISCOVERY_FLAGS = new Set(['--schema', '--help', '-h']);
+const PARLEY_RUNTIME_FLAGS = new Set(['--human', '--humanize', '--dry-run']);
+const VALID_ENGINES = new Set(['echo-wasm', 'rust-wasm']);
+const DEFAULT_HISTORY_DAYS = 14;
+const HISTORY_MAX_DAYS = 36500;
+
+function parseEnvHistoryDays(env) {
+  const raw = env.PARLEY_VOUS_HISTORY_DAYS?.trim();
+  if (!raw || !/^[1-9][0-9]*$/u.test(raw)) return DEFAULT_HISTORY_DAYS;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= HISTORY_MAX_DAYS
+    ? parsed
+    : DEFAULT_HISTORY_DAYS;
+}
+
+function splitParleyArgs(rawArgs) {
+  const dash = rawArgs.indexOf('--');
+  const beforeDash = dash === -1 ? rawArgs : rawArgs.slice(0, dash);
+  const afterDash = dash === -1 ? [] : rawArgs.slice(dash);
+  const hasDiscovery = beforeDash.some((arg) => PARLEY_DISCOVERY_FLAGS.has(arg));
+  const deskTokens = [
+    ...beforeDash.filter((arg) => !PARLEY_DISCOVERY_FLAGS.has(arg) && !PARLEY_RUNTIME_FLAGS.has(arg)),
+    ...afterDash,
+  ];
+  return { hasDiscovery, deskTokens };
+}
+
+export async function deskMain(args, dir, runDesk, openEngine) {
+  const { hasDiscovery, deskTokens } = splitParleyArgs(args);
+  let parsed;
+  let optionError;
+  let selectedEngine;
+  let selectedHistoryDays;
+
+  if (!hasDiscovery) {
+    const { parseDeskCli } = await import('../dist/cli/parse-desk-cli.js');
+    parsed = parseDeskCli(deskTokens);
+    if (parsed.ok && parsed.value.kind === 'version' && !args.includes('--')) {
+      process.stdout.write(`${parsed.value.version}\n`);
+      return 0;
+    }
+    if (parsed.ok && parsed.value.kind === 'command') {
+      const { command, args: parsedArgs } = parsed.value.invocation;
+      if (command === 'status' && parsedArgs.engine !== undefined) {
+        if (VALID_ENGINES.has(parsedArgs.engine)) {
+          selectedEngine = parsedArgs.engine;
+        } else {
+          optionError = `Unsupported --engine value ${JSON.stringify(parsedArgs.engine)}. Expected 'echo-wasm' or 'rust-wasm'.`;
+        }
+      }
+      if (command === 'open' && parsedArgs.historyDays !== undefined) {
+        if (Number.isInteger(parsedArgs.historyDays) && parsedArgs.historyDays >= 1 && parsedArgs.historyDays <= HISTORY_MAX_DAYS) {
+          selectedHistoryDays = parsedArgs.historyDays;
+        } else {
+          optionError = `Expected --history-days to be an integer between 1 and ${HISTORY_MAX_DAYS}.`;
+        }
+      }
+    }
+  }
+
+  const effectiveHistoryDays = selectedHistoryDays ?? parseEnvHistoryDays(process.env);
+  const parleyEnv = {
+    ...process.env,
+    PARLEY_VOUS_HISTORY: dir,
+    ...(selectedHistoryDays !== undefined ? { PARLEY_VOUS_HISTORY_DAYS: String(selectedHistoryDays) } : {}),
+  };
+  const engineName = selectedEngine
+    ?? (deskTokens[0] !== 'open' && process.env.DESK_ECHO_PILOT === '0' ? 'rust-wasm' : 'echo-wasm');
   let interactive = false;
   let suppressStderr = false;
   return await main(tool, ['desk', ...args], async (run) => {
@@ -84,8 +150,8 @@ export async function deskMain(args, dir, runDesk) {
       return;
     }
 
-    const { openDraftEngine } = await import('../dist/open-draft-engine.js');
-    const engine = openDraftEngine();
+    const open = openEngine ?? (await import('../dist/open-draft-engine.js')).openDraftEngine;
+    const engine = open(undefined, engineName);
     try {
       let receivedDraft = false;
       const subscription = engine.subscribeToDraft(() => { receivedDraft = true; });
@@ -100,7 +166,7 @@ export async function deskMain(args, dir, runDesk) {
       engine: engineName,
     }, resultType);
   }, {
-    env: { ...process.env, PARLEY_VOUS_HISTORY: dir },
+    env: parleyEnv,
     stdout: {
       write(line) {
         // Bijou owns terminal stdout during an interactive run. Parley-vous retains
@@ -113,22 +179,39 @@ export async function deskMain(args, dir, runDesk) {
         if (!suppressStderr) process.stderr.write(line);
       },
     },
-    resolved(args, command) {
-      if (args.length > 0) throw new Error(`desk ${command} takes no arguments.`);
+    resolved(_rawRest, command) {
+      if (parsed !== undefined) {
+        if (!parsed.ok) throw new Error(parsed.error.message);
+        if (optionError !== undefined) throw new Error(optionError);
+        if (parsed.value.kind !== 'command' || parsed.value.invocation.command !== command) {
+          throw new Error(`Unexpected arguments for desk ${command}.`);
+        }
+      }
       if (command === 'open') {
         if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('desk open requires an interactive terminal.');
         interactive = true;
         suppressStderr = true;
+        return {
+          command,
+          args: parsed?.ok && parsed.value.kind === 'command' ? parsed.value.invocation.args : {},
+          engine: engineName,
+          historyDays: effectiveHistoryDays,
+        };
       }
-      return { command, args, engine: engineName };
+      return {
+        command,
+        args: parsed?.ok && parsed.value.kind === 'command' ? parsed.value.invocation.args : {},
+        engine: engineName,
+      };
     },
   });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { historyDirectory } = await import('../dist/parley-history.js');
-  const args = process.argv.slice(2);
-  process.exitCode = await deskMain(args.length ? args : ['status'], historyDirectory(), async emitTick => {
+  const rawArgs = process.argv.slice(2);
+  const args = rawArgs.length > 0 ? rawArgs : ['status'];
+  process.exitCode = await deskMain(args, historyDirectory(), async emitTick => {
     const { runDesk } = await import('../dist/desk-terminal.js');
     await runDesk(emitTick);
   });

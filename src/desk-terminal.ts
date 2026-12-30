@@ -2,7 +2,7 @@ import { openJim } from './node-jim.js';
 import { randomInt } from 'node:crypto';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { createEventBus, run } from '@flyingrobots/bijou-tui';
-import { createDeskApp } from './desk-app.js';
+import { createDeskApplication } from './desk-application.js';
 import { readParleyHistory } from './parley-history.js';
 import { openFlybyMeshes } from './node-flybys.js';
 import { openSpeech } from './node-speech.js';
@@ -12,45 +12,87 @@ import { openAgents } from './node-agents.js';
 import { openDraftEngine } from './open-draft-engine.js';
 import { createDeskInputNormalizer, createDeskPasteReader } from './ui/terminal-keys.js';
 import type { TickArtifactSink } from './echo-draft-engine.js';
+import type { AmbientPort } from './node-ambient.js';
+import type { BootPort, DeskSession } from './ports/boot-port.js';
 
 const RESET_MOUSE_TRACKING = '\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l';
 const ENABLE_SGR_BUTTON_TRACKING = '\x1b[?1006h\x1b[?1002h';
 
-export async function runDesk(emitTick: TickArtifactSink): Promise<void> {
-  const engine = openDraftEngine(emitTick);
+export async function runDeskLifecycle(
+  runApp: (ports: BootPort) => Promise<void>,
+  boot: (signal: AbortSignal) => Promise<DeskSession>,
+  cleanup: () => void,
+): Promise<void> {
+  const bootAbort = new AbortController();
+  let pendingBoot: Promise<DeskSession> | undefined;
   try {
-    const base = initDefaultContext();
-    const pasteBus = createEventBus<{ type: 'terminal.paste'; text: string }>();
-    const ctx = {
-      ...base,
-      io: {
-        ...base.io,
-        rawInput: (handler: (key: string) => void) => {
-          // Bijou opens the terminal before starting input. Select one tracking mode
-          // in the order that forwards native mouse events in Rex.
-          base.io.write(RESET_MOUSE_TRACKING + ENABLE_SGR_BUTTON_TRACKING + '\x1b[?2004h');
-          const normalize = createDeskInputNormalizer();
-          const reader = createDeskPasteReader((raw) => {
-            const input = normalize(raw);
-            if (input !== '') handler(input);
-          }, (text) => pasteBus.emit({ type: 'terminal.paste', text }));
-          const input = base.io.rawInput(reader.write);
-          return { dispose() { reader.dispose(); input.dispose(); } };
-        },
+    await runApp({
+      boot: () => {
+        pendingBoot = boot(bootAbort.signal);
+        return pendingBoot;
       },
-    };
-    const [agents, speech, ambient] = await Promise.all([openAgents(undefined, emitTick), openSpeech(), openAmbient()]);
-    const flybys = await openFlybyMeshes(agents.profiles.flatMap(p => p.mesh ? [p.mesh] : []));
-    const interactive = base.mode === 'interactive';
-    if (interactive) base.io.write('\x1b[>1u\x1b[>4;1m');
-    try {
-      await run(createDeskApp(ctx, engine, readParleyHistory, agents, flybys, speech, randomInt(2 ** 32), createChatHistoryReader(), (receive) => pasteBus.on((event) => { if (event.type === 'terminal.paste') receive(event.text); }), ambient, openJim), { ctx, mouse: true, mouseMode: 'drag' });
-    } finally {
-      ambient.stop();
-      pasteBus.dispose();
-      if (interactive) base.io.write('\x1b[?2004l\x1b[<1u\x1b[>4;0m');
-    }
+    });
   } finally {
-    engine.dispose();
+    bootAbort.abort();
+    await pendingBoot?.catch(() => undefined);
+    cleanup();
   }
+}
+
+export async function runDesk(emitTick: TickArtifactSink): Promise<void> {
+  const base = initDefaultContext();
+  const pasteBus = createEventBus<{ type: 'terminal.paste'; text: string }>();
+  const ctx = {
+    ...base,
+    io: {
+      ...base.io,
+      rawInput: (handler: (key: string) => void) => {
+        // Bijou opens the terminal before starting input. Select one tracking mode
+        // in the order that forwards native mouse events in Rex.
+        base.io.write(RESET_MOUSE_TRACKING + ENABLE_SGR_BUTTON_TRACKING + '\x1b[?2004h');
+        const normalize = createDeskInputNormalizer();
+        const reader = createDeskPasteReader((raw) => {
+          const input = normalize(raw);
+          if (input !== '') handler(input);
+        }, (text) => pasteBus.emit({ type: 'terminal.paste', text }));
+        const input = base.io.rawInput(reader.write);
+        return { dispose() { reader.dispose(); input.dispose(); } };
+      },
+    },
+  };
+  let engine: ReturnType<typeof openDraftEngine> | undefined;
+  let ambient: AmbientPort | undefined;
+  const interactive = base.mode === 'interactive';
+  if (interactive) base.io.write('\x1b[>1u\x1b[>4;1m');
+  await runDeskLifecycle(
+    (ports) => run(createDeskApplication(ctx, ports), { ctx, mouse: true, mouseMode: 'drag' }),
+    async (signal) => {
+      engine = openDraftEngine(emitTick);
+      const [agents, speech, openedAmbient] = await Promise.all([
+        openAgents(undefined, emitTick, { signal }), openSpeech(), openAmbient(),
+      ]);
+      ambient = openedAmbient;
+      const flybys = signal.aborted
+        ? []
+        : await openFlybyMeshes(agents.profiles.flatMap(p => p.mesh ? [p.mesh] : []));
+      return {
+        engine,
+        readHistory: readParleyHistory,
+        agents,
+        flybys,
+        speech,
+        bunnySeed: randomInt(2 ** 32),
+        readChat: createChatHistoryReader(),
+        readPaste: (receive) => pasteBus.on((event) => { if (event.type === 'terminal.paste') receive(event.text); }),
+        ambient,
+        openJim,
+      };
+    },
+    () => {
+      ambient?.stop();
+      pasteBus.dispose();
+      engine?.dispose();
+      if (interactive) base.io.write('\x1b[?2004l\x1b[<1u\x1b[>4;0m');
+    },
+  );
 }

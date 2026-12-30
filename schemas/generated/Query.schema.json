@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://flyingrobots.dev/desk/schemas/Query",
+  "title": "Query",
+  "type": "object",
+  "required": [
+    "stack"
+  ],
+  "properties": {
+    "stack": {
+      "$ref": "https://flyingrobots.dev/desk/schemas/DeskStateStack"
+    },
+    "activeScreen": {
+      "anyOf": [
+        {
+          "$ref": "https://flyingrobots.dev/desk/schemas/DeskScreenState"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}

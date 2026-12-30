@@ -47,10 +47,13 @@ npm start
 
 ## Try the editor
 
-1. Press `i` and type a draft.
-2. Press `Esc`, then `i` again. Your draft should still be there.
-3. Press `Enter`. With no profiles, the submitted text flashes in the workspace. With agents connected, it goes to the room and chat turns are logged to `DESK_CHAT_LOG` when set, otherwise `$XDG_STATE_HOME/desk/chat.jsonl` when `XDG_STATE_HOME` is an absolute path, or `~/.local/state/desk/chat.jsonl`.
-4. Press `Ctrl+C` to quit.
+Desk boots to an animated contour title screen and waits for **Enter** to open **cosmos**, the workspace.
+
+1. Press `Enter` on the title screen to open cosmos.
+2. Press `i` and type a draft.
+3. Press `Esc`, then `i` again. Your draft should still be there.
+4. Press `Enter`. With no profiles, the submitted text flashes in the workspace. With agents connected, it goes to the room and chat turns are logged to `DESK_CHAT_LOG` when set, otherwise `$XDG_STATE_HOME/desk/chat.jsonl` when `XDG_STATE_HOME` is an absolute path, or `~/.local/state/desk/chat.jsonl`.
+5. Press `Ctrl+C` to open the quit confirm, then `Y` or `Enter` to quit.
 
 To try the interruption case without a model, run the [floor tests](test/group-chat.test.mjs) after building.
 

@@ -13,9 +13,16 @@ function hasDeskCore(module: unknown): module is { DeskCore: new () => WasmDeskC
     && 'free' in prototype && typeof prototype.free === 'function';
 }
 
+export type DraftEngineKind = 'echo-wasm' | 'rust-wasm';
+
 const require = createRequire(import.meta.url);
-export function openDraftEngine(emitTick?: TickArtifactSink): DeskEngine & { dispose(): void } {
-  if (emitTick || process.env['DESK_ECHO_PILOT'] !== '0') {
+export function openDraftEngine(
+  emitTick?: TickArtifactSink,
+  engineKind?: DraftEngineKind,
+): DeskEngine & { dispose(): void } {
+  const useEcho = emitTick !== undefined
+    || (engineKind !== undefined ? engineKind === 'echo-wasm' : process.env['DESK_ECHO_PILOT'] !== '0');
+  if (useEcho) {
     let bindings: unknown;
     try {
       bindings = require('../target/desk-echo/index.cjs');

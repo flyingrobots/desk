@@ -4,11 +4,22 @@ Desk uses the published `parley-vous` npm package (`parley-vous/write`) for stru
 
 ```sh
 npm run --silent cli -- status
+npm run --silent cli -- status --engine rust-wasm
+npm run --silent cli -- open --history-days 30
 npm run --silent cli -- status --help
 npm run --silent cli -- --schema
+npm run --silent cli -- --version
 ```
 
-_Listing 1. Check the engine and inspect the CLI schema using the Parley-vous writer._
+_Listing 1. Check an engine, set history retention, inspect CLI discovery and print the CLI version using the Parley-vous writer._
+
+## CLI options
+
+`status --engine <echo-wasm|rust-wasm>` selects the engine to verify and overrides `DESK_ECHO_PILOT`. Without `--engine`, `status` checks `echo-wasm` unless `DESK_ECHO_PILOT=0`.
+
+`open --history-days <1..36500>` overrides `PARLEY_VOUS_HISTORY_DAYS` and prunes older history segments during an interactive TTY run. `npm start` and `npm run dev` launch `open` with default retention settings.
+
+`--version` (including `--version --human`) prints the plain-text Desk version (`0.1.0`) to stdout and exits `0` without opening history or emitting JSON Lines.
 
 ## Find a receipt
 
