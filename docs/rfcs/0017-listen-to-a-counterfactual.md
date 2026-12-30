@@ -86,7 +86,8 @@ compacted-index coupling:
   (ringing across bar 17 in both A and B) to channel 1, and the recognizable downbeat drum hit
   to channel 7 (strictly above all other active channels, since `jam.rs` appends channels in
   ascending `0..8` order — verified by G0’s dry isolation check). In the `Silence` control,
-  remove drum note events rather than zeroing velocity.
+  remove drum note events rather than zeroing velocity, starting from a bar-16 state with no
+  drum voice tail ringing across the bar 16→17 boundary (since `Mute` calls `mixer.silence`).
 - **Option B (optional upstream `studio-dsp` fix):** Key `pan` and `Xorshift64` seeds in
   `studio-dsp::track::build_voices` by `(channel, per_channel_note_idx)` instead of compacted
   `idx` and bump Desk’s `Cargo.toml`/`Cargo.lock` pin before G0 closes, allowing arbitrary
@@ -207,9 +208,11 @@ network or project-write capability. A recorded grant confers no fresh authority
 Build the first verifier as a separate offline reader. Supply it with an independent trust
 anchor obtained outside the downloaded bundle — for example, bundled in the tagged Desk
 verifier release or published in a separate signed repository manifest — that pins **both**
-the parent `Cut` (bars 1–16) **and** the original Take A anchor (`Take A` ID / original
-`Suffix` ID / Echo tip anchor), together with the pinned renderer identity (`renderer source
-commit/tree digest`, `target triple` and `build options`). Supplying only a parent `Cut`
+the parent `Cut` (bars 1–16) **and** the original Take A anchor (`Take A` ID or Echo tip
+anchor; if an `original Suffix ID` anchor is used instead, it is valid only when paired with
+the parent `Cut` anchor and Step 3’s uniform `PerformanceConfig ID` check across `Cut`,
+`Bar[0..19]`, `Take A` and `Take B`), together with the pinned renderer identity (`renderer
+source commit/tree digest`, `target triple`, `build options` and `compiler profile`). Supplying only a parent `Cut`
 anchor without a Take A anchor establishes only that A and B share that parent and differ by
 one edit — not that A is the authentic recorded performance — and must not display **Verified
 fork** for `Replay A`. A digest supplied solely inside the bundle establishes internal
@@ -224,33 +227,53 @@ and require an explicit check of the music-domain transition.
    accepting an omitted private payload behind `Cut.retained context reference` in score-only
    mode. Reject duplicate sequence numbers and unsupported renderer identities. Match the
    pinned `PerformanceConfig` renderer identity (`source digest`, `target triple`, `build
-   options`) against a locally trusted renderer build (checking any `Outer receipt`
-   `executable digest` against a local trusted-build allowlist rather than hashing host-local
-   binary bytes into `PerformanceConfig ID`). Never execute bundle contents.
+   options` and `compiler profile`) against a locally trusted renderer build, validating the
+   **verifier’s own local renderer executable** against the verifier’s local trusted-build
+   allowlist. Treat any `Outer receipt` `executable digest` as observational producer build
+   provenance only — never as a cross-host Step 1 rejection gate and never hashed into
+   `PerformanceConfig ID`. Never execute bundle contents.
 2. Verify the parent `Cut` against the independent parent anchor and Echo evidence. Walk both
    child paths to that exact parent. Recompute bar order, command membership, frame offsets
    and record IDs. Compare Take A’s full suffix against the original suffix resolved from the
    independent Take A anchor or Echo evidence via `Intervention.original suffix ID` — never
    solely from the exported bundle — and reject any difference as **Mismatch**.
-3. Verify that Take A and Take B reference the exact same `PerformanceConfig ID` (locking
-   `initial_session`, `delay`/`reverb`, `clock_profile`, `render_profile`, `build_options`
-   and randomness inputs). Derive B independently by applying the single allowed edit at
-   `Intervention.(bar, slot)` to the verified Take A suffix. Compare every normalized command
-   and referenced asset with the submitted B. Reject a second edit or config/profile drift
-   even if a dishonest exporter recomputed every digest and rendered matching audio.
+3. Verify that `Take A`, `Take B`, and every prefix and suffix `Bar` (`0..19`) all reference
+   the **single `PerformanceConfig ID` committed under parent `Cut`** (resolved through
+   `Cut.last bar ID` and `Bar[0..15]`, locking `initial_session`, `delay`/`reverb`,
+   `clock_profile`, `render_profile`, `build_options`, `compiler profile` and randomness
+   inputs); reject any parent-to-child or bar-to-take config divergence as **Mismatch**.
+   Verify every Fork-protocol intervention admissibility invariant before deriving B:
+   `Intervention.(bar, slot)` targets the profile’s permitted post-cut slot (zero-based
+   `(16, 0)`), Take A’s command at `(bar, slot)` matches `Intervention.expected old value`,
+   the replacement changes **only** the Boolean `muted` field of a `Mute` command on the same
+   channel (rejecting command-kind substitution such as replacing `Mute` with `SetNotes`,
+   `SetPatch`, `Claim` or `SetBpm`), the toggled channel is unmuted (`!muted`) immediately
+   before `Cut`, and no competing `Mute` or `Claim` (ownership change) for that channel
+   appears in bars 16..19. Derive B independently by applying that single verified edit to the
+   verified Take A suffix. Compare every normalized command and referenced asset with the
+   submitted B. Reject any admissibility violation, second edit or config/profile drift as
+   **Mismatch** even if a dishonest exporter recomputed every digest and rendered matching
+   audio.
 4. Rebuild each session from its initial inputs in a fresh process under the pinned local
    renderer build for the same target and profile. No serialized Rust memory is required.
    Compare canonical interleaved 16-bit signed little-endian stereo PCM bytes (excluding
    RIFF/WAV headers) using the conversion, rounding, clipping and byte order frozen in
    `PerformanceConfig.render profile`. Require identical prefix bytes, complete matching bar
-   and full-take PCM digests, and a recomputed `measured first differing frame` on those exact
-   PCM16 bytes. If zero PCM16 frames differ, emit **No audible example established** (with
-   `measured first differing frame = None`) rather than **Verified fork**.
-5. Always evaluate **listening availability** (WAV container parse plus PCM payload digest
-   integrity) independently, even when an earlier evidence check fails: `"Report the earliest
-   failed check"` selects the primary evidence diagnostic, never an early exit that skips
-   audio-safety checks. Emit separate results for ancestry, single edit, render reproduction
-   and listening availability.
+   digests, full-take `Take.audio digest` values and delivered WAV PCM16 payloads, and a
+   recomputed `measured first differing frame` on those exact PCM16 bytes. If zero PCM16
+   frames differ, emit **No audible example established** (with `measured first differing
+   frame = None`) rather than **Verified fork**.
+5. Always evaluate **listening availability** (WAV container parse, canonical `fmt ` header
+   compatibility against `PerformanceConfig` — PCM format `1`, 2 channels, 44,100 Hz, 16-bit
+   samples and matching payload byte length per `studio-dsp::wav::encode_stereo_wav` — plus
+   PCM payload digest integrity against `Take.audio digest`) independently, even when an
+   earlier evidence check fails: `"Report the earliest failed check"` selects the primary
+   evidence diagnostic, never an early exit that skips audio-safety checks. If a `Take`
+   record carrying `audio digest` is missing under **Incomplete history**, fail closed to
+   **Corrupt audio** (refusing playback because payload integrity cannot be verified); missing
+   non-`Take` closure objects with intact `Take` records and matching WAVs remain **Playable**.
+   Emit separate results for ancestry, single edit, render reproduction and listening
+   availability.
 
 Every verification run reports two orthogonal fields — a top-level **evidence verdict** and
 **listening availability** (`Playable` or `Corrupt audio`):
@@ -259,16 +282,16 @@ Every verification run reports two orthogonal fields — a top-level **evidence 
 | --- | --- |
 | **Verified fork** | Independent parent `Cut` and Take A anchors supplied, all Steps 1–4 pass, and at least one canonical PCM16 frame differs |
 | **Internally consistent (unanchored)** | All internal checks pass, but no independent Take A + parent `Cut` anchor was supplied (includes parent-only anchors) |
-| **Playback only** | Precomputed audio files played without running local Steps 1–4 verification |
+| **Playback only** | Precomputed audio files played without running local Steps 1–4 verification (may display a subordinate, non-authoritative origin note such as `Playback only · precomputed by <origin>`, never a verification verdict) |
 | **No audible example established** | Valid anchored single-edit fork where zero canonical PCM16 frames differ (`measured first differing frame = None`) |
 | **Incomplete history** | Any required object in the audio-replay closure is missing (names the missing reference) |
-| **Renderer unavailable** | No locally trusted renderer build matches the fixture’s pinned source digest, target triple and profile |
+| **Renderer unavailable** | No locally trusted renderer build matches the fixture’s pinned source digest, target triple, build options and compiler profile |
 | **Mismatch** | Invalid anchor or parent, forged Take A suffix, extra edit, `PerformanceConfig` drift, falsified difference index or divergent recomputed PCM |
 
 | Listening availability | Condition |
 | --- | --- |
-| **Playable** | Both WAV containers parse cleanly and match their committed canonical PCM16 payloads (remains playable alongside any evidence verdict) |
-| **Corrupt audio** | Either WAV fails container validation or has damaged/bit-flipped audio bytes (playback is strictly refused) |
+| **Playable** | Both WAV containers parse cleanly with `fmt ` headers matching `PerformanceConfig` and match their committed canonical `Take.audio digest` PCM16 payloads (remains playable alongside any evidence verdict) |
+| **Corrupt audio** | Either WAV fails container/`fmt ` validation, has damaged/bit-flipped audio bytes, or cannot be checked because its `Take.audio digest` record is missing (playback is strictly refused) |
 
 Pin the transitive inputs and both outputs until the pair is explicitly released. On restart
 resolve IDs even if project heads advanced. Never substitute today’s project files or silently
@@ -303,8 +326,11 @@ This joins the debugger and the jam in one experience.
 
 A static pair can launch as a clearly labeled browser audition without a browser DSP port.
 A browser playing precomputed WAVs without executing G3 locally must display **Playback only**
-(or an explicitly provenance-qualified **Externally verified at `<origin>`** label
-distinguished from local verification), never bare **Verified fork**. Interactive local
+— optionally accompanied by a subordinate, non-authoritative provenance note (`Playback only ·
+precomputed by <origin>`) — and never **Verified fork** or an unauthenticated `Externally
+verified` badge. Promoting external verification to a distinct verdict requires a later
+specification defining a signed attestation record, pinned verifier public key and offline
+verification step. Interactive local
 rendering of B and bit-exact local PCM verification run in native Desk/CLI under the fixture’s
 pinned native target and profile. Offline visitors verifying a downloaded bundle need a
 locally trusted renderer built for that same pinned target and profile plus the independent
@@ -345,7 +371,7 @@ needs a named test or a documented human observation before its gate closes.
 | G2 | G1 | Echo parent and child records (`PerformanceConfig` through `Outer receipt`), pinning and restart. Kill between child writes. No partial pair becomes visible and A survives. | Lineage, Recovery (persistence/restart) |
 | G3 | G2 | Independent offline reader with independent parent `Cut` + Take A anchor. Accept the clean pair after restart, reject recomputed two-edit and twin-suffix forgeries, and check music-domain compatibility with the causal debugger verifier. | Continuity, Boundary, Silence, Lineage, Recovery, Isolation |
 | G4 | G0 | Keyboard-accessible browser audition with explicit **Playback only** status (no browser DSP port required). Record a listening trial and a no-network replay after fixture load. | Listening |
-| G5 | G3, G4 | Connect browser inspection (**Show the change**), **Try a bad take** failure display, and allowlisted public export with provenance-qualified precomputed status; connect interactive local intervention and local verification in native Desk/CLI under the pinned target (no mandatory browser DSP port). | Silence, Isolation, Listening |
+| G5 | G3, G4 | Connect browser inspection (**Show the change**), **Try a bad take** failure display, and allowlisted public export with explicit **Playback only** status (and optional non-authoritative precomputed-origin note); connect interactive local intervention and local verification in native Desk/CLI under the pinned target (no mandatory browser DSP port). | Silence, Isolation, Listening |
 
 ### Required controls
 
@@ -353,14 +379,20 @@ needs a named test or a documented human observation before its gate closes.
   byte for byte in canonical PCM16. A deliberately reset mixer must lose the sustained voice
   or tail and fail. Also verify channel isolation with `delay.mix = reverb.mix = 0`: toggling
   the drum channel mute on silent (`velocity = 0.0`) or beat-2 drum notes must produce zero
-  sample difference on non-drum channels and zero difference prior to drum onset.
+  sample difference on non-drum channels and zero difference prior to drum onset (ensuring no
+  bar-16 drum voice tail remains active past frame `1,411,200`, since `Mute { muted: true }`
+  invokes `mixer.silence` on ringing voices).
 - **Boundary (G1, G3).** Move the mute one bar early and one bar late. Reject both. Include a
   pending-command leak and a wrong loop phase — injecting a non-zero phase offset (e.g.,
   `bar_counter = 17` or a non-multiple-of-4 cut), since `16 % 4 == 0 == 0 % 4` masks a reset
   counter. Check that A and B can render in either order.
-- **Silence (G0, G3, G5).** Remove the drum note events in bars 17–20 (keeping `!muted`
-  before the cut so admission accepts the edit). Verify that zero canonical PCM16 frames
-  differ and report **No audible example established** (never **Verified fork**).
+- **Silence (G0, G3, G5).** Remove the drum note events in bars 17–20 from a bar-16 state
+  with no active drum voice tail crossing bar 16→17 (either via empty drum notes across the
+  4-bar loop or `SetNotes { channel: 7, notes: [] }` at bar 17 on a pattern whose bar-16 drum
+  voices finish releasing before frame `1,411,200`, since `Mute { muted: true }` invokes
+  `mixer.silence` on ringing voices), keeping `!muted` before the cut so admission accepts the
+  edit. Verify that zero canonical PCM16 frames differ and report **No audible example
+  established** (never **Verified fork**).
 - **Lineage (G2, G3).** Independently reject each of: substituting an equal-state parent from
   another worldline, altering bars 17–20 identically in **both** A and B (e.g., adding a
   post-cut bass edit to both takes while flipping only the allowed drum mute, with recomputed
@@ -370,9 +402,9 @@ needs a named test or a documented human observation before its gate closes.
 - **Recovery (G2, G3).** Advance both heads, restart offline and compare outputs. In separate
   runs remove one required audio-replay closure object (**Incomplete history** / **Playable**
   or **Corrupt audio** as applicable), change the renderer (**Renderer unavailable** /
-  **Playable**), and damage/bit-flip one WAV (**Corrupt audio**, playback refused), plus an
-  intact bad-edit pair (**Mismatch** / **Playable**) and an unanchored clean pair
-  (**Internally consistent (unanchored)** / **Playable**). Assert distinct statuses.
+  **Playable**), and damage/bit-flip one WAV (**Mismatch** / **Corrupt audio**, playback
+  refused), plus an intact bad-edit pair (**Mismatch** / **Playable**) and an unanchored clean
+  pair (**Internally consistent (unanchored)** / **Playable**). Assert distinct statuses.
 - **Isolation (G3, G5).** Count model, tool, network and project-write calls during replay.
   Expect zero. Inject a private sentinel into room context, export a public bundle keeping
   `Cut.retained context reference` as an opaque hash, verify zero sentinel bytes appear in
