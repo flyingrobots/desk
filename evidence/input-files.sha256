@@ -1,0 +1,9 @@
+e1e132acd53a6a250b6eb7921c43aa6a77f077e92b9e7e7106f45826fe90b764  ./desk/scripts/desk-jam-mcp.mjs
+82a7e0fe8188399dd2d0f131dec30eaf985e920365f09bd5ab576d6335641abe  ./desk/src/agent-reply.ts
+c1964441a135ddaaf0cd4e21e0156a701a3694c28a0775890a19915d0ddeee0e  ./desk/src/desk-app.ts
+db891ea6537d681571d81476fe1ebe07a60adda58eddb675ca3613eb3a94338b  ./desk/src/node-ambient.ts
+0b80f1cd317834be07ff1a10337280f808b210b5664616d0443a53ede67ea9d2  ./desk/src/node-pure-tools.ts
+0bd52523c952dbc72c02f88a17fff92e661834a4c34b0bed4228f04a059edda9  ./desk/src/project-files.ts
+e802bb82386b74d459ddfe83c971b8b3dfcff04b4c6e1bd582128ed4de8be506  ./desk/src/pure-tool-protocol.ts
+4b4249b46df89b6c5f23179222e73bc336e0c600d926900ec63d6884ef095377  ./desk/src/studio-bridge.ts
+2f1b67b9743f2ed6142ec49e6aba0a4b4d57707d51235a720048ecd2d9570964  ./studio/src/dsp.rs
