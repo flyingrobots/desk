@@ -15,13 +15,14 @@ use desk_project_warp::schema::{
     BUDGET_CEILING_READ_BYTES, BUDGET_CEILING_STEPS, BUDGET_CEILING_WRITE_BYTES,
     ECHO_WARP_ATOM_LAWPACK_ID, ECHO_WARP_ATOM_MANIFEST_DIGEST, ECHO_WARP_LAWPACK_ID,
     ECHO_WARP_MANIFEST_DIGEST, EDGE_HAS_ATTACHMENT, MAX_ATOM_BYTES, MAX_CLOSURE_DEPTH,
-    MAX_CLOSURE_NODES, MAX_EDGE_SCANS, MAX_OUTGOING_EDGES, MAX_WRITES, PINNED_ECHO_REVISION,
-    TY_AGENT_ATTACHMENT, TY_ATOM_RAW, TY_PROJECT_ROOT, ty_id,
+    MAX_CLOSURE_EDGES, MAX_CLOSURE_NODES, MAX_CLOSURE_OCCURRENCES, MAX_EDGE_SCANS,
+    MAX_OUTGOING_EDGES, MAX_READS, MAX_WRITES, PINNED_ECHO_REVISION, TY_AGENT_ATTACHMENT,
+    TY_ATOM_RAW, TY_PROJECT_ROOT, ty_id,
 };
 use desk_project_warp::{
-    AtomQuery, ClosureCandidate, ClosureDecision, ClosureQuery, EchoWarpAtomLawpackView,
-    EchoWarpLawpackView, EdgeQuery, Guide, LawpackError, ProjectGraphKernel, ProjectName,
-    ReadScope, default_closure_selector,
+    AtomLawpackError, AtomQuery, BudgetUsage, ClosureCandidate, ClosureDecision, ClosureQuery,
+    EchoWarpAtomLawpackView, EchoWarpLawpackView, EdgeQuery, Guide, LawpackError,
+    ProjectGraphKernel, ProjectName, ReadScope, default_closure_selector,
 };
 use echo_edict_canonical::{CanonicalValueV1, encode_canonical_cbor_v1};
 use warp_core::{
@@ -331,7 +332,7 @@ fn unknown_in_scope_node_returns_edge_source_missing_atom_missing_and_closure_st
             node_id: missing,
             type_id: ATOM_TY,
         }),
-        Err(LawpackError::AtomMissing)
+        Err(AtomLawpackError::AtomMissing)
     );
 }
 
@@ -398,7 +399,7 @@ fn exact_atom_byte_boundary_4096_succeeds_and_4097_returns_atom_byte_bound_excee
             node_id: n_over,
             type_id: ATOM_TY,
         }),
-        Err(LawpackError::AtomByteBoundExceeded)
+        Err(AtomLawpackError::AtomByteBoundExceeded)
     );
 }
 
@@ -814,5 +815,693 @@ fn closure_rejects_node_atom_over_64_bytes_with_closure_storage_malformed() {
             default_closure_selector,
         ),
         Err(LawpackError::ClosureStorageMalformed)
+    );
+}
+
+#[test]
+fn failing_closure_calls_charge_session_budget_and_exhaust_at_budget_exceeded() {
+    // Oracle: AC-2/AC-5 monotonic session metering (MAX_READS=64, MAX_EDGE_SCANS=64, readBytes=65536).
+    let root = NodeId([0xa0; 32]);
+    let mut store = GraphStore::new(WARP);
+    let mut nodes = vec![root];
+    store.insert_node(root, NodeRecord { ty: NODE_TY });
+    store.set_node_attachment(
+        root,
+        Some(AttachmentValue::Atom(AtomPayload::new(
+            ATOM_TY,
+            vec![0x11; 64].into(),
+        ))),
+    );
+    for idx in 0..7u8 {
+        let child = NodeId([0xa1 + idx; 32]);
+        nodes.push(child);
+        store.insert_node(child, NodeRecord { ty: NODE_TY });
+        store.set_node_attachment(
+            child,
+            Some(AttachmentValue::Atom(AtomPayload::new(
+                ATOM_TY,
+                vec![0x20 + idx; 64].into(),
+            ))),
+        );
+        store.insert_edge(
+            root,
+            EdgeRecord {
+                id: EdgeId([0xc0 + idx; 32]),
+                from: root,
+                to: child,
+                ty: EDGE_TY_A,
+            },
+        );
+    }
+
+    let mut view = EchoWarpLawpackView::new(&store, scope_for(&nodes, &[EDGE_TY_A]));
+    let query = ClosureQuery {
+        warp_id: WARP,
+        node_id: root,
+        edge_types: vec![EDGE_TY_A],
+        max_nodes: 8,
+        max_depth: 4,
+        guide: Guide {
+            a: 0,
+            b: 0,
+            follow_a: true,
+            follow_b: false,
+            reach: 4,
+        },
+    };
+
+    let mut extracted_rows = 0usize;
+    let mut hit_budget_exceeded = false;
+    for attempt in 0..100usize {
+        let mut seen_in_call = 0usize;
+        let res = view.closure(&query, |cand: &ClosureCandidate| {
+            seen_in_call += 1;
+            extracted_rows += 1;
+            ClosureDecision {
+                expand: false,
+                guide: cand.guide,
+                well_formed: true,
+                sufficient: seen_in_call < 7,
+            }
+        });
+        let usage = view.budget_usage();
+        assert!(usage.reads <= MAX_READS);
+        assert!(usage.edge_scans <= MAX_EDGE_SCANS);
+        assert!(usage.read_bytes <= BUDGET_CEILING_READ_BYTES);
+        if attempt == 0 {
+            assert_eq!(res, Err(LawpackError::ClosureSelectorInsufficient));
+            assert!(
+                usage.reads > 0 && usage.edge_scans > 0 && usage.read_bytes > 0,
+                "failing closure must charge executed reads/scans/bytes, got {usage:?}"
+            );
+        }
+        if res == Err(LawpackError::BudgetExceeded) {
+            hit_budget_exceeded = true;
+            break;
+        }
+    }
+    assert!(
+        hit_budget_exceeded,
+        "repeated failing closure() calls must hit BudgetExceeded; extracted {extracted_rows} rows"
+    );
+    assert!(
+        extracted_rows < 100,
+        "must not allow unbounded selector extraction, extracted {extracted_rows} rows"
+    );
+}
+
+#[test]
+fn edge_scan_bound_exceeded_charges_source_lookup_and_exhausts_max_reads() {
+    // Oracle: AC-2/AC-5 MAX_READS=64 & MAX_EDGE_SCANS=64 monotonic session metering.
+    let root = NodeId([0xb0; 32]);
+    let target = NodeId([0xb1; 32]);
+    let mut store = GraphStore::new(WARP);
+    store.insert_node(root, NodeRecord { ty: NODE_TY });
+    store.insert_node(target, NodeRecord { ty: NODE_TY });
+    for idx in 0..65u8 {
+        store.insert_edge(
+            root,
+            EdgeRecord {
+                id: EdgeId([0x01 + idx; 32]),
+                from: root,
+                to: target,
+                ty: EDGE_TY_B,
+            },
+        );
+    }
+
+    let mut view = EchoWarpLawpackView::new(&store, scope_for(&[root, target], &[EDGE_TY_A]));
+    let query = EdgeQuery {
+        warp_id: WARP,
+        node_id: root,
+        edge_type: EDGE_TY_A,
+    };
+
+    for expected_reads in 1..=MAX_READS {
+        assert_eq!(
+            view.outgoing_edges(&query),
+            Err(LawpackError::EdgeScanBoundExceeded)
+        );
+        let usage = view.budget_usage();
+        assert_eq!(usage.reads, expected_reads);
+        assert_eq!(usage.edge_scans, 0);
+        assert_eq!(usage.read_bytes, expected_reads * 64);
+    }
+    assert_eq!(
+        view.outgoing_edges(&query),
+        Err(LawpackError::BudgetExceeded)
+    );
+    assert_eq!(view.budget_usage().reads, MAX_READS);
+}
+
+#[test]
+fn pre_lookup_scope_denials_incur_zero_budget_charge_across_all_operations() {
+    // Oracle: AC-3 — pre-lookup scope denials must remain zero-charge and oracle-free.
+    let root = NodeId([0xc0; 32]);
+    let secret = NodeId([0xc1; 32]);
+    let ghost = NodeId([0xc2; 32]);
+    let mut store = GraphStore::new(WARP);
+    store.insert_node(root, NodeRecord { ty: NODE_TY });
+    store.insert_node(secret, NodeRecord { ty: NODE_TY });
+    store.set_node_attachment(
+        secret,
+        Some(AttachmentValue::Atom(AtomPayload::new(
+            ATOM_TY,
+            vec![0x99; 2048].into(),
+        ))),
+    );
+
+    let scope = scope_for(&[root], &[EDGE_TY_A]);
+    let mut view = EchoWarpLawpackView::new(&store, scope);
+    assert_eq!(
+        view.read_atom(&AtomQuery {
+            warp_id: WARP,
+            node_id: secret,
+            type_id: ATOM_TY,
+        }),
+        Err(LawpackError::FootprintLawViolation)
+    );
+    assert_eq!(
+        view.read_atom(&AtomQuery {
+            warp_id: WARP,
+            node_id: ghost,
+            type_id: ATOM_TY,
+        }),
+        Err(LawpackError::FootprintLawViolation)
+    );
+    assert_eq!(
+        view.outgoing_edges(&EdgeQuery {
+            warp_id: WARP,
+            node_id: secret,
+            edge_type: EDGE_TY_A,
+        }),
+        Err(LawpackError::FootprintLawViolation)
+    );
+    assert_eq!(
+        view.closure(
+            &ClosureQuery {
+                warp_id: WARP,
+                node_id: secret,
+                edge_types: vec![EDGE_TY_A],
+                max_nodes: 8,
+                max_depth: 4,
+                guide: Guide {
+                    a: 0,
+                    b: 0,
+                    follow_a: true,
+                    follow_b: false,
+                    reach: 4,
+                },
+            },
+            default_closure_selector,
+        ),
+        Err(LawpackError::FootprintLawViolation)
+    );
+    assert_eq!(view.budget_usage(), BudgetUsage::default());
+}
+
+#[test]
+fn mid_traversal_scope_denials_charge_parent_work_without_leaking_target_bytes() {
+    // Oracle: AC-2/AC-5 — mid-traversal FootprintLawViolation charges in-scope parent work only.
+    let root = NodeId([0xc0; 32]);
+    let secret = NodeId([0xc1; 32]);
+    let mut store = GraphStore::new(WARP);
+    store.insert_node(root, NodeRecord { ty: NODE_TY });
+    store.insert_node(secret, NodeRecord { ty: NODE_TY });
+    store.set_node_attachment(
+        secret,
+        Some(AttachmentValue::Atom(AtomPayload::new(
+            ATOM_TY,
+            vec![0x99; 2048].into(),
+        ))),
+    );
+    store.insert_edge(
+        root,
+        EdgeRecord {
+            id: EdgeId([0xd0; 32]),
+            from: root,
+            to: secret,
+            ty: EDGE_TY_A,
+        },
+    );
+
+    let scope = scope_for(&[root], &[EDGE_TY_A]);
+    let mut edge_view = EchoWarpLawpackView::new(&store, scope.clone());
+    assert_eq!(
+        edge_view.outgoing_edges(&EdgeQuery {
+            warp_id: WARP,
+            node_id: root,
+            edge_type: EDGE_TY_A,
+        }),
+        Err(LawpackError::FootprintLawViolation)
+    );
+    assert_eq!(edge_view.budget_usage().reads, 1);
+    assert_eq!(edge_view.budget_usage().edge_scans, 1);
+    assert_eq!(edge_view.budget_usage().read_bytes, 128);
+
+    let mut closure_view = EchoWarpLawpackView::new(&store, scope);
+    assert_eq!(
+        closure_view.closure(
+            &ClosureQuery {
+                warp_id: WARP,
+                node_id: root,
+                edge_types: vec![EDGE_TY_A],
+                max_nodes: 8,
+                max_depth: 4,
+                guide: Guide {
+                    a: 0,
+                    b: 0,
+                    follow_a: true,
+                    follow_b: false,
+                    reach: 4,
+                },
+            },
+            default_closure_selector,
+        ),
+        Err(LawpackError::FootprintLawViolation)
+    );
+    assert_eq!(closure_view.budget_usage().reads, 2);
+    assert_eq!(closure_view.budget_usage().edge_scans, 1);
+    assert_eq!(closure_view.budget_usage().read_bytes, 256);
+}
+
+#[test]
+fn echo_warp_lawpack_error_codes_match_all_14_pinned_obstructions() {
+    // Oracle: lawpacks/echo.warp@1/edict.lawpack.json (14 obstructions).
+    let expected_warp_codes = [
+        (LawpackError::AtomMissing, "echo.warp@1.AtomMissing"),
+        (
+            LawpackError::AtomTypeMismatch,
+            "echo.warp@1.AtomTypeMismatch",
+        ),
+        (LawpackError::AtomRequired, "echo.warp@1.AtomRequired"),
+        (
+            LawpackError::AtomByteBoundExceeded,
+            "echo.warp@1.AtomByteBoundExceeded",
+        ),
+        (
+            LawpackError::EdgeSourceMissing,
+            "echo.warp@1.EdgeSourceMissing",
+        ),
+        (
+            LawpackError::EdgeBoundExceeded,
+            "echo.warp@1.EdgeBoundExceeded",
+        ),
+        (
+            LawpackError::EdgeScanBoundExceeded,
+            "echo.warp@1.EdgeScanBoundExceeded",
+        ),
+        (
+            LawpackError::ClosureStartMissing,
+            "echo.warp@1.ClosureStartMissing",
+        ),
+        (
+            LawpackError::ClosureNodeBoundExceeded,
+            "echo.warp@1.ClosureNodeBoundExceeded",
+        ),
+        (
+            LawpackError::ClosureDepthBoundExceeded,
+            "echo.warp@1.ClosureDepthBoundExceeded",
+        ),
+        (
+            LawpackError::ClosureScanBoundExceeded,
+            "echo.warp@1.ClosureScanBoundExceeded",
+        ),
+        (
+            LawpackError::ClosureWorkBoundExceeded,
+            "echo.warp@1.ClosureWorkBoundExceeded",
+        ),
+        (
+            LawpackError::ClosureSelectorInsufficient,
+            "echo.warp@1.ClosureSelectorInsufficient",
+        ),
+        (
+            LawpackError::ClosureStorageMalformed,
+            "echo.warp@1.ClosureStorageMalformed",
+        ),
+    ];
+    for (err, expected) in expected_warp_codes {
+        assert_eq!(err.code(), expected);
+    }
+}
+
+#[test]
+fn echo_warp_atom_lawpack_emits_all_4_pinned_obstruction_coordinates_live() {
+    // Oracle: lawpacks/echo.warp.atom@1/edict.lawpack.json (4 obstructions).
+    let missing = NodeId([0xd1; 32]);
+    let wrong_ty_node = NodeId([0xd2; 32]);
+    let portal_node = NodeId([0xd3; 32]);
+    let huge_node = NodeId([0xd4; 32]);
+    let alt_atom_ty = TypeId([0x03; 32]);
+    let mut store = GraphStore::new(WARP);
+    for n in [wrong_ty_node, portal_node, huge_node] {
+        store.insert_node(n, NodeRecord { ty: NODE_TY });
+    }
+    store.set_node_attachment(
+        wrong_ty_node,
+        Some(AttachmentValue::Atom(AtomPayload::new(
+            alt_atom_ty,
+            b"alt".to_vec().into(),
+        ))),
+    );
+    store.set_node_attachment(
+        portal_node,
+        Some(AttachmentValue::Descend(WarpId([0x99; 32]))),
+    );
+    store.set_node_attachment(
+        huge_node,
+        Some(AttachmentValue::Atom(AtomPayload::new(
+            ATOM_TY,
+            vec![0x55; MAX_ATOM_BYTES + 1].into(),
+        ))),
+    );
+
+    let scope = ReadScope {
+        allowed_node_ids: BTreeSet::from([missing, wrong_ty_node, portal_node, huge_node]),
+        allowed_node_types: BTreeSet::from([NODE_TY]),
+        allowed_edge_types: BTreeSet::new(),
+        allowed_atom_types: BTreeSet::from([ATOM_TY, alt_atom_ty]),
+    };
+    let mut atom_view = EchoWarpAtomLawpackView::new(&store, scope);
+    assert_eq!(
+        atom_view
+            .read_atom(&AtomQuery {
+                warp_id: WARP,
+                node_id: missing,
+                type_id: ATOM_TY,
+            })
+            .expect_err("missing")
+            .code(),
+        "echo.warp.atom@1.AtomMissing"
+    );
+    assert_eq!(
+        atom_view
+            .read_atom(&AtomQuery {
+                warp_id: WARP,
+                node_id: wrong_ty_node,
+                type_id: ATOM_TY,
+            })
+            .expect_err("type mismatch")
+            .code(),
+        "echo.warp.atom@1.AtomTypeMismatch"
+    );
+    assert_eq!(
+        atom_view
+            .read_atom(&AtomQuery {
+                warp_id: WARP,
+                node_id: portal_node,
+                type_id: ATOM_TY,
+            })
+            .expect_err("portal descend")
+            .code(),
+        "echo.warp.atom@1.AtomRequired"
+    );
+    assert_eq!(
+        atom_view
+            .read_atom(&AtomQuery {
+                warp_id: WARP,
+                node_id: huge_node,
+                type_id: ATOM_TY,
+            })
+            .expect_err("too large")
+            .code(),
+        "echo.warp.atom@1.AtomByteBoundExceeded"
+    );
+    assert_eq!(
+        AtomLawpackError::FootprintLawViolation.code(),
+        "FootprintLawViolation"
+    );
+    assert_eq!(AtomLawpackError::BudgetExceeded.code(), "BudgetExceeded");
+    assert_eq!(AtomLawpackError::UnreachableWarp.code(), "UnreachableWarp");
+    assert_eq!(AtomLawpackError::InvalidQuery.code(), "InvalidQuery");
+}
+
+#[test]
+fn exact_read_bytes_ceiling_65536_succeeds_and_65537_returns_budget_exceeded() {
+    // Oracle: echo.warp@1 & echo.warp.atom@1 budgetCeiling.readBytes = 65536 (+0 / +1 boundary).
+    // Each readAtom charges 64 (node) + 64 (attachment) + payload_len.
+    // 16 * (128 + 3968) = 65_536 exactly; 15 * 4096 + (128 + 3969) = 65_537 -> BudgetExceeded.
+    let n_fit = NodeId([0xe0; 32]);
+    let n_plus1 = NodeId([0xe1; 32]);
+    let mut store = GraphStore::new(WARP);
+    store.insert_node(n_fit, NodeRecord { ty: NODE_TY });
+    store.insert_node(n_plus1, NodeRecord { ty: NODE_TY });
+    store.set_node_attachment(
+        n_fit,
+        Some(AttachmentValue::Atom(AtomPayload::new(
+            ATOM_TY,
+            vec![0x11; 3_968].into(),
+        ))),
+    );
+    store.set_node_attachment(
+        n_plus1,
+        Some(AttachmentValue::Atom(AtomPayload::new(
+            ATOM_TY,
+            vec![0x22; 3_969].into(),
+        ))),
+    );
+
+    let scope = scope_for(&[n_fit, n_plus1], &[]);
+    let mut exact_view = EchoWarpLawpackView::new(&store, scope.clone());
+    for _ in 0..16 {
+        exact_view
+            .read_atom(&AtomQuery {
+                warp_id: WARP,
+                node_id: n_fit,
+                type_id: ATOM_TY,
+            })
+            .expect("exact 65536 bytes succeeds");
+    }
+    assert_eq!(
+        exact_view.budget_usage().read_bytes,
+        BUDGET_CEILING_READ_BYTES
+    );
+    assert_eq!(exact_view.budget_usage().reads, 16);
+
+    let mut over_view = EchoWarpLawpackView::new(&store, scope.clone());
+    for _ in 0..15 {
+        over_view
+            .read_atom(&AtomQuery {
+                warp_id: WARP,
+                node_id: n_fit,
+                type_id: ATOM_TY,
+            })
+            .expect("first 61440 bytes succeed");
+    }
+    assert_eq!(over_view.budget_usage().read_bytes, 61_440);
+    assert_eq!(
+        over_view.read_atom(&AtomQuery {
+            warp_id: WARP,
+            node_id: n_plus1,
+            type_id: ATOM_TY,
+        }),
+        Err(LawpackError::BudgetExceeded)
+    );
+    assert_eq!(over_view.budget_usage().read_bytes, 61_440);
+
+    // Companion echo.warp.atom@1 enforces the exact same 65536 / 65537 ceiling.
+    let mut atom_over_view = EchoWarpAtomLawpackView::new(&store, scope);
+    for _ in 0..15 {
+        atom_over_view
+            .read_atom(&AtomQuery {
+                warp_id: WARP,
+                node_id: n_fit,
+                type_id: ATOM_TY,
+            })
+            .expect("first 61440 bytes succeed on echo.warp.atom@1");
+    }
+    assert_eq!(
+        atom_over_view.read_atom(&AtomQuery {
+            warp_id: WARP,
+            node_id: n_plus1,
+            type_id: ATOM_TY,
+        }),
+        Err(AtomLawpackError::BudgetExceeded)
+    );
+    assert_eq!(atom_over_view.budget_usage().read_bytes, 61_440);
+}
+
+#[test]
+fn exact_max_reads_64_succeeds_and_65_returns_budget_exceeded() {
+    // Oracle: echo.warp@1 footprintLaw.max_reads = 64 (+0 / +1 boundary).
+    let node = NodeId([0xe2; 32]);
+    let mut store = GraphStore::new(WARP);
+    store.insert_node(node, NodeRecord { ty: NODE_TY });
+    store.set_node_attachment(
+        node,
+        Some(AttachmentValue::Atom(AtomPayload::new(
+            ATOM_TY,
+            Vec::new().into(),
+        ))),
+    );
+
+    let mut view = EchoWarpLawpackView::new(&store, scope_for(&[node], &[]));
+    for _ in 0..MAX_READS {
+        view.read_atom(&AtomQuery {
+            warp_id: WARP,
+            node_id: node,
+            type_id: ATOM_TY,
+        })
+        .expect("up to 64 reads succeed");
+    }
+    assert_eq!(view.budget_usage().reads, MAX_READS);
+    assert_eq!(
+        view.read_atom(&AtomQuery {
+            warp_id: WARP,
+            node_id: node,
+            type_id: ATOM_TY,
+        }),
+        Err(LawpackError::BudgetExceeded)
+    );
+    assert_eq!(view.budget_usage().reads, MAX_READS);
+}
+
+#[test]
+fn exact_closure_edges_12_succeeds_and_13_returns_closure_work_bound_exceeded() {
+    // Oracle: echo.warp@1 Closure.edges = List<..., max=12> (+0 / +1 boundary).
+    let build_parallel = |count: u8| {
+        let n0 = NodeId([0xe4; 32]);
+        let n1 = NodeId([0xe5; 32]);
+        let mut store = GraphStore::new(WARP);
+        store.insert_node(n0, NodeRecord { ty: NODE_TY });
+        store.insert_node(n1, NodeRecord { ty: NODE_TY });
+        for idx in 0..count {
+            store.insert_edge(
+                n0,
+                EdgeRecord {
+                    id: EdgeId([0x40 + idx; 32]),
+                    from: n0,
+                    to: n1,
+                    ty: EDGE_TY_A,
+                },
+            );
+        }
+        (store, n0, n1)
+    };
+    let no_expand = |cand: &ClosureCandidate| ClosureDecision {
+        expand: false,
+        guide: cand.guide,
+        well_formed: true,
+        sufficient: true,
+    };
+
+    let (store_12, n0_12, n1_12) = build_parallel(12);
+    let mut view_12 = EchoWarpLawpackView::new(&store_12, scope_for(&[n0_12, n1_12], &[EDGE_TY_A]));
+    let closure_12 = view_12
+        .closure(
+            &ClosureQuery {
+                warp_id: WARP,
+                node_id: n0_12,
+                edge_types: vec![EDGE_TY_A],
+                max_nodes: 8,
+                max_depth: 4,
+                guide: Guide {
+                    a: 0,
+                    b: 0,
+                    follow_a: true,
+                    follow_b: false,
+                    reach: 4,
+                },
+            },
+            no_expand,
+        )
+        .expect("12 closure edges succeeds");
+    assert_eq!(closure_12.edges.len(), MAX_CLOSURE_EDGES);
+    assert_eq!(closure_12.occurrences.len(), 1);
+
+    let (store_13, n0_13, n1_13) = build_parallel(13);
+    let mut view_13 = EchoWarpLawpackView::new(&store_13, scope_for(&[n0_13, n1_13], &[EDGE_TY_A]));
+    assert_eq!(
+        view_13.closure(
+            &ClosureQuery {
+                warp_id: WARP,
+                node_id: n0_13,
+                edge_types: vec![EDGE_TY_A],
+                max_nodes: 8,
+                max_depth: 4,
+                guide: Guide {
+                    a: 0,
+                    b: 0,
+                    follow_a: true,
+                    follow_b: false,
+                    reach: 4,
+                },
+            },
+            no_expand,
+        ),
+        Err(LawpackError::ClosureWorkBoundExceeded)
+    );
+}
+
+#[test]
+fn exact_closure_occurrences_12_succeeds_and_13_returns_closure_work_bound_exceeded() {
+    // Oracle: echo.warp@1 Closure.occurrences = List<..., max=12> (+0 / +1 boundary).
+    // Root is occurrence #1, so 11 expanded edges yield 12 occurrences; 12 edges yield 13 -> error
+    // (while closure.edges stays <= 12 so the occurrence bound specifically triggers).
+    let build_parallel = |count: u8| {
+        let n0 = NodeId([0xe6; 32]);
+        let n1 = NodeId([0xe7; 32]);
+        let mut store = GraphStore::new(WARP);
+        store.insert_node(n0, NodeRecord { ty: NODE_TY });
+        store.insert_node(n1, NodeRecord { ty: NODE_TY });
+        for idx in 0..count {
+            store.insert_edge(
+                n0,
+                EdgeRecord {
+                    id: EdgeId([0x60 + idx; 32]),
+                    from: n0,
+                    to: n1,
+                    ty: EDGE_TY_A,
+                },
+            );
+        }
+        (store, n0, n1)
+    };
+
+    let (store_11, n0_11, n1_11) = build_parallel(11);
+    let mut view_11 = EchoWarpLawpackView::new(&store_11, scope_for(&[n0_11, n1_11], &[EDGE_TY_A]));
+    let closure_11 = view_11
+        .closure(
+            &ClosureQuery {
+                warp_id: WARP,
+                node_id: n0_11,
+                edge_types: vec![EDGE_TY_A],
+                max_nodes: 8,
+                max_depth: 4,
+                guide: Guide {
+                    a: 0,
+                    b: 0,
+                    follow_a: true,
+                    follow_b: false,
+                    reach: 4,
+                },
+            },
+            default_closure_selector,
+        )
+        .expect("12 closure occurrences succeeds");
+    assert_eq!(closure_11.occurrences.len(), MAX_CLOSURE_OCCURRENCES);
+    assert_eq!(closure_11.edges.len(), 11);
+
+    let (store_12, n0_12, n1_12) = build_parallel(12);
+    let mut view_12 = EchoWarpLawpackView::new(&store_12, scope_for(&[n0_12, n1_12], &[EDGE_TY_A]));
+    assert_eq!(
+        view_12.closure(
+            &ClosureQuery {
+                warp_id: WARP,
+                node_id: n0_12,
+                edge_types: vec![EDGE_TY_A],
+                max_nodes: 8,
+                max_depth: 4,
+                guide: Guide {
+                    a: 0,
+                    b: 0,
+                    follow_a: true,
+                    follow_b: false,
+                    reach: 4,
+                },
+            },
+            default_closure_selector,
+        ),
+        Err(LawpackError::ClosureWorkBoundExceeded)
     );
 }

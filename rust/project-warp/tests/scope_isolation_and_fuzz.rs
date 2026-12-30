@@ -14,9 +14,9 @@ use desk_project_warp::schema::{
     TY_PROJECT_ROOT, ty_id,
 };
 use desk_project_warp::{
-    ActorId, AtomQuery, AttachAgentRevisionRequest, ClosureQuery, EchoWarpAtomLawpackView,
-    EchoWarpLawpackView, EdgeQuery, Guide, LawpackError, MediaType, ProjectGraphKernel,
-    ProjectName, ReadScope, VirtualPath, default_closure_selector,
+    ActorId, AtomLawpackError, AtomQuery, AttachAgentRevisionRequest, ClosureQuery,
+    EchoWarpAtomLawpackView, EchoWarpLawpackView, EdgeQuery, Guide, LawpackError, MediaType,
+    ProjectGraphKernel, ProjectName, ReadScope, VirtualPath, default_closure_selector,
 };
 use warp_core::{
     AtomPayload, AttachmentValue, EdgeId, EdgeRecord, GraphStore, NodeId, NodeRecord, TypeId,
@@ -81,7 +81,7 @@ fn empty_allowed_node_ids_denies_root_access_across_all_lawpack_operations() {
             node_id: kernel.root_node_id(),
             type_id: ty_id(TY_ATOM_CBOR),
         }),
-        Err(LawpackError::FootprintLawViolation)
+        Err(AtomLawpackError::FootprintLawViolation)
     );
 }
 

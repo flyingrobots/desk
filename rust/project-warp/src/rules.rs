@@ -5,9 +5,9 @@ mod rewrite;
 
 use warp_core::content_address_v1::OutgoingEdge;
 use warp_core::{
-    ActualFootprintPosture, CommitOutcome, Engine, EngineBuilder, GraphStore, Hash,
-    IngressEnvelope, IngressTarget, NodeId, NodeRecord, SchedulerKind, TypeId, WarpId, WorldlineId,
-    WorldlineState, make_intent_kind,
+    ActualFootprintPosture, AttachmentValue, CommitOutcome, Engine, EngineBuilder, GraphStore,
+    Hash, IngressEnvelope, IngressTarget, NodeId, NodeRecord, SchedulerKind, TypeId, WarpId,
+    WorldlineId, WorldlineState, make_intent_kind,
 };
 
 use self::rewrite::{
@@ -19,9 +19,10 @@ use crate::atoms::{
 use crate::error::KernelError;
 use crate::schema::{
     EDGE_HAS_ATTACHMENT, EDGE_HAS_META, EDGE_HAS_PAYLOAD, EDGE_HAS_PROJECTED_FILE,
-    EDGE_PREV_REVISION, MAX_ATOM_BYTES, TY_AGENT_ATTACHMENT, TY_ATOM_CBOR, TY_ATTACHMENT_META,
-    TY_ATTACHMENT_PAYLOAD, TY_PROJECT_ROOT, TY_PROJECTED_FILE, atom_attachment_digest,
-    content_addressed_node_id, project_root_node_id, project_warp_id, ty_id,
+    EDGE_PREV_REVISION, MAX_ATOM_BYTES, TY_AGENT_ATTACHMENT, TY_ATOM_CBOR, TY_ATOM_RAW,
+    TY_ATTACHMENT_META, TY_ATTACHMENT_PAYLOAD, TY_PROJECT_ROOT, TY_PROJECTED_FILE,
+    atom_attachment_digest, content_addressed_node_id, project_root_node_id, project_warp_id,
+    ty_id,
 };
 use crate::validation::{
     ActorId, MediaType, ProjectName, VirtualPath, decode_strict_canonical_cbor,
@@ -92,6 +93,16 @@ pub struct CommittedRevision {
 
 /// Echo-native Desk Project graph kernel backed solely by `warp_core::Engine` and
 /// `warp_core::WorldlineState`.
+///
+/// # Flat `ProjectRoot` Fanout Note (Tasks C/D)
+///
+/// Each [`Self::attach_agent_revision`] and [`Self::project_read_only_file`] call appends a direct
+/// outgoing edge from `ProjectRoot`. Under Echo's pinned `echo.warp@1` bounds
+/// (`MAX_OUTGOING_EDGES = 16`, `MAX_EDGE_SCANS = 64`), calling `outgoing_edges(root_node_id, ...)`
+/// hits `EdgeBoundExceeded` once a root exceeds 16 edges of one kind and `EdgeScanBoundExceeded`
+/// once total root edges exceed 64. Direct node reads (`read_atom` / `closure` starting at an
+/// individual revision node) remain unaffected; hierarchical directory/bucket indexing for large
+/// workspaces is deferred to Task C.
 pub struct ProjectGraphKernel {
     project: ProjectName,
     warp_id: WarpId,
@@ -246,6 +257,42 @@ impl ProjectGraphKernel {
         self.dispatch_revision_commit(op_id, &vars)
     }
 
+    fn validate_parent_revision(
+        &self,
+        parent: NodeId,
+        new_revision: u64,
+    ) -> Result<(), KernelError> {
+        let store = self.graph_store()?;
+        let Some(parent_record) = store.node(&parent) else {
+            return Err(KernelError::MissingParentRevision);
+        };
+        if parent_record.ty != ty_id(TY_AGENT_ATTACHMENT)
+            && parent_record.ty != ty_id(TY_PROJECTED_FILE)
+        {
+            return Err(KernelError::InvalidParentRevision {
+                detail: "parent node must be an attachment or projected file revision",
+            });
+        }
+        let Some(AttachmentValue::Atom(atom)) = store.node_attachment(&parent) else {
+            return Err(KernelError::InvalidParentRevision {
+                detail: "parent revision node is missing a canonical revision header",
+            });
+        };
+        if atom.type_id != ty_id(TY_ATOM_CBOR) {
+            return Err(KernelError::InvalidParentRevision {
+                detail: "parent revision header must use TY_ATOM_CBOR",
+            });
+        }
+        let parent_header = RevisionNodeHeader::from_cbor_bytes(&atom.bytes)?;
+        if new_revision <= parent_header.revision {
+            return Err(KernelError::InvalidRevision {
+                revision: new_revision,
+                detail: "revision must be strictly greater than parent revision",
+            });
+        }
+        Ok(())
+    }
+
     fn prepare_revision_vars(&self, spec: RevisionSpec) -> Result<CommitRevisionVars, KernelError> {
         if spec.revision == 0 {
             return Err(KernelError::InvalidRevision {
@@ -259,13 +306,16 @@ impl ProjectGraphKernel {
                 limit: MAX_ATOM_BYTES,
             });
         }
-        if spec.payload_atom_type == ty_id(TY_ATOM_CBOR) {
+        let is_cbor_atom = spec.payload_atom_type == ty_id(TY_ATOM_CBOR);
+        let is_raw_atom = spec.payload_atom_type == ty_id(TY_ATOM_RAW);
+        if !is_cbor_atom && !is_raw_atom {
+            return Err(KernelError::UnsupportedPayloadAtomType);
+        }
+        if is_cbor_atom || spec.media_type.as_str() == "application/cbor" {
             let _ = decode_strict_canonical_cbor(&spec.payload_bytes)?;
         }
-        if let Some(parent) = spec.parent_node_id
-            && self.graph_store()?.node(&parent).is_none()
-        {
-            return Err(KernelError::MissingParentRevision);
+        if let Some(parent) = spec.parent_node_id {
+            self.validate_parent_revision(parent, spec.revision)?;
         }
 
         let payload_digest = atom_attachment_digest(spec.payload_atom_type, &spec.payload_bytes);

@@ -130,6 +130,14 @@ pub enum KernelError {
     },
     /// Declared parent revision node does not exist in the project graph.
     MissingParentRevision,
+    /// Declared parent node is not a valid revision node (`AgentAttachment` or `ProjectedFile`)
+    /// with a canonical `RevisionNodeHeader`.
+    InvalidParentRevision {
+        /// Stable factual detail.
+        detail: &'static str,
+    },
+    /// Payload atom type must be either `TY_ATOM_CBOR` or `TY_ATOM_RAW`.
+    UnsupportedPayloadAtomType,
     /// Echo content-addressing rejected duplicate outgoing edges.
     DuplicateOutgoingEdge,
     /// Echo engine or worldline state rejected the transition.
@@ -154,6 +162,12 @@ impl fmt::Display for KernelError {
                 write!(f, "payload length {observed} exceeds pinned limit {limit}")
             }
             Self::MissingParentRevision => f.write_str("parent revision node is missing"),
+            Self::InvalidParentRevision { detail } => {
+                write!(f, "invalid parent revision node: {detail}")
+            }
+            Self::UnsupportedPayloadAtomType => f.write_str(
+                "payload atom type must be desk/project/atom.cbor.v1 or desk/project/atom.raw.v1",
+            ),
             Self::DuplicateOutgoingEdge => f.write_str("duplicate outgoing edge on content node"),
             Self::Engine { stage, detail } => write!(f, "echo engine failure at {stage}: {detail}"),
             Self::FootprintNotEnforced => {
@@ -189,8 +203,8 @@ pub enum LawpackError {
     /// Target node, edge type, node type, or atom type is outside the admitted read scope /
     /// footprint law (`EffectRangeReadError::FootprintLawViolation`).
     FootprintLawViolation,
-    /// Cumulative reads, read bytes (`65536`), or steps exceeded the pinned budget ceiling
-    /// (`EffectRangeReadError::BudgetExceeded`).
+    /// Cumulative reads (`64`), edge scans (`64`), or read bytes (`65536`) exceeded the pinned
+    /// budget ceiling (`EffectRangeReadError::BudgetExceeded`).
     BudgetExceeded,
     /// Requested `warpId` is unreachable from the bound project root
     /// (`EffectRangeReadError::UnreachableWarp`).
@@ -281,3 +295,72 @@ impl fmt::Display for LawpackError {
 }
 
 impl std::error::Error for LawpackError {}
+
+/// Pinned `echo.warp.atom@1` read-only atom-lawpack error taxonomy.
+///
+/// Returned by [`crate::EchoWarpAtomLawpackView::read_atom`] so every obstruction emits its exact
+/// `"echo.warp.atom@1.*"` coordinate from [`Self::code`] and graph-only obstructions (`Edge*`,
+/// `Closure*`) are unrepresentable on the atom-only view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AtomLawpackError {
+    /// Target node, node type, or atom type is outside the admitted read scope / footprint law
+    /// (`EffectRangeReadError::FootprintLawViolation`).
+    FootprintLawViolation,
+    /// Cumulative reads (`64`) or read bytes (`65536`) exceeded the pinned budget ceiling
+    /// (`EffectRangeReadError::BudgetExceeded`).
+    BudgetExceeded,
+    /// Requested `warpId` is unreachable from the bound project root
+    /// (`EffectRangeReadError::UnreachableWarp`).
+    UnreachableWarp,
+    /// `echo.warp.atom@1.AtomMissing`.
+    AtomMissing,
+    /// `echo.warp.atom@1.AtomTypeMismatch`.
+    AtomTypeMismatch,
+    /// `echo.warp.atom@1.AtomRequired` (e.g. portal descent).
+    AtomRequired,
+    /// `echo.warp.atom@1.AtomByteBoundExceeded` (`> 4096` B).
+    AtomByteBoundExceeded,
+    /// Query violated `echo.warp.atom@1.AtomQuery` wire shape.
+    InvalidQuery,
+}
+
+impl AtomLawpackError {
+    /// Returns the exact pinned `echo.warp.atom@1` obstruction or runtime error coordinate string.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::FootprintLawViolation => "FootprintLawViolation",
+            Self::BudgetExceeded => "BudgetExceeded",
+            Self::UnreachableWarp => "UnreachableWarp",
+            Self::AtomMissing => "echo.warp.atom@1.AtomMissing",
+            Self::AtomTypeMismatch => "echo.warp.atom@1.AtomTypeMismatch",
+            Self::AtomRequired => "echo.warp.atom@1.AtomRequired",
+            Self::AtomByteBoundExceeded => "echo.warp.atom@1.AtomByteBoundExceeded",
+            Self::InvalidQuery => "InvalidQuery",
+        }
+    }
+}
+
+impl From<AtomLawpackError> for LawpackError {
+    fn from(value: AtomLawpackError) -> Self {
+        match value {
+            AtomLawpackError::FootprintLawViolation => Self::FootprintLawViolation,
+            AtomLawpackError::BudgetExceeded => Self::BudgetExceeded,
+            AtomLawpackError::UnreachableWarp => Self::UnreachableWarp,
+            AtomLawpackError::AtomMissing => Self::AtomMissing,
+            AtomLawpackError::AtomTypeMismatch => Self::AtomTypeMismatch,
+            AtomLawpackError::AtomRequired => Self::AtomRequired,
+            AtomLawpackError::AtomByteBoundExceeded => Self::AtomByteBoundExceeded,
+            AtomLawpackError::InvalidQuery => Self::InvalidQuery,
+        }
+    }
+}
+
+impl fmt::Display for AtomLawpackError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        LawpackError::from(*self).fmt(f)
+    }
+}
+
+impl std::error::Error for AtomLawpackError {}

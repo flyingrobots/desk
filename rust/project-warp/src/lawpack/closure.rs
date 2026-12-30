@@ -66,10 +66,35 @@ where
     let max_depth = query.max_depth.min(MAX_CLOSURE_DEPTH);
 
     let mut candidate_usage = *usage;
+    let outcome = execute_closure_walk(
+        store,
+        scope,
+        &mut candidate_usage,
+        query,
+        max_nodes,
+        max_depth,
+        &mut selector,
+    );
+    *usage = candidate_usage;
+    outcome
+}
+
+fn execute_closure_walk<F>(
+    store: &GraphStore,
+    scope: &ReadScope,
+    usage: &mut BudgetUsage,
+    query: &ClosureQuery,
+    max_nodes: usize,
+    max_depth: u64,
+    selector: &mut F,
+) -> Result<Closure, LawpackError>
+where
+    F: FnMut(&ClosureCandidate) -> ClosureDecision,
+{
     let mut walk = ClosureWalk {
         store,
         scope,
-        usage: &mut candidate_usage,
+        usage,
         max_nodes,
         known: BTreeMap::new(),
         nodes: Vec::new(),
@@ -140,13 +165,11 @@ where
             .ok_or(LawpackError::ClosureWorkBoundExceeded)?;
     }
 
-    let result = Closure {
+    Ok(Closure {
         nodes: walk.nodes,
         edges: walk.edges,
         occurrences: walk.occurrences,
-    };
-    *usage = candidate_usage;
-    Ok(result)
+    })
 }
 
 impl ClosureWalk<'_> {

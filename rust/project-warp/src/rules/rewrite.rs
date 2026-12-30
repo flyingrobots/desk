@@ -12,8 +12,8 @@ use warp_core::{
 use super::{CMD_ATTACH_AGENT_REVISION, CMD_PROJECT_READ_ONLY_FILE};
 use crate::error::KernelError;
 use crate::schema::{
-    EDGE_HAS_META, EDGE_HAS_PAYLOAD, EDGE_PREV_REVISION, TY_ATOM_CBOR, TY_ATTACHMENT_META,
-    TY_ATTACHMENT_PAYLOAD, content_addressed_edge_id, ty_id,
+    EDGE_HAS_META, EDGE_HAS_PAYLOAD, EDGE_PREV_REVISION, TY_AGENT_ATTACHMENT, TY_ATOM_CBOR,
+    TY_ATTACHMENT_META, TY_ATTACHMENT_PAYLOAD, TY_PROJECTED_FILE, content_addressed_edge_id, ty_id,
 };
 
 /// EINT operation ID for [`CMD_ATTACH_AGENT_REVISION`].
@@ -277,10 +277,15 @@ fn execute_commit_revision(
     if view.node(&vars.root_node_id).is_none() {
         return;
     }
-    if let Some(parent) = vars.parent_node_id
-        && view.node(&parent).is_none()
-    {
-        return;
+    if let Some(parent) = vars.parent_node_id {
+        let Some(parent_record) = view.node(&parent) else {
+            return;
+        };
+        if parent_record.ty != ty_id(TY_AGENT_ATTACHMENT)
+            && parent_record.ty != ty_id(TY_PROJECTED_FILE)
+        {
+            return;
+        }
     }
 
     let warp_id = view.warp_id();

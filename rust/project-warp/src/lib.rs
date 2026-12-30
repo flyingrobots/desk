@@ -55,7 +55,7 @@ pub mod validation;
 pub use atoms::{
     AttachmentMetadata, AttachmentOrigin, ProjectRootHeader, RevisionKind, RevisionNodeHeader,
 };
-pub use error::{AtomError, KernelError, LawpackError, ValidationError};
+pub use error::{AtomError, AtomLawpackError, KernelError, LawpackError, ValidationError};
 pub use lawpack::{
     AtomBytes, AtomQuery, BudgetUsage, Closure, ClosureCandidate, ClosureDecision, ClosureEdgeRow,
     ClosureOccurrenceRow, ClosureQuery, EchoWarpAtomLawpackView, EchoWarpLawpackView, EdgeQuery,

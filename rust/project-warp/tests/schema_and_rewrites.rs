@@ -18,14 +18,14 @@ use desk_project_warp::schema::{
     project_root_node_id, project_warp_id, ty_id,
 };
 use desk_project_warp::{
-    ActorId, AtomQuery, AttachAgentRevisionRequest, ClosureQuery, EchoWarpAtomLawpackView,
-    EchoWarpLawpackView, EdgeQuery, Guide, KernelError, MediaType, ProjectGraphKernel, ProjectName,
-    ProjectReadOnlyFileRequest, ProjectRootHeader, ReadScope, RevisionNodeHeader, VirtualPath,
-    default_closure_selector,
+    ActorId, AtomError, AtomQuery, AttachAgentRevisionRequest, ClosureQuery,
+    EchoWarpAtomLawpackView, EchoWarpLawpackView, EdgeQuery, Guide, KernelError, MediaType,
+    ProjectGraphKernel, ProjectName, ProjectReadOnlyFileRequest, ProjectRootHeader, ReadScope,
+    RevisionNodeHeader, VirtualPath, default_closure_selector,
 };
 use echo_edict_canonical::{CanonicalValueV1, encode_canonical_cbor_v1};
 use warp_core::content_address_v1::OutgoingEdge;
-use warp_core::{ActualFootprintPosture, AttachmentValue, NodeId};
+use warp_core::{ActualFootprintPosture, AttachmentValue, NodeId, TypeId};
 
 fn full_project_scope(kernel: &ProjectGraphKernel, extra_nodes: &[NodeId]) -> ReadScope {
     let mut allowed_node_ids = BTreeSet::new();
@@ -482,4 +482,169 @@ fn deterministic_replay_of_identical_rewrites_produces_identical_state_root_and_
     let (b1, b2) = run_sequence();
     assert_eq!(a1, b1);
     assert_eq!(a2, b2);
+}
+
+#[test]
+fn non_revision_parent_node_types_are_rejected_without_mutating_state() {
+    // Oracle: AC-1 revision lineage must connect only revision nodes (AgentAttachment / ProjectedFile),
+    // preventing ProjectRoot cycles and AttachmentPayload (>64 B) ClosureStorageMalformed poisoning.
+    let mut kernel =
+        ProjectGraphKernel::bootstrap(ProjectName::parse("parent-type-guard").expect("project"))
+            .expect("bootstrap");
+    let rev1 = kernel
+        .attach_agent_revision(AttachAgentRevisionRequest {
+            path: VirtualPath::parse("notes/v1.bin").expect("path"),
+            revision: 1,
+            author: ActorId::parse("codex").expect("actor"),
+            media_type: MediaType::parse("application/octet-stream").expect("media"),
+            payload_atom_type: ty_id(TY_ATOM_RAW),
+            payload_bytes: vec![0x42; 128],
+            parent_node_id: None,
+        })
+        .expect("rev1");
+
+    let root_before = kernel.worldline_state().state_root();
+    let tick_before = kernel.worldline_state().current_tick();
+
+    for (label, bad_parent) in [
+        ("ProjectRoot", kernel.root_node_id()),
+        ("AttachmentMeta", rev1.meta_node_id),
+        ("AttachmentPayload", rev1.payload_node_id),
+    ] {
+        let err = kernel
+            .attach_agent_revision(AttachAgentRevisionRequest {
+                path: VirtualPath::parse("notes/v2.txt").expect("path"),
+                revision: 2,
+                author: ActorId::parse("codex").expect("actor"),
+                media_type: MediaType::parse("text/plain").expect("media"),
+                payload_atom_type: ty_id(TY_ATOM_RAW),
+                payload_bytes: b"bad lineage".to_vec(),
+                parent_node_id: Some(bad_parent),
+            })
+            .expect_err(&format!("{label} must be rejected as parent_node_id"));
+        assert!(
+            matches!(err, KernelError::InvalidParentRevision { .. }),
+            "{label} must fail with InvalidParentRevision, got {err:?}"
+        );
+        assert_eq!(kernel.worldline_state().state_root(), root_before);
+        assert_eq!(kernel.worldline_state().current_tick(), tick_before);
+    }
+}
+
+#[test]
+fn non_monotonic_revision_relative_to_parent_is_rejected_without_mutating_state() {
+    // Oracle: AC-1 & KernelError::InvalidRevision — child revision must be strictly greater than parent.
+    let mut kernel =
+        ProjectGraphKernel::bootstrap(ProjectName::parse("monotonic-guard").expect("project"))
+            .expect("bootstrap");
+    let rev2 = kernel
+        .attach_agent_revision(AttachAgentRevisionRequest {
+            path: VirtualPath::parse("notes/v2.txt").expect("path"),
+            revision: 2,
+            author: ActorId::parse("codex").expect("actor"),
+            media_type: MediaType::parse("text/plain").expect("media"),
+            payload_atom_type: ty_id(TY_ATOM_RAW),
+            payload_bytes: b"v2".to_vec(),
+            parent_node_id: None,
+        })
+        .expect("rev2");
+
+    let root_before = kernel.worldline_state().state_root();
+    let tick_before = kernel.worldline_state().current_tick();
+
+    for bad_rev in [2u64, 1u64] {
+        let err = kernel
+            .attach_agent_revision(AttachAgentRevisionRequest {
+                path: VirtualPath::parse("notes/v2-dup.txt").expect("path"),
+                revision: bad_rev,
+                author: ActorId::parse("codex").expect("actor"),
+                media_type: MediaType::parse("text/plain").expect("media"),
+                payload_atom_type: ty_id(TY_ATOM_RAW),
+                payload_bytes: b"non-monotonic".to_vec(),
+                parent_node_id: Some(rev2.revision_node_id),
+            })
+            .expect_err("revision <= parent.revision must fail");
+        assert!(
+            matches!(err, KernelError::InvalidRevision { revision, .. } if revision == bad_rev),
+            "expected InvalidRevision for {bad_rev}, got {err:?}"
+        );
+        assert_eq!(kernel.worldline_state().state_root(), root_before);
+        assert_eq!(kernel.worldline_state().current_tick(), tick_before);
+    }
+}
+
+#[test]
+fn undeclared_payload_atom_type_is_rejected_without_mutating_state() {
+    // Oracle: AC-1/AC-2 — payload_atom_type must be TY_ATOM_CBOR or TY_ATOM_RAW.
+    let mut kernel =
+        ProjectGraphKernel::bootstrap(ProjectName::parse("atom-type-guard").expect("project"))
+            .expect("bootstrap");
+    let root_before = kernel.worldline_state().state_root();
+    let tick_before = kernel.worldline_state().current_tick();
+
+    let err = kernel
+        .attach_agent_revision(AttachAgentRevisionRequest {
+            path: VirtualPath::parse("notes/unknown.bin").expect("path"),
+            revision: 1,
+            author: ActorId::parse("codex").expect("actor"),
+            media_type: MediaType::parse("application/octet-stream").expect("media"),
+            payload_atom_type: TypeId([0xee; 32]),
+            payload_bytes: b"rogue".to_vec(),
+            parent_node_id: None,
+        })
+        .expect_err("undeclared payload_atom_type must fail");
+    assert_eq!(
+        err,
+        KernelError::UnsupportedPayloadAtomType,
+        "undeclared payload_atom_type must fail with UnsupportedPayloadAtomType"
+    );
+    assert_eq!(kernel.worldline_state().state_root(), root_before);
+    assert_eq!(kernel.worldline_state().current_tick(), tick_before);
+}
+
+#[test]
+fn application_cbor_media_type_with_raw_atom_type_enforces_canonical_cbor() {
+    // Oracle: AC-4 — application/cbor + TY_ATOM_RAW cannot bypass canonical CBOR / -0 rejection.
+    let mut kernel =
+        ProjectGraphKernel::bootstrap(ProjectName::parse("cbor-media-guard").expect("project"))
+            .expect("bootstrap");
+    let root_before = kernel.worldline_state().state_root();
+    let tick_before = kernel.worldline_state().current_tick();
+
+    let neg_zero_f16 = vec![0xf9u8, 0x80, 0x00];
+    let err = kernel
+        .attach_agent_revision(AttachAgentRevisionRequest {
+            path: VirtualPath::parse("notes/bad.cbor").expect("path"),
+            revision: 1,
+            author: ActorId::parse("codex").expect("actor"),
+            media_type: MediaType::parse("application/cbor").expect("media"),
+            payload_atom_type: ty_id(TY_ATOM_RAW),
+            payload_bytes: neg_zero_f16.clone(),
+            parent_node_id: None,
+        })
+        .expect_err("application/cbor + TY_ATOM_RAW with -0.0 must fail");
+    assert!(
+        matches!(err, KernelError::Atom(AtomError::CanonicalCbor(_))),
+        "expected CanonicalCbor error, got {err:?}"
+    );
+    assert_eq!(kernel.worldline_state().state_root(), root_before);
+    assert_eq!(kernel.worldline_state().current_tick(), tick_before);
+
+    let proj_err = kernel
+        .project_read_only_file(ProjectReadOnlyFileRequest {
+            path: VirtualPath::parse("host/bad.cbor").expect("path"),
+            revision: 1,
+            media_type: MediaType::parse("application/cbor").expect("media"),
+            source_digest: *blake3::hash(&neg_zero_f16).as_bytes(),
+            payload_atom_type: ty_id(TY_ATOM_RAW),
+            payload_bytes: neg_zero_f16,
+            parent_node_id: None,
+        })
+        .expect_err("projected application/cbor + TY_ATOM_RAW with -0.0 must fail");
+    assert!(matches!(
+        proj_err,
+        KernelError::Atom(AtomError::CanonicalCbor(_))
+    ));
+    assert_eq!(kernel.worldline_state().state_root(), root_before);
+    assert_eq!(kernel.worldline_state().current_tick(), tick_before);
 }

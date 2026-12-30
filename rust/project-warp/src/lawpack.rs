@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 
 use warp_core::{AttachmentValue, GraphStore, NodeId, TypeId};
 
-use crate::error::LawpackError;
+use crate::error::{AtomLawpackError, LawpackError};
 use crate::schema::{
     BUDGET_CEILING_READ_BYTES, MAX_ATOM_BYTES, MAX_EDGE_SCANS, MAX_OUTGOING_EDGES, MAX_READS,
 };
@@ -33,6 +33,15 @@ const EDGE_SCAN_READ_BYTES: u64 = 64;
 /// Explicit host-supplied read scope and typed footprint permissions.
 ///
 /// An empty `allowed_node_ids` set denies ALL node access, including the project root.
+///
+/// # Partial-Scope Root Traversal Note (Tasks C/D)
+///
+/// Both [`EchoWarpLawpackView::outgoing_edges`] and [`EchoWarpLawpackView::closure`] fail closed
+/// with [`LawpackError::FootprintLawViolation`] if any outgoing edge of the requested type points
+/// to a target node excluded from `allowed_node_ids` or `allowed_node_types`. Consequently, a
+/// caller granted a partial-project `ReadScope` cannot enumerate children from `ProjectRoot` when
+/// any sibling of that edge type is out of scope; direct node reads on admitted revision/payload
+/// nodes remain available, and hierarchical directory/index sharding is deferred to Task C.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReadScope {
     /// Explicit set of node IDs this caller is permitted to observe (no implicit root exemption).
@@ -113,10 +122,79 @@ impl BudgetUsage {
 }
 
 /// Read-only `echo.warp@1` lawpack view bound to one immutable `warp_core::GraphStore` snapshot.
+///
+/// Pre-lookup scope and query rejections (`FootprintLawViolation` on disallowed query `node_id` /
+/// `edge_type` / `type_id`, `UnreachableWarp`, `InvalidQuery`) incur zero budget charge so
+/// out-of-scope queries remain oracle-free. Once a query enters `GraphStore` lookup, all executed
+/// reads, bucket edge scans, and in-scope read bytes are charged monotonically to [`BudgetUsage`]
+/// even when the call terminates with a lawpack obstruction or mid-traversal scope denial, while
+/// never letting committed usage exceed `MAX_READS` (`64`), `MAX_EDGE_SCANS` (`64`), or
+/// `BUDGET_CEILING_READ_BYTES` (`65536`).
 pub struct EchoWarpLawpackView<'a> {
     store: &'a GraphStore,
     scope: ReadScope,
     usage: BudgetUsage,
+}
+
+fn read_atom_impl(
+    store: &GraphStore,
+    scope: &ReadScope,
+    usage: &mut BudgetUsage,
+    query: &AtomQuery,
+) -> Result<AtomBytes, AtomLawpackError> {
+    if !scope.allowed_node_ids.contains(&query.node_id)
+        || !scope.allowed_atom_types.contains(&query.type_id)
+    {
+        return Err(AtomLawpackError::FootprintLawViolation);
+    }
+    if query.warp_id != store.warp_id() {
+        return Err(AtomLawpackError::UnreachableWarp);
+    }
+
+    let mut candidate_usage = *usage;
+    candidate_usage
+        .charge_read(METADATA_READ_BYTES)
+        .map_err(|_| AtomLawpackError::BudgetExceeded)?;
+
+    let Some(node) = store.node(&query.node_id) else {
+        *usage = candidate_usage;
+        return Err(AtomLawpackError::AtomMissing);
+    };
+    if !scope.allowed_node_types.contains(&node.ty) {
+        *usage = candidate_usage;
+        return Err(AtomLawpackError::FootprintLawViolation);
+    }
+
+    candidate_usage
+        .charge_bytes(METADATA_READ_BYTES)
+        .map_err(|_| AtomLawpackError::BudgetExceeded)?;
+    let Some(attachment) = store.node_attachment(&query.node_id) else {
+        *usage = candidate_usage;
+        return Err(AtomLawpackError::AtomMissing);
+    };
+    let AttachmentValue::Atom(atom) = attachment else {
+        *usage = candidate_usage;
+        return Err(AtomLawpackError::AtomRequired);
+    };
+    if !scope.allowed_atom_types.contains(&atom.type_id) {
+        *usage = candidate_usage;
+        return Err(AtomLawpackError::FootprintLawViolation);
+    }
+    if atom.type_id != query.type_id {
+        *usage = candidate_usage;
+        return Err(AtomLawpackError::AtomTypeMismatch);
+    }
+    if atom.bytes.len() > MAX_ATOM_BYTES {
+        *usage = candidate_usage;
+        return Err(AtomLawpackError::AtomByteBoundExceeded);
+    }
+    let payload_len =
+        u64::try_from(atom.bytes.len()).map_err(|_| AtomLawpackError::BudgetExceeded)?;
+    candidate_usage
+        .charge_bytes(payload_len)
+        .map_err(|_| AtomLawpackError::BudgetExceeded)?;
+    *usage = candidate_usage;
+    Ok(AtomBytes(atom.bytes.to_vec()))
 }
 
 impl<'a> EchoWarpLawpackView<'a> {
@@ -142,51 +220,7 @@ impl<'a> EchoWarpLawpackView<'a> {
     ///
     /// Returns [`LawpackError`] on scope violation, budget exhaustion, or pinned atom obstructions.
     pub fn read_atom(&mut self, query: &AtomQuery) -> Result<AtomBytes, LawpackError> {
-        if !self.scope.allowed_node_ids.contains(&query.node_id)
-            || !self.scope.allowed_atom_types.contains(&query.type_id)
-        {
-            return Err(LawpackError::FootprintLawViolation);
-        }
-        if query.warp_id != self.store.warp_id() {
-            return Err(LawpackError::UnreachableWarp);
-        }
-
-        let mut candidate_usage = self.usage;
-        candidate_usage.charge_read(METADATA_READ_BYTES)?;
-
-        let Some(node) = self.store.node(&query.node_id) else {
-            self.usage = candidate_usage;
-            return Err(LawpackError::AtomMissing);
-        };
-        if !self.scope.allowed_node_types.contains(&node.ty) {
-            return Err(LawpackError::FootprintLawViolation);
-        }
-
-        candidate_usage.charge_bytes(METADATA_READ_BYTES)?;
-        let Some(attachment) = self.store.node_attachment(&query.node_id) else {
-            self.usage = candidate_usage;
-            return Err(LawpackError::AtomMissing);
-        };
-        let AttachmentValue::Atom(atom) = attachment else {
-            self.usage = candidate_usage;
-            return Err(LawpackError::AtomRequired);
-        };
-        if !self.scope.allowed_atom_types.contains(&atom.type_id) {
-            return Err(LawpackError::FootprintLawViolation);
-        }
-        if atom.type_id != query.type_id {
-            self.usage = candidate_usage;
-            return Err(LawpackError::AtomTypeMismatch);
-        }
-        if atom.bytes.len() > MAX_ATOM_BYTES {
-            self.usage = candidate_usage;
-            return Err(LawpackError::AtomByteBoundExceeded);
-        }
-        let payload_len =
-            u64::try_from(atom.bytes.len()).map_err(|_| LawpackError::BudgetExceeded)?;
-        candidate_usage.charge_bytes(payload_len)?;
-        self.usage = candidate_usage;
-        Ok(AtomBytes(atom.bytes.to_vec()))
+        read_atom_impl(self.store, &self.scope, &mut self.usage, query).map_err(LawpackError::from)
     }
 
     /// `echo.warp@1.outgoingEdges` (`echo.dpo@2.outgoing-edge-read`).
@@ -213,12 +247,20 @@ impl<'a> EchoWarpLawpackView<'a> {
             return Err(LawpackError::EdgeSourceMissing);
         };
         if !self.scope.allowed_node_types.contains(&node.ty) {
+            self.usage = candidate_usage;
             return Err(LawpackError::FootprintLawViolation);
         }
 
         let bucket = self.store.edges_from(&query.node_id);
         let bucket_len = u64::try_from(bucket.len()).map_err(|_| LawpackError::BudgetExceeded)?;
-        candidate_usage.charge_edge_scan(bucket_len, LawpackError::EdgeScanBoundExceeded)?;
+        if let Err(err) =
+            candidate_usage.charge_edge_scan(bucket_len, LawpackError::EdgeScanBoundExceeded)
+        {
+            if err == LawpackError::EdgeScanBoundExceeded {
+                self.usage = candidate_usage;
+            }
+            return Err(err);
+        }
 
         let mut rows: Vec<EdgeRow> = bucket
             .filter(|edge| edge.ty == query.edge_type)
@@ -231,11 +273,13 @@ impl<'a> EchoWarpLawpackView<'a> {
 
         for row in &rows {
             if !self.scope.allowed_node_ids.contains(&row.to_id) {
+                self.usage = candidate_usage;
                 return Err(LawpackError::FootprintLawViolation);
             }
             if let Some(target) = self.store.node(&row.to_id)
                 && !self.scope.allowed_node_types.contains(&target.ty)
             {
+                self.usage = candidate_usage;
                 return Err(LawpackError::FootprintLawViolation);
             }
         }
@@ -287,8 +331,14 @@ impl<'a> EchoWarpAtomLawpackView<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`LawpackError`] on scope violation, budget exhaustion, or pinned atom obstructions.
-    pub fn read_atom(&mut self, query: &AtomQuery) -> Result<AtomBytes, LawpackError> {
-        self.inner.read_atom(query)
+    /// Returns [`AtomLawpackError`] on scope violation, budget exhaustion, or pinned
+    /// `echo.warp.atom@1.*` atom obstructions.
+    pub fn read_atom(&mut self, query: &AtomQuery) -> Result<AtomBytes, AtomLawpackError> {
+        read_atom_impl(
+            self.inner.store,
+            &self.inner.scope,
+            &mut self.inner.usage,
+            query,
+        )
     }
 }
