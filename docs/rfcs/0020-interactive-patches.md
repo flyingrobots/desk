@@ -1,5 +1,5 @@
 ---
-title: "RFC 0016 · Interactive Patches"
+title: "RFC 0020 · Interactive Patches"
 summary: "Review a Git change through reproducible behavior, follow a decision to source, and send a counterexample back to the author."
 type: rfc
 status: proposed
@@ -9,7 +9,7 @@ created: 2026-12-20
 related: ["flyingrobots/desk#140", "flyingrobots/desk#145", "flyingrobots/desk#146"]
 ---
 
-# RFC 0016 · Interactive Patches
+# RFC 0020 · Interactive Patches
 
 > Show me what your code changes.
 
@@ -346,7 +346,7 @@ advisory. No merge bot or live enforcement is proposed here.
 
 ## First demonstration · The fix that almost works
 
-Use RFC 0014’s ball, x = 100 before impact, incoming displacement 14 and contact
+Use RFC 0018’s ball, x = 100 before impact, incoming displacement 14 and contact
 bounds 106 through 112. Ship actual commits, not a pair of runtime switches.
 
 1. **Original.** Endpoint 114 skips the wall. QA attaches the run.
@@ -382,7 +382,7 @@ The author’s first patch must fail the full policy even if the reviewer says n
 | G2 · Review round trip | git-warp and Desk. Two replicas exchange a question, objection, concurrent approval and response in opposite orders. Reopen original coordinates after restart. Check missing attachment and partial frontier behavior. |
 | G3 · Independent verdict | Axio. Evaluate the dedicated subject with no PR number. Verify exact receipt bytes. Deny the first fix, stale revision, omitted challenge and wrong integration. Preserve existing merge behavior. |
 | G4 · Modify and return | Desk. Materialize the successor as Git, rebuild, rerun all 3,498 cases and the returned challenge. Demonstrate approval invalidation and a target moving before installation. |
-| G5 · Second domain | Desk and Echo. Review a chat policy change from RFC 0015 using the same submission, source, discussion and decision contracts. Prove an eligibility change can leave the winner unchanged. |
+| G5 · Second domain | Desk and Echo. Review a chat policy change from RFC 0019 using the same submission, source, discussion and decision contracts. Prove an eligibility change can leave the winner unchanged. |
 
 G2 and G3 can start with frozen fixtures. Require G0 before investing in the complete
 viewer. If operation attribution fails, ship rule navigation with an explicit limit.
