@@ -31,9 +31,9 @@ test('reads newest complete records across history segments and sees subsequent 
   const first = await readParleyHistory();
   assert.deepEqual(first.records.map(({ title }) => title), ['committed', 'older']);
 
-  await appendFile(newer, '\n{"event":"exact","integer":9007199254740993}\n');
+  await appendFile(newer, '\n{"event":"exact","integer":9007199254740993,"producer":{"tool":"desk","v":"0.1.0","hostname":"test"}}\n');
   const next = await readParleyHistory();
-  assert.deepEqual(next.records.map(({ title }) => title), ['exact', 'partial', 'committed', 'older']);
+  assert.deepEqual(next.records.map(({ title }) => title), ['exact · desk', 'partial', 'committed', 'older']);
   assert.equal(next.records[2].key, first.records[0].key);
   assert.match(next.records[0].details, /9007199254740993/u);
 

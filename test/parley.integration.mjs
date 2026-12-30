@@ -5,15 +5,38 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import Ajv2020 from 'ajv/dist/2020.js';
+import addFormats from 'ajv-formats';
 import resultSchema from '../schemas/desk.engine.status.v1.json' with { type: 'json' };
 import tickSchema from '../schemas/desk.echo.tick.v1.json' with { type: 'json' };
 import { openDraftEngine } from '../dist/open-draft-engine.js';
-import { SCHEMAS, checkRecord } from '../target/desk-parley/writer.mjs';
+import { SCHEMAS } from 'parley-vous/write';
 
 const entry = fileURLToPath(new URL('../scripts/desk-cli.mjs', import.meta.url));
 const schemas = new Map(SCHEMAS.map(({ id, version, schema }) => [`${id}@${version}`, schema]));
 schemas.set('desk.engine.status@1.0.0', resultSchema);
 schemas.set('desk.echo.tick@1.0.0', tickSchema);
+
+const ajv = new Ajv2020({ strict: false, allErrors: true });
+addFormats(ajv);
+for (const format of [
+  'parley-vous-sha256',
+  'parley-vous-code',
+  'parley-vous-startup-code',
+  'parley-vous-semver',
+  'parley-vous-absolute-path',
+  'parley-vous-relative-path',
+]) ajv.addFormat(format, true);
+const validators = new Map();
+
+function checkRecord(record, schema) {
+  let validate = validators.get(schema);
+  if (!validate) {
+    validate = ajv.compile(schema);
+    validators.set(schema, validate);
+  }
+  return validate(record) ? { ok: true } : { ok: false, errors: validate.errors };
+}
 
 function records(text) {
   return text.split('\n').filter(Boolean).map((line) => {
