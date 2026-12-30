@@ -1,5 +1,5 @@
 ---
-title: "RFC 0015 · Cinematic Debugging"
+title: "RFC 0019 · Cinematic Debugging"
 summary: "Follow a computation, inspect why a decision happened and change one assumption to watch it happen differently."
 type: rfc
 status: proposed
@@ -9,7 +9,7 @@ created: 2026-12-20
 related: ["flyingrobots/desk#140", "flyingrobots/desk#141", "flyingrobots/desk#145"]
 ---
 
-# RFC 0015 · Cinematic Debugging
+# RFC 0019 · Cinematic Debugging
 
 > A developer should be able to ask a computation why it did something and what it
 > would have done differently.
@@ -30,7 +30,7 @@ into view. The same tool that explained the original decision can explain the al
 Extend the group-chat experiment in [PR #140](https://github.com/flyingrobots/desk/pull/140)
 with a continuous timeline, evidence-backed commentary and a live policy control. Start
 with the wallet fixture through its third award. Keep production Desk unchanged. Use
-the collision fixture from [RFC 0014](https://github.com/flyingrobots/desk/pull/145)
+the collision fixture from [RFC 0018](https://github.com/flyingrobots/desk/pull/145)
 as the second domain before committing to a public extension API.
 
 Cinematic debugging means the viewport follows relevant changes and the application
@@ -209,7 +209,10 @@ every sentence displayed beside it.
 
 Limit each initial request to 64 claims, 256 references, 16 shots and depth 16.
 Cancel obsolete work. Exceeding a bound produces a partial result with an expansion
-option. Cache by full coordinate, question, provider and verification revision.
+option. Cache by full coordinate, question kind, query identity and canonical bound
+variables (the observation binding), provider and verification revision so requests
+with different candidate or target bindings at the same decision record do not
+collide.
 
 ### Camera contract
 
@@ -236,7 +239,7 @@ policy rerun are distinct operations.
 | --- | --- | --- |
 | Send a different message at a historical cut | Existing live child mechanism where supported | Input fork |
 | Change recency penalty | Fresh isolated host with a new genesis policy and the same recorded batches | Policy rerun from start |
-| Change a collision predicate | RFC 0014 evaluator and recorded control tape at its supported boundary | Rule intervention |
+| Change a collision predicate | RFC 0018 evaluator and recorded control tape at its supported boundary | Rule intervention |
 | Inspect a recovered archive | Read-only reconstruction until sufficient inputs and a compatible runner exist | Replay only |
 
 A parameter change leaves the evaluator artifact unchanged. Record policy identity
@@ -313,7 +316,7 @@ It must never accept B’s own self-declared expectations as authority.
 Prove whether the existing portable bundle preserves every input required by the
 supplied-batch path. Test with a non-default bid and the built-in wallet constructor
 disabled. If any observation, timing or identity is unavailable, return **Missing replay
-input** and add a versioned RFC 0014 capture adapter. Never fill a gap from the demo
+input** and add a versioned RFC 0018 capture adapter. Never fill a gap from the demo
 fixture. Imported reports remain read-only. Re-execution uses a separate local host
 with external effects disabled. No Echo writer-resume change is required for that design.
 
