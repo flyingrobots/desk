@@ -116,6 +116,10 @@ Gate G0 must close three concrete ABI and kernel gaps verified against `11c8e061
 2. **Tick-index reconciliation:** Reconcile `echo-wasm-abi`’s 0-based `ObservationAt::Tick`
    (`WorldlineTick(0)` = first committed append, not `U0`) with `kernel/observe.rs`, which
    currently compares against 1-based `echo_tick_after` and subtracts with `saturating_sub(1)`.
+   Address historical `U0` (`cut_ordinal = 0`) for `Query` projections through Desk’s explicit
+   `cut_ordinal` envelope selector (rejecting conflicting `ObservationAt::Tick` +
+   `cut_ordinal = 0` selectors), and note that `Head`/`Snapshot` cannot address historical
+   `U0` via `ObservationAt` alone once `frontier > 0` under frozen `echo-wasm-abi@845b5319`.
 3. **Director and active-bundle queries:** Include `QUERY_DIRECTOR_STATE`,
    `QUERY_DIRECTOR_COLD_REPLAY` and `QUERY_PRESENT_EXPORT_ACTIVE_BUNDLE` (`kernel/observe.rs`)
    in G0’s coordinate-binding fix so queries reading `self.rehearsal` bind their own director
@@ -263,8 +267,9 @@ option. Cache verified explanations by:
 3. request budget / expansion bounds (claim, reference, shot and depth limits or expansion
    cursor — never serving a truncated partial result under a full/expanded request key),
 4. provider identity, **provider revision** and verification revision, and
-5. evidence-closure and trust-anchor identity (accounting for sidecar `EvidenceLedger` data
-   outside `WarpState::state_root`).
+5. evidence-closure, canonical full-struct `FloorPolicy` digest and trust-anchor identity
+   (accounting for sidecar `EvidenceLedger` data and off-root `FloorPolicy` fields outside
+   `WarpState::state_root`).
 
 Never store or serve **`Evaluated · verification pending`** results in the verified cache
 namespace.
@@ -326,19 +331,21 @@ the changed artifact and its compatibility requirements too.
    changed root separately. Align the third award by round and batch identity. Record
    the actual earliest difference, including earlier rounds if they differ. In the 16-batch
    wallet fixture, Rounds 1 and 2 have no penalized bot bidders and stay award-invariant
-   across `recency_penalty_tenths` in `0..=20` (confirmed by G2’s Rust matrix).
+   across `recency_penalty_tenths` in `0..=20` (to be confirmed by G2’s Rust matrix).
 5. Stop at the first changed award. On general or perturbed fixtures, if a genesis policy
    edit changes an earlier round’s award, halt at that first changed award rather than
    feeding subsequent recorded completions into a changed lease. A later Codex completion
    is bound to Codex’s lease; never give it to Agy. Continuing past a changed request
    requires compatible recorded input or a new declared intervention. Mark the missing
    continuation explicitly.
-6. Keep previews ephemeral. **Keep this run** saves an exported artifact file (or local host
-   record) containing the reference to A, declared policy delta, policy and tape identities,
-   B’s evidence and the comparison. It never changes A. When reopened in a fresh reader,
-   display the saved declared delta prominently as the claim being checked against trusted A
-   (or require explicit operator confirmation) and repeat the independent comparison before
-   marking it verified.
+6. Keep previews ephemeral. In staged **Gate G4**, **Keep this run** saves an exported
+   artifact file (or local host record) containing the reference to A, declared policy delta,
+   policy and tape identities, B’s evidence and the comparison. It never changes A. When
+   reopened in a fresh reader, display the saved declared delta only as an unverified claim
+   and require explicit operator confirmation or re-entry of the expected delta against
+   trusted A before deriving expected B, repeating the independent comparison, rejecting any
+   undeclared extra policy edit (`G4`) and marking it verified (never treating B’s
+   self-declared delta alone as authority).
 
 ### The slider is an executable specification
 
@@ -421,7 +428,7 @@ implementation PRs. This RFC authorizes **G0–G2**; **G3–G5** remain staged r
 | Gate | Depends on | Implementation and decisive test |
 | --- | --- | --- |
 | G0 · Coordinates | None | Resolve #141 for supported queries in Desk’s query/envelope layer without mutating pinned `echo-wasm-abi@845b5319`: reconcile 0-based `ObservationAt::Tick` vs 1-based `echo_tick_after`, bind `QUERY_DIRECTOR_*` and active-bundle queries to their own rehearsal coordinate, reject unknown lines and conflicting cuts, and distinguish c18 from c19 on `build_wallet_walkthrough_universe()` even when the state root agrees. |
-| G1 · Why | G0 | Implement the award `ExplanationProviderV1` and installed `DerivationCheckerV1` reading authoritative pre-state collections from `EvidenceReaderV1`. Prove every displayed operand from c15 and c16. Change a cited value, remove a slot, supply an unknown `derivation ID` and forge a commentary result. Each affected claim must fail closed visibly. |
+| G1 · Why | G0 | Implement the award `ExplanationProviderV1` and installed `DerivationCheckerV1` reading authoritative pre-state collections from `EvidenceReaderV1` in `rust-kernel`. Prove every displayed operand from c15 and c16 in structured claim outputs. Change a cited value, remove a slot, supply an unknown `derivation ID` and forge a commentary result. Each affected claim must fail closed with an explicit unverified/error status (browser UI rendering is deferred to staged G3). |
 | G2 · What If | G0 (for observation/projection checks; pure-Rust batch matrix may start in parallel) | Run the 21-value Rust matrix with the immutable logical-input tape and full-struct `FloorPolicy` digest. Verify Rounds 1–2 invariance, no-op parity, threshold and tie edges, seat reversal (zero `InvalidObservation` refusals, flipping only `7 tenths`), changed bids, original immutability and halting on earlier-round award changes without reusing a wrong lease. |
 | G3 · Interaction *(staged)* | G1, G2 | Join G1 and G2. Seek in random order in positive-duration presentation time (including tied timestamps `b03/b04`, `b10/b11`, `b15/b16`) and compare with forward playback. Race slow and fast edits against the 4-state in-flight display contract. Preserve Free Camera, keyboard use, reduced motion and guided stage visibility. Assert no application writes during navigation. |
 | G4 · Handoff *(staged)* | G2, G3 | Capture via versioned RFC 0018 adapter, open a non-default capture offline in a fresh instance, and test **Missing replay input** on legacy `PresentationEvidenceBundleV1`. Re-execute independently, reject an undeclared second policy edit and an A focus on B, and verify saved results after restart. |
