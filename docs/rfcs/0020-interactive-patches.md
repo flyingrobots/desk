@@ -37,13 +37,19 @@ is no execution evidence.
 Authorize **Gate G0 (`Source jump`)** — proving expression-level source attribution across
 the three collision Git revisions on trusted local fixtures only via a Desk-side prototype
 harness over unmodified pinned Echo `845b5319` running on the workspace’s pinned stable
-Rust toolchain (`1.100.1`, e.g., via a Desk-side AST rewriter/wrapper pairing Echo’s
-`RuleExecutor::Observed` (`exec` / `ExecutionGraphView`) graph-access observation with
-verifier-injected whole-crate AST/MIR runtime expression instrumentation and build-time
-span extraction into a `workers = 1` non-reentrantly borrowed, thread-safe scoped
-collector over `Engine::commit`, dual-build outcome parity, and a verifier-controlled
-temporary instrumentation flag/feature paired with static rejection of `#[cfg]` / `cfg!` /
-`#[cfg_attr]` / `option_env!` / macro-expanded `#[cfg]` / `build.rs` env inspection; this
+Rust toolchain (`1.100.1`, e.g., via a Desk-side `syn`-based source-level AST
+rewriter/wrapper pairing Echo’s `RuleExecutor::Observed` (`exec` / `ExecutionGraphView`)
+graph-access observation with verifier-injected whole-crate source-level AST runtime
+expression instrumentation and pre-rewrite build-time span extraction — parsing the
+unmodified reviewed Git blob bytes to record original half-open byte ranges before
+emitting rewritten source — into a `workers = 1` non-reentrantly borrowed, thread-safe
+scoped collector over `Engine::commit`, dual-build outcome parity, and a
+verifier-controlled temporary instrumentation flag/feature paired with non-test static
+source-level rejection of `#[cfg]` / `cfg!` / `#[cfg_attr]` / `option_env!`, unexpanded
+`macro_rules!` bodies emitting `#[cfg]` / `cfg!` / `#[cfg_attr]`, and `build.rs` env
+inspection — explicitly permitting standard `#[cfg(test)]` modules and deferring
+post-expansion macro/proc-macro `cfg` closure and in-compiler `AST/HIR/MIR`
+instrumentation to Gate `G1b`’s verifier-pinned nightly + `rustc-dev` toolchain; this
 temporary flag suffices only for trusted local G0–G3 fixtures and does not defend against
 spoofing by untrusted candidates) — plus cross-repository **design** proposals across Echo
 (including upstream observed tracing for `RewriteRule::matcher` and `compute_footprint` —
@@ -247,8 +253,11 @@ This is the highest-risk feature. Prove it before building the full review UI.
    operation a stable logical key. The collision example uses `collision.hit` and
    `collision.hit.far_bound`. A logical key is a correspondence hint across builds.
    Always resolve through the implementation and build actually executed.
-2. Emit a build-time source index from **verifier-injected whole-crate compiler/AST/MIR-derived
-   complete spans** (never relying on author-placed item-level proc-macros alone, which cannot
+2. Emit a build-time source index from **verifier-injected whole-crate compiler/AST-derived
+   complete spans** (source-level AST with pre-rewrite Git-blob half-open byte-range
+   capture in Gate G0 on stable `1.100.1`; in-compiler `AST/HIR/MIR` in Gate `G1b` on
+   verifier-pinned nightly + `rustc-dev` — never relying on author-placed item-level
+   proc-macros alone, which cannot
    resolve cross-item `const`/callee chains or prevent evasion via unannotated helper callees).
    Map implementation, operation and occurrence to repository, tree, raw path, Git blob ID
    and half-open byte range. Include expansion, constant-definition, callee and generator
@@ -267,8 +276,9 @@ This is the highest-risk feature. Prove it before building the full review UI.
    unobserved `GraphView<'a>` (`crates/warp-core/src/rule.rs`, `execution_graph_view.rs`).
    Because `ActualFootprint` records graph-access coordinates rather than local expressions
    or taken vs. untaken branches, pair `exec`’s `ExecutionGraphView` observation with
-   **verifier-injected whole-crate AST/MIR runtime expression instrumentation** and
-   build-time span extraction inside `exec`, executing via `Engine::commit`
+   **verifier-injected whole-crate source-level AST runtime expression instrumentation**
+   (e.g., via a `syn`-based source pass) and pre-rewrite build-time Git-blob span
+   extraction inside `exec`, executing via `Engine::commit`
    (`execute_work_queue`) at `workers = 1` with a non-reentrantly borrowed, thread-safe
    scoped collector (note: in `echo@845b5319` `crates/warp-core/src/parallel/exec.rs`,
    `execute_work_queue` spawns multi-worker threads without forwarding TLS for
@@ -296,13 +306,17 @@ This is the highest-risk feature. Prove it before building the full review UI.
    check on required scenarios with a two-stage instrumentation-injection boundary:
    - **Desk-side Gate G0–G3 prototype (trusted local fixtures only, stable toolchain):**
      run on the workspace’s pinned stable Rust toolchain (`rustc 1.100.1`, e.g., via a
-     Desk-side AST rewriter/wrapper) driving verifier-injected instrumentation through a
-     **verifier-controlled temporary instrumentation flag/feature** paired with static
-     source rejection of `#[cfg]`, `cfg!`, `#[cfg_attr]`, `option_env!`, macro-expanded
-     `#[cfg]` and `build.rs` env inspection. Because a candidate-visible flag or Cargo
-     feature can still be probed or spoofed by adversarial macros or `build.rs` in
-     untrusted code, this temporary flag applies strictly to trusted local fixtures and
-     never establishes untrusted anti-spoofing.
+     Desk-side `syn`-based source-level AST rewriter/wrapper that extracts original
+     Git-blob half-open byte ranges from unmodified source bytes before emitting rewritten
+     code) driving verifier-injected source-level AST instrumentation through a
+     **verifier-controlled temporary instrumentation flag/feature** paired with non-test
+     static source-level rejection of `#[cfg]`, `cfg!`, `#[cfg_attr]`, `option_env!`,
+     unexpanded `macro_rules!` bodies emitting `#[cfg]` / `cfg!` / `#[cfg_attr]`, and
+     `build.rs` env inspection (explicitly permitting standard `#[cfg(test)]` modules and
+     deferring post-expansion macro/proc-macro `cfg` closure to Gate `G1b`). Because a
+     candidate-visible flag or Cargo feature can still be probed or spoofed by adversarial
+     macros or `build.rs` in untrusted code, this temporary flag applies strictly to
+     trusted local fixtures and never establishes untrusted anti-spoofing.
    - **Mandatory exit criterion of Gate `G1b` (`Sandboxed execution`), before any untrusted
      candidate in `G4` or the first release (verifier-pinned nightly + `rustc-dev`
      toolchain):** retire the temporary G0 flag completely and enforce **verifier-owned
@@ -328,8 +342,10 @@ This is the highest-risk feature. Prove it before building the full review UI.
 
 A source index can lie while its line numbers are valid, and an independent rebuild of an
 untrusted patch reproduces any misleading ad-hoc author annotation inside that patch.
-Verified attribution therefore requires verifier-injected whole-crate compiler/AST/MIR-derived
-exhaustive spans and runtime instrumentation regenerated from the reviewed tree in an
+Verified attribution therefore requires verifier-injected whole-crate compiler/AST-derived
+exhaustive spans and runtime instrumentation (source-level AST in Gate G0 on stable
+`1.100.1`; in-compiler `AST/HIR/MIR` in Gate `G1b` on verifier-pinned nightly +
+`rustc-dev`) regenerated from the reviewed tree in an
 independent build (or approved builder attestation), checked against the executed trace,
 dual-build parity and — for untrusted candidates in G4 and the first release, graduated as a
 mandatory Gate G1b exit criterion — identical-namespace post-expansion injection (while the
@@ -355,9 +371,12 @@ with the specified change alone. A patch touching several rules may support only
 of candidate causes. In G0 (trusted local fixtures using the temporary verifier
 instrumentation flag), test an author-annotated decoy line (downgraded to navigation hint
 only), an executed-but-non-causal edited expression in the same function (excluded by
-value-dependency traversal), static rejection of candidate-side `#[cfg]` / `cfg!` /
-`#[cfg_attr]` / `option_env!` / macro-expanded `#[cfg]` / `build.rs` env inspection
-(explicitly acknowledging the temporary flag’s spoofing limit against untrusted code) and
+value-dependency traversal), non-test static source-level rejection of candidate-side
+`#[cfg]` / `cfg!` / `#[cfg_attr]` / `option_env!`, unexpanded `macro_rules!` bodies
+emitting `#[cfg]` / `cfg!` / `#[cfg_attr]`, and `build.rs` env inspection (explicitly
+permitting standard `#[cfg(test)]` modules, acknowledging the temporary flag’s spoofing
+limit against untrusted code, and deferring post-expansion macro/proc-macro `cfg` closure
+to Gate `G1b`) and
 unannotated-callee evasion; in **Gate G1b**, test verifier-owned identical-namespace
 post-expansion injection (via an in-compiler `rustc_driver` / `RUSTC_WRAPPER`
 post-expansion AST/HIR/MIR injection pass on a verifier-pinned nightly `rustc` +
@@ -437,7 +456,7 @@ visibility nor that the claimed actor is an authorized reviewer.
 | Comment | Bind submission, comparison, side, worldline, decision, cut, entity, operation and optional blob span. Store the human question separately. |
 | Challenge | Attach the new tape, expected property and both observed results. Link the originating question. |
 | Response | Cite the challenge and the successor run that addresses it. Preserve the failing run. |
-| Disposition | Record accepted, contested, dismissed with reason or withdrawn under the reviewer policy (G2/G3 design specifies which dispositions block by default, which principal grants may record `dismissed with reason` on a specific `challenge_id`, and that `withdrawn` carries non-blocking `Neutral`/`Retracted` polarity scoped to retracting the producer’s own causally preceding `Positive` approval or challenge resolution/dismissal — never silently clearing an active `Adverse` objection, whether the same actor’s or another actor’s, and on `Challenges` removing that dismissal’s clearance edge and restoring any underlying `Adverse` objection that lacks another active valid clearance, while never acting as an `Adverse` veto). Never erase an objection. |
+| Disposition | Record accepted, contested, dismissed with reason or withdrawn under the reviewer policy (G2/G3 design specifies which dispositions block by default, which principal grants may record `dismissed with reason` on a specific `challenge_id`, and that `withdrawn` carries non-blocking `Neutral`/`Retracted` polarity scoped to retracting the producer’s own causally preceding `Positive` approval or challenge resolution/dismissal — never silently clearing an active `Adverse` objection, whether the same actor’s or another actor’s, and removing that approval’s, resolution’s or dismissal’s clearance edge so any underlying `Adverse` objection lacking another clean active authorized clearance is restored on both `Review` and `Challenges`, while never acting as an `Adverse` veto when no underlying `Adverse` objection exists). Never erase an objection. |
 | Approval | Bind exact submission, reviewer identity, policy and reviewed basis. A successor submission requires a fresh decision. |
 
 A returning reviewer opens the original comment at the original cut. Offer a proposed
@@ -499,7 +518,8 @@ compression) across two distinct aggregation keys, governed by five normative in
 
 1. **Concurrent adverse objections survive unrelated positive events.**
 2. **Clearance applies only to causally observed objections within the actor’s authority.**
-3. **Withdrawing a dismissal restores any objection that lacks another valid clearance.**
+3. **Withdrawing a resolution or dismissal restores any objection that lacks another clean
+   active authorized clearance.**
 4. **Merging diamonds cannot introduce artificial deadlocks.**
 5. **Equivalent causal histories produce equivalent evaluations regardless of serialization
    order.**
@@ -516,18 +536,25 @@ invariance across serialization orderings of events and parent lists:
 
 - **`Review` (keyed per authenticated reviewer principal, over `(V_P, parents)`):**
   evaluate each principal’s frontier-admitted causal subgraph `(V_P, parents)` directly
-  with **explicit quorum / required-reviewer-set satisfaction** (k-of-n or named grants),
+  with **explicit quorum / required-reviewer-set satisfaction** (`k`-of-`n` eligible
+  principals with `k <= n`, plus any policy-named required principals),
   **blocking-adverse preservation across distinct principals**, and a **third `Neutral` /
   `Retracted` outcome polarity** scoped so a principal’s later `withdrawn` event cancels
   only causally preceding `Positive` approvals without blocking an otherwise satisfied
-  k-of-n quorum (keeping `changes_requested` / blocking `contested` as `Adverse`):
-  - An `Adverse` event `a ∈ V_P` is **unresolved** (`a ∈ U_adv`) iff no valid `Positive`
-    event `p ∈ V_P` lies strictly causally after it (`a < p`); `Neutral` / `Retracted`
-    (`withdrawn`) never clears `a` (sticky `Adverse`).
+  `k`-of-`n` quorum (keeping `changes_requested` / blocking `contested` as `Adverse`):
   - A `Positive` event `p ∈ V_P` is **active (un-superseded)** (`p ∈ U_pos`) iff no
-    causally descendant event `q ∈ V_P` (`p < q`) exists (any `Positive` descendant
+    causal descendant event `q ∈ V_P` (`p < q`) exists (any `Positive` descendant
     transitively covers every `a < p`, while any `Adverse` or `Neutral` descendant
     supersedes or retracts `p`).
+  - An `Adverse` event `a ∈ V_P` is **unresolved** (`a ∈ U_adv`) iff no **active**
+    (un-retracted, un-superseded) `Positive` event `p ∈ U_pos` lies strictly causally
+    after it (`a < p`): `Neutral` / `Retracted` (`withdrawn`) never clears `a` directly
+    (sticky `Adverse`), and withdrawing a prior `Positive` resolution
+    (`Adverse -> Positive -> Neutral`) removes that `Positive` from `U_pos` and restores
+    the active `Adverse` (`Adverse`, aggregating to **`Failed` / `evidence.adverse`**),
+    whereas withdrawing a standalone approval (`Positive -> Neutral`, with no underlying
+    `Adverse` event) leaves `U_adv = ∅` and `U_pos = ∅` and yields **`Neutral`**
+    abstention (non-blocking).
   - Compute the principal’s effective state from `(U_adv, U_pos)` and the maximal events of
     `(V_P, parents)`:
     - Fail closed to **`Unknown` / `evidence.contradiction`** if both `U_adv` and `U_pos`
@@ -539,66 +566,141 @@ invariance across serialization orderings of events and parent lists:
       branches (e.g., `parents: [a2, d1]` or `parents: [p1, n1]`), the superseded
       predecessors leave the active/maximal sets and the merged diamond resolves cleanly
       without artificial deadlock.
-    - Otherwise: if `U_adv ≠ ∅` → **`Adverse`** (blocks `Review`, including when multiple
-      concurrent `Adverse` events exist until a merged `Positive` observes all of them);
-      else if `U_pos ≠ ∅` → **`Positive`** (counts toward quorum); else → **`Neutral`**.
+    - Otherwise: if `U_adv ≠ ∅` → **`Adverse`** (per-principal `Failed` /
+      `evidence.adverse`, blocking `Review`, including when multiple concurrent `Adverse`
+      events exist until a merged active `Positive` observes all of them); else if
+      `U_pos ≠ ∅` → **`Positive`** (per-principal `Met` / `evidence.satisfied`, counting
+      toward quorum); else → **`Neutral`** (per-principal abstention; neither counts toward
+      `k` nor blocks unless named as a required principal).
+  - **Cross-principal `Review` aggregation (normative precedence, for a policy requiring
+    `k` of `n` eligible principals, `k <= n`, plus any named required principals):**
+    1. If **any** eligible principal evaluates to `Adverse` (`Failed` /
+       `evidence.adverse`) → aggregate is **`Failed` / `evidence.adverse`** (retaining any
+       concurrent `Unknown` principal diagnostics alongside so disagreements remain
+       visible).
+    2. Else if **any** eligible principal evaluates to `Unknown` /
+       `evidence.contradiction` → aggregate is **`Unknown` / `evidence.contradiction`**
+       (even when `>= k` other eligible principals evaluate to `Positive` / `Met`: a
+       satisfied quorum MUST NOT conceal contradictory evidence that may hide an unmerged
+       `Adverse` objection).
+    3. Else if fewer than `k` eligible principals evaluate to `Positive` / `Met` (or any
+       policy-named required principal is not `Positive` / `Met`, because remaining
+       required or optional principals have not yet contributed or withdrew to `Neutral`) →
+       aggregate is **`Unknown` / `evidence.missing`**.
+    4. Else (`>= k` eligible principals evaluate to `Positive` / `Met`, every policy-named
+       required principal is `Positive` / `Met`, `0` are `Adverse` / `Failed`, and `0` are
+       `Unknown` / `evidence.contradiction` — regardless of any optional absent or
+       `Neutral` reviewers, so optional absent reviewers never turn a `k`-of-`n` policy into
+       unanimity) → aggregate is **`Met` / `evidence.satisfied`**.
 - **`Challenges` (keyed per `challenge_id`, over `(V_C, parents)`):** evaluate each
   distinct challenge’s frontier-admitted causal subgraph `(V_C, parents)` independently so
   resolving `ch-2` never supersedes an unresolved blocking `ch-1`. Track every `Adverse`
-  objection event `a ∈ V_C` individually and verify the policy’s **`dismissed with reason`
-  authorization grant** on every disposition producer inside `axio.patch.eval/1`:
-  - **Eligibility:** a `Positive` event `p ∈ V_C` is **eligible to clear `a`** iff **either**
-    `p.producer == a.producer` (self-acceptance of one’s own objection) **or** `p.producer`
-    holds the recipient policy’s `dismissed with reason` grant (an author’s `Response` alone
-    never clears a challenge).
-  - **Active authorized clearance:** a `Positive` event `p ∈ V_C` is **active
-    (un-superseded)** iff no causally descendant event `q ∈ V_C` (`p < q`) by the same
-    `p.producer` exists (a `Neutral`/`withdrawn` or `Adverse` descendant by `p.producer`
-    retracts/overrides `p`, while a `Positive` descendant by `p.producer` transitively
-    covers every `a < p`). Event `p` is an **active authorized clearance** for `a` iff
-    (1) `a < p` (`p` causally observed `a`), (2) `p` is eligible to clear `a`, and (3) `p`
-    is active. Let `U_adv` be the set of `Adverse` events `a ∈ V_C` that lack any active
-    authorized clearance.
+  objection event `a ∈ V_C` individually and verify both the explicit disposition kind and
+  the policy’s **`dismissed with reason` authorization grant** on every disposition
+  producer inside `axio.patch.eval/1`:
+  - **Eligibility (`dismissed with reason` vs. ordinary `accepted`):** a `Positive` event
+    `p ∈ V_C` is **eligible to clear `a`** iff **either** (a) `p` carries the ordinary
+    `accepted` (or `dismissed with reason`) disposition kind **and**
+    `p.producer == a.producer` (self-acceptance of one’s own objection), **or** (b) `p`
+    carries the explicit **`dismissed with reason`** disposition kind **and** `p.producer`
+    holds the recipient policy’s `dismissed with reason` grant. Ordinary `accepted` clears
+    only `p.producer`’s own causally preceding `Adverse` events—even if `p.producer` also
+    holds a `dismissed with reason` grant—so accepting one’s own challenge never
+    accidentally clears another reviewer’s objection on the same `challenge_id`. An
+    author’s `Response` alone never clears a challenge.
+  - **Active authorized clearance (clean vs. contested):** a `Positive` event `p ∈ V_C` is
+    **active (un-superseded)** iff no causal descendant event `q ∈ V_C` (`p < q`) by the
+    same `p.producer` exists (a `Neutral`/`withdrawn` or `Adverse` descendant by
+    `p.producer` retracts/overrides `p`, while a `Positive` descendant by `p.producer`
+    transitively covers every `a < p` within its disposition eligibility). Event `p` is an
+    **active authorized clearance** for `a` iff (1) `a < p` (`p` causally observed `a`),
+    (2) `p` is eligible to clear `a`, and (3) `p` is active. Partition active authorized
+    clearances for `a` into two classes:
+    - **Clean (uncontested) active authorized clearance:** an active authorized clearance
+      `p` whose producer has **no** causally incomparable `Neutral` (`withdrawn`) or
+      `Adverse` event `r ∈ V_C` contesting `p` (`r.producer == p.producer` and `p || r`).
+    - **Contested active authorized clearance:** an active authorized clearance `p` that
+      **does** have at least one causally incomparable `Neutral` (`withdrawn`) or `Adverse`
+      event `r ∈ V_C` by the same producer (`r.producer == p.producer` and `p || r`).
+    Evaluate each `Adverse` objection `a ∈ V_C` individually: `a` is **cleanly cleared**
+    iff there exists at least one **clean** active authorized clearance `p` for `a`; `a` is
+    **contested** iff it has no clean active authorized clearance yet has at least one
+    **contested** active authorized clearance; otherwise `a` is **uncleared**. Let `U_adv`
+    be the set of `Adverse` events `a ∈ V_C` that are **not cleanly cleared** (i.e.,
+    contested or uncleared).
   - **Multi-actor preservation, withdrawn dismissal, and unauthorized dismissal:**
     - When multiple ordinary reviewers (`alice` and `carol`, neither holding
-      `dismissed with reason`) emit `Adverse` on `ch-1`, `alice` emitting `accepted`
-      (`Positive`) is eligible to clear only `alice`’s causally preceding `Adverse`
-      event(s) and leaves `carol`’s `Adverse` event(s) in `U_adv` (whether sequential or
-      concurrent), whereas an authorized `dismissed with reason` holder observing both
-      clears every causally preceding `Adverse` event.
+      `dismissed with reason`) emit `Adverse` on `ch-1`, `alice` emitting ordinary
+      `accepted` (`Positive`) is eligible to clear only `alice`’s causally preceding
+      `Adverse` event(s) and leaves `carol`’s `Adverse` event(s) in `U_adv` (whether
+      sequential or concurrent), whereas an authorized `dismissed with reason` disposition
+      observing both cleanly clears every causally preceding `Adverse` event.
     - Withdrawing (`Neutral`/`Retracted`) a dismissal or approval removes that event’s
       clearance edge and restores any underlying `Adverse` objection that lacks another
-      active valid clearance (`alice: Adv -> bob[dismiss]: Pos -> bob: withdrawn (Neutral)`
-      leaves `alice`’s objection in `U_adv` and returns **`Failed` / `evidence.adverse`**,
-      never `Met`, whereas an objection still covered by another independent active
-      authorized clearance stays cleared).
-    - A `Positive` disposition from a producer without the `dismissed with reason` grant is
-      ignored/ineffective for clearing another principal’s `Adverse` events: it never clears
-      that objection, never flips an unresolved challenge to `Met`, and cannot manufacture a
-      contradiction to DoS an authorized dismisser’s valid clearance.
-  - **Multi-device concurrent retraction guard:** if any active authorized clearance `p`
-    has a causally incomparable `Neutral` (`withdrawn`) or `Adverse` event `r` by the **same**
-    producer (`r.producer == p.producer` and `p || r`, e.g., multi-device
-    `a1(alice, Adv) -> p0(bob[dismiss], Pos) -> { p1(bob[dismiss], Pos) || n1(bob[dismiss], withdrawn/Neutral) }`),
-    fail closed to **`Unknown` / `evidence.contradiction`** (never silently returning `Met`
-    while ignoring a concurrent retraction; merging `{p1, n1}` into a causal successor
-    resolves the diamond cleanly to `Met` or `Failed` without deadlock).
-  - **`Challenges` obligation verdict:**
-    1. If any active authorized clearance triggers the same-producer concurrent retraction
-       guard → **`Unknown` / `evidence.contradiction`**.
-    2. Otherwise, if `U_adv ≠ ∅`: fail closed to **`Unknown` / `evidence.contradiction`**
-       iff there exists an active `Positive` event `p` that is **eligible to clear some
-       `a ∈ U_adv`** (`p.producer == a.producer` or `p.producer` holds `dismissed with reason`)
-       and is causally incomparable with `a` (`p || a`, e.g., unmerged concurrent `carol`
-       `Adverse` alongside `bob`’s authorized dismissal, even if an unauthorized tail
-       follows `carol`), and **`Failed` / `evidence.adverse`** otherwise (so ordinary
-       reviewer `alice` self-accepting sequentially or concurrently with `carol`’s `Adverse`,
-       unauthorized `eve` alone after `alice`’s `Adverse`, and linear withdrawn dismissal
-       all deterministically yield **`Failed` / `evidence.adverse`**).
-    3. Otherwise (`U_adv = ∅` and zero concurrent-retraction contradictions): `Challenges` is
-       **`Met`** iff every required challenge has a passing rerun observation (a
-       `challenge_id` with zero `Adverse` events — such as withdrawn-only discussion with
-       no blocking disposition — does not block once its required rerun passes).
+      clean active authorized clearance (`alice: Adv -> bob[dismiss]: Pos -> bob: withdrawn
+      (Neutral)` leaves `alice`’s objection in `U_adv` and returns **`Failed` /
+      `evidence.adverse`**, never `Met`, whereas an objection still covered by another
+      independent clean active authorized clearance stays cleared).
+    - A `Positive` disposition from a producer without the `dismissed with reason` grant
+      (or an ordinary `accepted` disposition from any producer toward another actor’s
+      objection) is ignored/ineffective for clearing another principal’s `Adverse` events:
+      it never clears that objection, never flips an unresolved challenge to `Met`, and
+      cannot manufacture a contradiction to DoS an authorized dismisser’s clean clearance.
+  - **Per-objection multi-device concurrent retraction guard:** concurrent retraction
+    (`r.producer == p.producer`, `r ∈ {Neutral, Adverse}`, `p || r`) marks clearance `p` as
+    **contested** rather than globally short-circuiting the entire `challenge_id`. While an
+    objection `a` has only contested clearance(s) and no clean active authorized clearance
+    (`a ∈ U_adv` and `a` is contested, e.g., multi-device
+    `a1(alice, Adv) -> p0(bob[dismiss], Pos) -> { p1(bob[dismiss], Pos) || n1(bob[dismiss], withdrawn/Neutral) }`
+    or unmerged `a_eve(eve, Adv) -> { p_eve(eve, Pos) || n_eve(eve, Neu) }`), `ch-1` fails
+    closed to **`Unknown` / `evidence.contradiction`** (never silently returning `Met`
+    while ignoring a concurrent retraction). Once an authorized dismisser merges the DAG
+    (`parents: [...]`) with a clean `dismissed with reason` clearance observing `a`, `a`
+    becomes **cleanly cleared** (`a ∉ U_adv`) even if an unprivileged reviewer (`eve`), an
+    ordinary multi-device reviewer (`alice`), or an unavailable second dismisser (`bob`)
+    left an unmerged same-producer `{Positive || Neutral}` or `{Positive || Adverse}` fork
+    — restoring progress without deadlock and without silently erasing any unrelated or
+    subsequent uncleared objection (e.g., appending a clean `a_carol(carol, Adv)` after
+    `bob`’s merge leaves `a_carol` uncleared in `U_adv` and returns **`Failed` /
+    `evidence.adverse`**, never masked into `Unknown`; conversely, if a second dismisser
+    emitted a concurrent `Adverse` event `a_dave` unobserved by the first dismisser,
+    `a_dave` itself enters `U_adv` and fails closed to **`Unknown` /
+    `evidence.contradiction`**).
+  - **Per-`challenge_id` verdict:**
+    1. If `U_adv ≠ ∅`: fail closed to **`Unknown` / `evidence.contradiction`** iff for some
+       `a ∈ U_adv` **either** (i) `a` is **contested** (has at least one contested active
+       authorized clearance), **or** (ii) there exists an active `Positive` event `p ∈ V_C`
+       that is **eligible to clear `a`** and is causally incomparable with `a` (`p || a`,
+       e.g., unmerged concurrent `carol` `Adverse` alongside `bob`’s authorized
+       `dismissed with reason` dismissal, even if an unauthorized tail follows `carol`);
+       otherwise (every `a ∈ U_adv` is uncleared with neither a contested clearance nor an
+       incomparable eligible active `Positive`) return **`Failed` / `evidence.adverse`**
+       (so ordinary reviewer `alice` self-accepting sequentially or concurrently with
+       `carol`’s `Adverse`, unauthorized `eve` alone after `alice`’s `Adverse`, linear
+       withdrawn dismissal, and a clean subsequent `a_carol` objection after a rescued
+       split-brain all deterministically yield **`Failed` / `evidence.adverse`**).
+    2. Otherwise (`U_adv = ∅`, i.e., every `Adverse` objection in `V_C` has at least one
+       clean active authorized clearance, including a `challenge_id` with zero `Adverse`
+       events such as withdrawn-only discussion): the challenge’s per-`challenge_id`
+       verdict is **`Met` / `evidence.satisfied`** iff its required rerun observation
+       passed, **`Failed` / `evidence.adverse`** if its required rerun failed, and
+       **`Unknown` / `evidence.missing`** if its required rerun observation is missing or
+       incomplete.
+  - **Cross-`challenge_id` `Challenges` aggregation (normative precedence, across all
+    `challenge_id`s in scope):**
+    1. If **any** `challenge_id` evaluates to `Failed` / `evidence.adverse` (uncleared
+       `U_adv` without contradiction, or failed required rerun) → aggregate is **`Failed` /
+       `evidence.adverse`** (retaining per-challenge `Unknown` diagnostics alongside so
+       disagreements remain visible).
+    2. Else if **any** `challenge_id` evaluates to `Unknown` / `evidence.contradiction` →
+       aggregate is **`Unknown` / `evidence.contradiction`**.
+    3. Else if required challenge evidence is missing (any `challenge_id` evaluates to
+       `Unknown` / `evidence.missing` due to a missing/incomplete rerun observation, or
+       expected required challenge evidence is absent) → aggregate is **`Unknown` /
+       `evidence.missing`**.
+    4. Else (every `challenge_id` in scope has zero uncleared and zero contested `Adverse`
+       objections and passing required reruns, including an empty challenge set when no
+       required challenges exist) → aggregate is **`Met` / `evidence.satisfied`**.
 
 (If an interim prototype keeps Axio v1’s single-observation evaluator instead, Desk’s
 trusted review-frontier adapter must aggregate the entire git-warp frontier into one
@@ -732,11 +834,11 @@ candidates or before the first release ships.
 
 | Gate | Prerequisites | Owner and proof required |
 | --- | --- | --- |
-| G0 · Source jump *(trusted local fixtures)* | None (Desk-side prototype over unmodified pinned Echo `845b5319`; upstream Echo PR separate) | Echo (design) and Desk. Build the three collision Git revisions on the pinned stable Rust toolchain (`1.100.1`, instrumented and uninstrumented, verifying dual-build outcome parity using a verifier-controlled temporary instrumentation flag/feature paired with static rejection of `#[cfg]` / `cfg!` / `#[cfg_attr]` / `option_env!` / macro-expanded `#[cfg]` / `build.rs` env inspection — scoped strictly to trusted local fixtures and explicitly acknowledging its spoofing limit against untrusted candidates). Using `RuleExecutor::Observed` (`exec` / `ExecutionGraphView`) graph-access observation paired with verifier-injected whole-crate AST/MIR runtime expression instrumentation and build-time span extraction (`Engine::commit` at `workers = 1`, non-reentrantly borrowed thread-safe scoped collector) and canonical sub-line `B`-to-`I` edit ranges (with constant/callee handling), resolve a divergent decision to the exact edited comparison. Reject an author-annotated decoy line (downgraded to navigation hint), an executed-but-non-causal edited expression, static-check-detectable candidate instrumentation-flag probes, unannotated-callee evasion, forged index, wrong blob and stale executable; edits touching unobserved `RewriteRule::matcher` or `compute_footprint` bodies — or any transitive constant, macro or helper callee reachable from them, or any edit whose call-graph/macro reachability cannot be proved disjoint — fail closed to **Unobserved seam** / **Verification unavailable**. Verifier-owned identical-namespace post-expansion injection (on a separate verifier-pinned nightly `rustc` + `rustc-dev` toolchain) graduates as a mandatory exit criterion of **Gate G1b**, and observed `RewriteRule::matcher` / `compute_footprint` tracing plus `matcher`-divergence enforcement remain in the separate upstream Echo proposal/gate (required before untrusted G4 and the first release). |
+| G0 · Source jump *(trusted local fixtures)* | None (Desk-side prototype over unmodified pinned Echo `845b5319`; upstream Echo PR separate) | Echo (design) and Desk. Build the three collision Git revisions on the pinned stable Rust toolchain (`1.100.1`, instrumented and uninstrumented, verifying dual-build outcome parity using a verifier-controlled temporary instrumentation flag/feature paired with non-test static source-level rejection of `#[cfg]` / `cfg!` / `#[cfg_attr]` / `option_env!`, unexpanded `macro_rules!` bodies emitting `#[cfg]` / `cfg!` / `#[cfg_attr]`, and `build.rs` env inspection — explicitly permitting standard `#[cfg(test)]` modules, deferring post-expansion macro/proc-macro `cfg` closure to Gate `G1b`, scoped strictly to trusted local fixtures, and explicitly acknowledging its spoofing limit against untrusted candidates). Using `RuleExecutor::Observed` (`exec` / `ExecutionGraphView`) graph-access observation paired with verifier-injected whole-crate source-level AST runtime expression instrumentation (e.g., `syn`-based source pass) and pre-rewrite build-time Git-blob span extraction (`Engine::commit` at `workers = 1`, non-reentrantly borrowed thread-safe scoped collector) and canonical sub-line `B`-to-`I` edit ranges (with constant/callee handling), resolve a divergent decision to the exact edited comparison. Reject an author-annotated decoy line (downgraded to navigation hint), an executed-but-non-causal edited expression, static-check-detectable candidate instrumentation-flag probes, unannotated-callee evasion, forged index, wrong blob and stale executable; edits touching unobserved `RewriteRule::matcher` or `compute_footprint` bodies — or any transitive constant, macro or helper callee reachable from them, or any edit whose call-graph/macro reachability cannot be proved disjoint — fail closed to **Unobserved seam** / **Verification unavailable**. Verifier-owned identical-namespace post-expansion injection (in-compiler `AST/HIR/MIR` on a separate verifier-pinned nightly `rustc` + `rustc-dev` toolchain) graduates as a mandatory exit criterion of **Gate G1b**, and observed `RewriteRule::matcher` / `compute_footprint` tracing plus `matcher`-divergence enforcement remain in the separate upstream Echo proposal/gate (required before untrusted G4 and the first release). |
 | G1 · Portable pair *(gated on G0; trusted local fixtures)* | G0, RFC 0018 fixture contract | Desk. On a clean network-disabled second machine (using pre-vendored Cargo closure / pinned offline toolchain and trusted local fixture code until G1b sandboxing lands), open in an ephemeral scratch Git store, rebuild/replay via `VerifierRebuildRecord` (recording local `source index digest`) without minting a successor `Submission`, challenge with an unannounced speed, verify canonical request-payload matching and tape equality, preserve failures and reject a missing run. |
 | G1b · Sandboxed execution *(gated on G1; required before G4 untrusted candidates / first release)* | G1 | Desk. Deliver and verify (a) isolated, resource-bounded compile-time containment for Cargo `build.rs` scripts and proc-macros, (b) isolated, capability-less, resource-bounded runtime sandboxing (OS/container or Wasm worker) for `Challenge` and `Verify`, and (c) retiring the temporary G0 instrumentation flag in favor of verifier-owned post-`build.rs` / post-macro-expansion instrumentation injected under an identical candidate Cargo feature/`cfg`/env namespace across both builds via an in-compiler `rustc_driver` (or `RUSTC_WRAPPER`) post-expansion AST/HIR/MIR injection pass on a verifier-pinned nightly `rustc` + `rustc-dev` toolchain (separate from G0’s stable toolchain) that preserves original Git-blob source spans and macro hygiene. Negative controls verify that candidate build scripts and binaries attempting network, credential or ambient filesystem access fail closed, and that candidate-side `#[cfg]` / `cfg!` / `#[cfg_attr]` / `option_env!` / `build.rs`-aliased `cfg` trace spoofing fails closed by construction. Required before accepting untrusted third-party candidates or shipping the first release. |
 | G2 · Review round trip *(optional early start; frozen fixtures only)* | git-warp v20 (`8bcaaf1d`); upstream PR for snapshot/principal-auth extensions | git-warp and Desk. Isolate one `git-warp` graph per proposal with stable per-clone writer IDs (no pooled writer leases). Two replicas exchange a question, objection, concurrent approval and response in opposite orders via `Warp.as(writer).execute(...)` and `Optic` reads without writing ambient `refs/warp/*`. Reopen original coordinates after restart from an isolated persistent per-proposal review store. Check missing attachment, partial frontier and **same-writer lane truncation** (snapshot truncated before a withdrawal/objection flagged provisional/stale once the newer tip is observed). |
-| G3 · Independent verdict *(optional early start; frozen fixtures only)* | Upstream Axio `axio.patch.*` PR | Axio. Evaluate the immutable code/scenario `Subject` (with `review frontier` in `Evaluation` context via normative frontier-admitted causal-subgraph projection — per-principal `Review` `(V_P, parents)` and per-`challenge_id` `Challenges` `(V_C, parents)` carrying content-addressed `event_id` and explicit causal `parents: [event_id, ...]` with zero scalar `attempt` compression — and no PR number) and `axio.patch.receipt/1`. Verify exact receipt bytes and reject malformed DAGs (cycles, self-loops, duplicate `event_id`s or dangling `parents` → `axio.patch.error/1`). Deny the first fix, stale revision, omitted challenge, wrong integration, **cross-principal `Review` non-erasure (Reviewer A’s unresolved `Adverse` event is never erased by Reviewer B’s causally later or deeper `Positive` approval)**, **earlier-frontier blocking objection after frontier advance (`F1` → `F2`)**, **partial quorum (1 of 2 required reviewers)**, and **multi-challenge non-erasure (`alice` accepting `ch-2` does not clear her unresolved blocking `ch-1`)**. Retain as **permanent Gate G3 conformance/regression fixtures** covering all five causal-evaluation invariants: (1) **asymmetric `(2+1)` unmerged concurrent `Challenges` objection (`G1`)** (`e0(alice, Adv) -> e1(alice, Adv) -> e2(bob[dismiss], Pos)` concurrent with unseen `e0 -> e3(carol, Adv)` → `Unknown / evidence.contradiction`, never `Met`), (2) **multi-device `(2+1)` concurrent `Review`** (`a1(Adv) -> a2(Pos)` concurrent with offline `d1(Adv)` → `Unknown / evidence.contradiction`, resolving cleanly to `Positive` once merged), (3) **merged-diamond liveness (`G3` positive control)** (`e0(alice, Adv) -> {e1(alice, Adv), e3(carol, Adv)} -> e2(bob[dismiss], Pos, parents=[e1, e3])` → `Met` with zero artificial deadlock), (4) **unauthorized tail (`G4`) and unauthorized dismissal controls** (unauthorized `eve` after `carol`’s unseen `Adverse` yields `Unknown / evidence.contradiction` alongside `bob`’s concurrent dismissal, unauthorized `eve` alone after `alice`’s `Adverse` yields `Failed / evidence.adverse`, and unauthorized `eve` concurrent with `bob`’s valid dismissal yields `Met` with no unprivileged DoS), (5) **withdrawn challenge dismissal (`1E`) and multi-dismisser clearance** (`alice: Adv -> bob[dismiss]: Pos -> bob: withdrawn (Neutral)` → `Failed / evidence.adverse`, never `Met`, whereas withdrawing `bob`’s dismissal when another active authorized clearance by `dave` covers `alice`’s objection remains `Met`), (6) **multi-device concurrent retraction** (`a1(alice, Adv) -> p0(bob[dismiss], Pos) -> { p1(bob[dismiss], Pos) || n1(bob[dismiss], withdrawn/Neutral) }` → `Unknown / evidence.contradiction`, resolving cleanly to `Met` or `Failed` once merged), (7) **multi-actor ordinary-reviewer preservation (sequential and concurrent)** (`alice` and `carol` both emit `Adverse` without dismiss grant; `alice` self-accepting leaves `carol` `Failed / evidence.adverse`), (8) **sticky-`Adverse` and withdrawn-only controls** (`Adverse -> withdrawn` stays blocking on `Review`, withdrawn-only `Challenges` with zero `Adverse` events and passing rerun yields `Met`, and `withdrawn` on `Review` cancels only the producer’s own causally preceding `Positive` approval without blocking a satisfied 2-of-3 quorum), and (9) **permutation invariance** (equivalent causal histories under arbitrary event-list and `parents`-list serializations produce identical evaluations and receipts). Also verify sequential/concurrent approvals from distinct bases satisfy a 2-of-2 quorum at `F_eval`, advancing `review frontier` preserves technical observations, and existing `merge/1` and `release/1` behavior is unchanged. |
+| G3 · Independent verdict *(optional early start; frozen fixtures only)* | Upstream Axio `axio.patch.*` PR | Axio. Evaluate the immutable code/scenario `Subject` (with `review frontier` in `Evaluation` context via normative frontier-admitted causal-subgraph projection — per-principal `Review` `(V_P, parents)` and per-`challenge_id` `Challenges` `(V_C, parents)` carrying content-addressed `event_id` and explicit causal `parents: [event_id, ...]` with zero scalar `attempt` compression — and no PR number) and `axio.patch.receipt/1`. Verify exact receipt bytes and reject malformed DAGs (cycles, self-loops, duplicate `event_id`s or dangling `parents` → `axio.patch.error/1`). Deny the first fix, stale revision, omitted challenge, wrong integration, **cross-principal `Review` non-erasure (Reviewer A’s unresolved `Adverse` event is never erased by Reviewer B’s causally later or deeper `Positive` approval)**, **earlier-frontier blocking objection after frontier advance (`F1` → `F2`)**, **partial quorum (1 of 2 required reviewers)**, and **multi-challenge non-erasure (`alice` accepting `ch-2` does not clear her unresolved blocking `ch-1`)**. Retain as **permanent Gate G3 conformance/regression fixtures** covering all five causal-evaluation invariants: (1) **asymmetric `(2+1)` unmerged concurrent `Challenges` objection (`G1`)** (`e0(alice, Adv) -> e1(alice, Adv) -> e2(bob[dismiss], Pos)` concurrent with unseen `e0 -> e3(carol, Adv)` → `Unknown / evidence.contradiction`, never `Met`), (2) **multi-device `(2+1)` concurrent `Review`** (`a1(Adv) -> a2(Pos)` concurrent with offline `d1(Adv)` → `Unknown / evidence.contradiction`, resolving cleanly to `Positive` once merged), (3) **merged-diamond liveness (`G3` positive control)** (`e0(alice, Adv) -> {e1(alice, Adv), e3(carol, Adv)} -> e2(bob[dismiss], Pos, parents=[e1, e3])` → `Met` with zero artificial deadlock), (4) **unauthorized tail (`G4`) and unauthorized dismissal controls** (unauthorized `eve` after `carol`’s unseen `Adverse` yields `Unknown / evidence.contradiction` alongside `bob`’s concurrent dismissal, unauthorized `eve` alone after `alice`’s `Adverse` yields `Failed / evidence.adverse`, and unauthorized `eve` concurrent with `bob`’s valid dismissal yields `Met` with no unprivileged DoS), (5) **withdrawn challenge dismissal (`1E`) and multi-dismisser clearance** (`alice: Adv -> bob[dismiss]: Pos -> bob: withdrawn (Neutral)` → `Failed / evidence.adverse`, never `Met`, whereas withdrawing `bob`’s dismissal when another active authorized clearance by `dave` covers `alice`’s objection remains `Met`), (6) **per-objection clean-vs-contested concurrent retraction and anti-deadlock rescue (`CX1`–`CX3`, Attack D)** (`a1(alice, Adv) -> p0(bob[dismiss], Pos) -> { p1(bob[dismiss], Pos) || n1(bob[dismiss], withdrawn/Neutral) }` yields `Unknown / evidence.contradiction` while contested, resolving cleanly to `Met` or `Failed` once merged by `bob` or rescued via clean `dismissed with reason` by a second dismisser `dave` [`CX3`]; unprivileged 3-event self-contradiction `a_eve(eve, Adv) -> { p_eve(eve, Pos) || n_eve(eve, Neu) }` [`CX1`] yields `Unknown / evidence.contradiction` before merge and resolves cleanly to `Met` once `bob[dismiss]` merges `[p_eve, n_eve]` with `dismissed with reason`; ordinary-reviewer multi-device split `a1(alice, Adv) -> { p1(alice, Pos) || a2(alice, Adv) }` [`CX2`] resolves cleanly to `Met` once `bob[dismiss]` merges `[p1, a2]`; and appending a clean subsequent objection `a_carol(carol, Adv, parents=[p_bob])` after `CX1` [`Attack D`] deterministically yields `Failed / evidence.adverse` without being masked into `Unknown` or silently erased), (7) **multi-actor ordinary-reviewer preservation and disposition-kind isolation (sequential and concurrent)** (`alice` and `carol` both emit `Adverse` without dismiss grant; `alice` self-accepting leaves `carol` `Failed / evidence.adverse`; and an ordinary `accepted` disposition from a `dismissed with reason` grant-holder clears only that producer’s own `Adverse` objection, leaving another reviewer’s `Adverse` objection `Failed / evidence.adverse`), (8) **sticky-`Adverse`, withdrawn-resolution restoration, and withdrawn-only controls** (`Adverse -> withdrawn` stays blocking on `Review`, linear `Review` withdrawn-resolution `Adverse -> Positive -> Neutral (withdrawn)` restores active `Adverse` [`Failed / evidence.adverse`], standalone `Positive -> withdrawn -> Neutral` on `Review` does not block a satisfied `k`-of-`n` quorum, and withdrawn-only `Challenges` with zero `Adverse` events and passing rerun yields `Met`), (9) **cross-key aggregation precedence** (a satisfied `k`-of-`n` `Review` quorum [e.g., 2-of-3] with 2 `Positive` reviewers and 1 optional absent or `Neutral` reviewer returns `Met / evidence.satisfied` without turning `k`-of-`n` into unanimity; a satisfied `k`-of-`n` `Review` quorum with 2 `Positive` reviewers and 1 `Unknown / evidence.contradiction` reviewer returns `Unknown / evidence.contradiction` without concealing contradictory evidence; and mixed `1 Failed` + `1 Unknown / evidence.contradiction` across `Review` principals or across `Challenges` keys deterministically returns `Failed / evidence.adverse` while retaining `Unknown` diagnostics), and (10) **permutation invariance** (equivalent causal histories under arbitrary event-list and `parents`-list serializations produce identical evaluations and receipts). Also verify sequential/concurrent approvals from distinct bases satisfy a 2-of-2 quorum at `F_eval`, advancing `review frontier` preserves technical observations, and existing `merge/1` and `release/1` behavior is unchanged. |
 | G4 · Modify and return *(gated on G0–G3; G1b and upstream Echo observed `matcher`/`compute_footprint` gate required for untrusted candidates / first release)* | G0–G3, G1b and upstream Echo observed `matcher`/`compute_footprint` gate (for untrusted candidates / first release), RFC 0018 | Desk. Materialize the successor via human/editor edit in an isolated worktree (no automated AST-to-Rust synthesis), rebuild, rerun all 3,498 cases and the returned challenge while encapsulating RFC 0018 CBOR and Axio JCS blobs verbatim. Demonstrate approval invalidation on successor submission and a target moving before installation. Untrusted third-party candidates and first-release readiness require closing both Gate G1b (sandboxing + identical-namespace post-expansion injection) and the separate upstream Echo observed-`matcher`/`compute_footprint` gate (until that upstream Echo gate lands on trusted local fixtures, edits touching `matcher` or `compute_footprint` bodies, any transitive constant, macro or helper callee reachable from them, or any edit whose call-graph/macro reachability cannot be proved disjoint fail closed to **Unobserved seam** / **Verification unavailable**). |
 | G5 · Second domain *(gated on G0–G4; G1b and upstream Echo observed `matcher`/`compute_footprint` gate for release)* | G0–G4, G1b and upstream Echo observed `matcher`/`compute_footprint` gate (for release), merged #140, RFC 0019 | Desk and Echo. Review a chat policy change from RFC 0019 using the same submission, source, discussion and decision contracts. Prove an eligibility change can leave the winner unchanged (in Desk #140 at `11c8e061`, chat bid eligibility runs inside observed `execute_resolve_bids` rather than `matches_resolve_bids`, so G5’s trusted chat fixture does not depend on upstream `matcher` hooks, while general instrumented Echo applications in untrusted G4 and the first release remain gated on the upstream Echo observed-`matcher`/`compute_footprint` gate). |
 
