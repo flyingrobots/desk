@@ -1,16 +1,17 @@
 // Node 24. Imports the pinned Desk wrapper. No real subprocesses, audio or writes.
 // Mocks platform, executable existence and the child process in this process only.
-import {readFileSync} from 'node:fs';
+import {readFileSync, realpathSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {registerHooks} from 'node:module';
 import {EventEmitter} from 'node:events';
 import assert from 'node:assert/strict';
-const desk = process.argv[2];
-if (!desk) throw Error('Usage: node host.mjs /path/to/desk');
-const bridge = resolve(desk,'src/studio-bridge.ts');
-const host = resolve(desk,'src/node-ambient.ts');
+const deskArg = process.argv[2];
+if (!deskArg) throw Error('Usage: node host.mjs /path/to/desk');
+const desk = realpathSync(resolve(deskArg));
+const bridge = realpathSync(resolve(desk,'src/studio-bridge.ts'));
+const host = realpathSync(resolve(desk,'src/node-ambient.ts'));
 for (const [file,expected] of [
   [bridge, '4b4249b46df89b6c5f23179222e73bc336e0c600d926900ec63d6884ef095377'],
   [host, 'db891ea6537d681571d81476fe1ebe07a60adda58eddb675ca3613eb3a94338b'],

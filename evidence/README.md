@@ -15,7 +15,7 @@
 
 ## Reproduce locally
 
-Use clean, trusted checkouts of the two pins above. From the directory containing `desk/` and `studio/`, set `KIT` to an absolute path to the extracted evidence directory (for example, `KIT="$PWD/evidence"`, or `KIT="$PWD/desk/evidence"` when using this repository’s `evidence/` directory). `KIT` must be an absolute path so `(cd desk && node "$KIT/desk-probe.mjs" && node "$KIT/jam-probe.mjs")` still resolves both probes after changing into `desk/`. The checksum command is for Linux. The Node scripts require Node 24.
+Use clean, trusted checkouts of the two pins above. Keep `evidence/` outside the `5f9ab796` `desk/` checkout, because that pin does not include `evidence/` and later `main` checkouts diverge on the pinned source files. From the directory containing `desk/` and `studio/`, set `KIT` to an absolute path to the separate evidence directory (for example, `KIT="$PWD/evidence"` or `/path/to/desk-main/evidence`). `KIT` must be an absolute path so `(cd desk && node "$KIT/desk-probe.mjs" && node "$KIT/jam-probe.mjs")` still resolves both probes after changing into `desk/`. The checksum command is for Linux. The Node scripts require Node 24.
 
 ```sh
 KIT="$PWD/evidence"
