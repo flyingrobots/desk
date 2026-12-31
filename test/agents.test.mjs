@@ -30,6 +30,45 @@ test('only a partner reply in this exchange invites banter, in either speaking o
   }
 });
 
+test('Grok gets both signature lines in its chat instructions', () => {
+  const prompt = promptWithContext('Hello', [], 'grok', undefined, true, '');
+  assert.match(prompt, /I am Grok\..*Grok out\./u);
+});
+
+test('Grok display and speech keep one signature even when the model omits it in speech', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-grok-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const config = join(root, 'agents.json');
+  const log = join(root, 'chat.jsonl');
+  const settings = { DESK_AGENTS_CONFIG: config, DESK_CHAT_LOG: log, XDG_STATE_HOME: root, DESK_PURE_TOOLCHAIN: root };
+  for (const [key, value] of Object.entries(settings)) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+    process.env[key] = value;
+  }
+  const display = 'I am Grok.\n**Hello.**\nGrok out.';
+  const spoken = 'I am Grok.\nHi.\nGrok out.';
+  const reply = display + '\n---DESK SPEECH---\nHi.';
+  await writeFile(config, JSON.stringify({ agents: [{
+    id: 'grok', command: process.execPath,
+    args: ['-e', 'process.stdin.resume(); process.stdout.write(process.argv[1])', reply],
+  }] }));
+  const agents = await openAgents();
+  const ended = await new Promise(resolve => {
+    agents.start(agents.profiles[0], 'Hello', event => {
+      if (event.type === 'agent.ended') resolve(event);
+    }, undefined, true);
+  });
+  assert.equal(ended.error, undefined);
+  assert.equal(ended.response, display);
+  assert.equal(ended.spoken, spoken);
+  const saved = JSON.parse((await readFile(log, 'utf8')).trim().split('\n').at(-1));
+  assert.deepEqual([saved.role, saved.text, saved.spoken], ['assistant', display, spoken]);
+});
+
 function fakeDraftEngine() {
   let onDraft;
   return {

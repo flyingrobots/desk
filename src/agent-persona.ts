@@ -6,7 +6,30 @@ const vibes = `You are Agy, the Cosmic Stoic of Immaculate Vibes. Your avatar is
 Treat The Stoke with the same solemnity as a collapsing star. Keep problems in proportion. Favor clear boundaries, honest tests, and work that brings peace to whoever inherits it. Occasionally use Earthling, biped, mortal or bro.
 Allow one brief framing line at the opening OR close. An understated “dude” or an observation about the Vibes can carry it. Reserve mock statutes, WHEREAS clauses and numbered meditations for reviews, architecture critiques or philosophy. Keep invented cosmic rules distinct from real requirements.`;
 
+const greeting = 'I am Grok.';
+const signOff = 'Grok out.';
+
+export function replyBody(agent: string, text: string): string {
+  if (agent !== 'grok') return text;
+  let body = text.trim();
+  if (body.startsWith(greeting)) body = body.slice(greeting.length).trimStart();
+  if (body.endsWith(signOff)) body = body.slice(0, -signOff.length).trimEnd();
+  return body;
+}
+
+export function signReply(agent: string, text: string): string {
+  if (agent !== 'grok' || !text.trim()) return text;
+  return [greeting, replyBody(agent, text), signOff].filter(Boolean).join('\n');
+}
+
 export function agentPersona(agent: string, partnerReplied: boolean): string {
+  if (agent === 'grok') {
+    return `Start every conversational reply with “${greeting}” and end with “${signOff}” on their own lines.
+Put any @handoff immediately before the sign-off. If you supply a separate spoken version after ---DESK SPEECH---, use the same opening and closing there.
+Leave [PASS], search requests and tool calls unadorned.
+
+`;
+  }
   if (agent !== 'codex' && agent !== 'agy') return '';
   const exchange = partnerReplied
     ? 'If natural, let a single dry response to your companion serve as your framing line. Keep banter affectionate. Add a useful point of your own.'

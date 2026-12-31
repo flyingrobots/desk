@@ -1,3 +1,5 @@
+import { replyBody } from './agent-persona.js';
+
 export const DEBOUNCE_HUMAN_MS = 1500;
 export const DEBOUNCE_MENTION_MS = 300;
 export const DEBOUNCE_BOT_MS = 400;
@@ -423,6 +425,10 @@ export function normalizeHumanInput(
   };
 }
 
+function finalBotLine(msg: RoomMessage): string {
+  return replyBody(msg.sender.id, msg.rawText ?? msg.text).trim().split('\n').at(-1)?.trim() ?? '';
+}
+
 export function extractMentions(msg: RoomMessage, agentIds: readonly string[]): string[] {
   const known = new Set(agentIds.map((id) => id.toLowerCase()));
   if (msg.sender.isHuman) {
@@ -437,7 +443,7 @@ export function extractMentions(msg: RoomMessage, agentIds: readonly string[]): 
     return [...normalizeHumanInput(msg.rawText ?? msg.text, agentIds).mentions];
   }
 
-  const lastLine = (msg.rawText ?? msg.text).trim().split('\n').at(-1)?.trim() ?? '';
+  const lastLine = finalBotLine(msg);
   const handoff = /^@([a-z0-9][a-z0-9_-]*)$/iu.exec(lastLine);
   if (handoff === null) return [];
   const target = handoff[1]?.toLowerCase() ?? '';
@@ -452,7 +458,7 @@ export function extractMentionsSinceLastBotTurn(
 
   const lastMessage = recentWindow.at(-1);
   if (lastMessage !== undefined && !lastMessage.sender.isHuman) {
-    const lastLine = (lastMessage.rawText ?? lastMessage.text).trim().split('\n').at(-1)?.trim() ?? '';
+    const lastLine = finalBotLine(lastMessage);
     if (/^@earthling$/iu.test(lastLine)) {
       return { agents: [], yieldToHuman: true };
     }

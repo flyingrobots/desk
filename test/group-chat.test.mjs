@@ -433,6 +433,18 @@ test('human message during generation aborts in-flight stream and drops late rep
   assert.deepEqual(posted, [['codex', 'Fresh reply to part A + part B']]);
 });
 
+for (const target of ['codex', 'earthling']) {
+  test(`Grok can hand off to @${target} before signing off`, () => {
+    const result = extractMentionsSinceLastBotTurn([
+      humanMsg('Who is next?'),
+      { sender: { id: 'grok', isHuman: false }, text: `I am Grok.\nYour turn.\n@${target}\nGrok out.` },
+    ], ['grok', 'codex']);
+    assert.deepEqual(result, target === 'earthling'
+      ? { agents: [], yieldToHuman: true }
+      : { agents: ['codex'], yieldToHuman: false });
+  });
+}
+
 test('bot trailing @earthling handoff yields the floor while mid-sentence @agent prose does not skip bidding', () => {
   const agents = ['codex', 'agy'];
   const midSentence = extractMentionsSinceLastBotTurn([

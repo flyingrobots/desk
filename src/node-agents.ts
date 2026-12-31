@@ -3,6 +3,7 @@ import type { TickArtifactSink } from './echo-draft-engine.js';
 import { StringDecoder } from 'node:string_decoder';
 import type { CaptureInvocation, FrozenContext, InvocationObserver } from './invocation-capture.js';
 import { plainSpeech, splitAgentReply } from './agent-reply.js';
+import { signReply } from './agent-persona.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
@@ -344,8 +345,9 @@ function startChatAgent(
       if (!cancelled) emit({ type: 'agent.output', text, replace: true, toolProgress: true });
     }
 
-    async function publish({ output, spoken }: { output: string; spoken: string }): Promise<void> {
+    async function publish({ output, spoken: narration }: { output: string; spoken: string }): Promise<void> {
       if (cancelled) return;
+      const spoken = signReply(agent, narration);
       await recordTurn('Tool reply', output);
       if (cancelled) return;
       await appendChatMessage(path, { turn, role: 'assistant', agent, text: output, spoken });
@@ -503,8 +505,9 @@ function startChatAgent(
           }
           const studio = event.result || event.declined || event.error !== undefined
             ? { display: event.response, actions: [] } : studioReply(event.response);
-          const { display, spoken } = splitAgentReply(studio.display);
-          const rendered = spoken ?? plainSpeech(display);
+          const replyParts = splitAgentReply(studio.display);
+          const display = signReply(agent, replyParts.display);
+          const rendered = signReply(agent, replyParts.spoken ?? plainSpeech(replyParts.display));
           void (async () => {
             let studioActions: readonly StudioAction[] = [];
             let studioError: string | undefined;
