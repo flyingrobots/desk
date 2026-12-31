@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { Dictation, DictationEvent, Recognizer } from './dictation.js';
 
 const response = z.union([
+  z.object({ ready: z.literal(true) }),
   z.object({ phase: z.literal('listening'), level: z.number().min(0).max(1) }),
   z.object({ phase: z.literal('transcribing') }),
   z.object({ text: z.string().max(16000) }),
@@ -19,11 +20,17 @@ function launch(name: Recognizer) {
   return spawn(executable, [path], { stdio: ['pipe', 'pipe', 'ignore'] });
 }
 
-export function openDictation(): Dictation {
+export function openDictation(spawnListener = launch): Dictation {
   let worker: ReturnType<typeof launch> | undefined;
   let loaded: Recognizer | undefined;
   let listener: ((event: DictationEvent) => void) | undefined;
   let deadline: NodeJS.Timeout | undefined;
+  let opening = false;
+
+  function limit(ms: number, error: string) {
+    clearTimeout(deadline);
+    deadline = setTimeout(() => fail(error), ms).unref();
+  }
 
   function cancel() {
     clearTimeout(deadline);
@@ -40,7 +47,7 @@ export function openDictation(): Dictation {
   }
 
   function startWorker(name: Recognizer) {
-    const child = launch(name);
+    const child = spawnListener(name);
     worker = child;
     loaded = name;
     const lost = () => {
@@ -51,7 +58,7 @@ export function openDictation(): Dictation {
     child.stdin.on('error', lost);
     createInterface({ input: child.stdout }).on('line', line => {
       if (worker !== child || !listener) return;
-      let event: DictationEvent;
+      let event: z.infer<typeof response>;
       try {
         event = response.parse(JSON.parse(line));
       } catch {
@@ -60,6 +67,17 @@ export function openDictation(): Dictation {
       }
       const receive = listener;
       if ('error' in event) return fail(event.error);
+      if ('ready' in event) {
+        opening = true;
+        limit(10_000, 'Microphone startup timed out. Check terminal permission and Sound → Input on the Desk host.');
+        child.stdin.write('r');
+        receive({ phase: 'opening' });
+        return;
+      }
+      if (opening && 'phase' in event) {
+        opening = false;
+        limit(75_000, 'Dictation timed out.');
+      }
       if ('text' in event) {
         listener = undefined;
         clearTimeout(deadline);
@@ -75,8 +93,8 @@ export function openDictation(): Dictation {
       clearTimeout(deadline);
       if (!worker) startWorker(name);
       listener = receive;
-      deadline = setTimeout(() => fail('Dictation timed out.'), 75_000).unref();
-      worker?.stdin.write('r');
+      limit(30_000, name + ' model loading timed out.');
+      worker?.stdin.write('?');
     },
     finish() { if (listener) worker?.stdin.write('s'); },
     cancel,

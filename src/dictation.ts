@@ -1,6 +1,6 @@
 export const recognizers = ['Parakeet', 'Whisper'] as const;
 export type Recognizer = typeof recognizers[number];
-export type Progress = { phase: 'loading' | 'transcribing' } | { phase: 'listening'; level: number };
+export type Progress = { phase: 'loading' | 'opening' | 'transcribing' } | { phase: 'listening'; level: number };
 export type DictationEvent = Progress | { text: string } | { error: string };
 
 export interface Dictation {
@@ -12,6 +12,7 @@ export interface Dictation {
 export function microphoneLabel(name: Recognizer, state: Progress): string {
   switch (state.phase) {
     case 'loading': return 'Starting ' + name + '… · Esc cancel';
+    case 'opening': return 'Opening microphone on the Desk host… · Esc cancel';
     case 'transcribing': return name + ' transcribing… · Esc cancel';
     case 'listening': {
       const bars = Math.round(Math.sqrt(state.level) * 10);
