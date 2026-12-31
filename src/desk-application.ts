@@ -148,6 +148,7 @@ export function createDeskApplication(
       ready.readPaste,
       ready.ambient,
       ready.openJim,
+      ready.typing,
     );
     cosmos = runtime;
     const [started, commands] = runtime.init();

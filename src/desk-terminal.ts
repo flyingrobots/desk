@@ -1,4 +1,5 @@
 import { openJim } from './node-jim.js';
+import { openTyping } from './node-typing.js';
 import { randomInt } from 'node:crypto';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { createEventBus, run } from '@flyingrobots/bijou-tui';
@@ -62,6 +63,7 @@ export async function runDesk(emitTick: TickArtifactSink): Promise<void> {
   };
   let engine: ReturnType<typeof openDraftEngine> | undefined;
   let ambient: AmbientPort | undefined;
+  let typing: Awaited<ReturnType<typeof openTyping>>;
   const interactive = base.mode === 'interactive';
   if (interactive) base.io.write('\x1b[>1u\x1b[>4;1m');
   await runDeskLifecycle(
@@ -75,7 +77,10 @@ export async function runDesk(emitTick: TickArtifactSink): Promise<void> {
       const flybys = signal.aborted
         ? []
         : await openFlybyMeshes(agents.profiles.flatMap(p => p.mesh ? [p.mesh] : []));
+      if (interactive && !signal.aborted) typing = await openTyping();
+      if (signal.aborted) typing?.stop();
       return {
+        ...(typing ? { typing } : {}),
         engine,
         readHistory: readParleyHistory,
         agents,
@@ -89,6 +94,7 @@ export async function runDesk(emitTick: TickArtifactSink): Promise<void> {
       };
     },
     () => {
+      typing?.stop();
       ambient?.stop();
       pasteBus.dispose();
       engine?.dispose();

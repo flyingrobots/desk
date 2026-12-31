@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod audio;
+mod live;
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
@@ -68,6 +69,9 @@ fn parse_args() -> CliOptions {
 }
 
 fn main() -> ExitCode {
+    if env::args().nth(1).as_deref() == Some("--live") {
+        return live::play();
+    }
     let opts = parse_args();
     let mut spec = if opts.track_stdin {
         parse_track_stdin().unwrap_or_else(demo_track)

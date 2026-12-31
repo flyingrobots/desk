@@ -27,6 +27,7 @@ import type { AmbientPort } from './node-ambient.js';
 import { parseStudioActions, type StudioAction } from './studio-bridge.js';
 import { drawAgentOutput, scrollAgentOutput } from './ui/agent-output.js';
 import { editDraft } from './blocks/text-entry.js';
+import { defaultTyping, typingSounds, type TypingPort } from './typing.js';
 import type { HistorySnapshot, ReadHistory } from './parley-history.js';
 import type { DeskEngine, DraftChanged, PromptSubmitted } from './desk-engine.js';
 import { createWorkspaceSurface, lowerWorkspace, splitDraft } from './ui/bijou-workspace.js';
@@ -153,7 +154,7 @@ function latestHumanBurst(history: readonly RoomMessage[]): RoomMessage[] {
 
 export function createCosmosRuntime(
   ctx: BijouContext, engine: DeskEngine, readHistory: ReadHistory = async () => ({ status: 'missing' }),
-  agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0, readChat: () => Promise<RecordSnapshot> = async () => ({ status: 'missing' }), readPaste?: ReadPaste, ambient?: AmbientPort, openJim?: OpenEditor,
+  agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0, readChat: () => Promise<RecordSnapshot> = async () => ({ status: 'missing' }), readPaste?: ReadPaste, ambient?: AmbientPort, openJim?: OpenEditor, typingPort?: TypingPort,
 ): App<Model, Message> {
   let editor: ProjectEditor | undefined;
   let beforeJim = initialViewFocus.active;
@@ -170,6 +171,7 @@ export function createCosmosRuntime(
   let activeToolAgent: ReturnType<Agents['start']> | undefined;
   const buttonAgents = agents?.profiles.length ? agents.profiles.slice(0, 3).map((p) => p.id) : undefined;
 
+  const sounds = typingPort && typingSounds(typingPort);
   const roomScheduler = new VirtualScheduler();
   const roomRandom = createSeededRandom(bunnySeed);
   let roomEmit: ((msg: Message) => void) | undefined;
@@ -969,6 +971,7 @@ export function createCosmosRuntime(
       if (ambient?.available) ambient.start();
       const settings: SettingsPanel = {
         ...initialSettings,
+        ...(sounds ? { typing: defaultTyping } : {}),
         ...(ambient?.available ? { ambientMusic: true } : {}),
         ...(speech === undefined ? {} : {
           speechEngines: speech.engines, speechEngine: speech.engines[0],
@@ -1264,6 +1267,9 @@ export function createCosmosRuntime(
         if (msg.epoch !== room.epoch) return [model, []];
         const run = model.agentRun;
         if (!run?.running || run.id !== msg.id) return [model, []];
+        if (!msg.event.replace && !msg.event.toolProgress && model.settings.typing) {
+          sounds?.reply(run.id, msg.event.text, model.settings.typing, model.studio.mix?.rootMidi);
+        }
         const output = (msg.event.replace ? msg.event.text : run.output + msg.event.text).slice(-AGENT_OUTPUT_LIMIT);
         const streams = new Map(model.project.streams);
         const prior = streams.get(run.id) ?? '';
@@ -1646,6 +1652,7 @@ export function createCosmosRuntime(
             : { ...base, action: 'comment', line: compose.line ?? 0, text: model.text };
           return [{ ...model, project: { ...model.project, saving: true, notice: 'Saving through Echo…' } }, [refreshProject(change)]];
         }
+        if (model.settings.typing) sounds?.key('enter', false, model.settings.typing, model.studio.mix?.rootMidi);
         return submitPrompt(model, model.text, true);
       }
 
@@ -1656,6 +1663,9 @@ export function createCosmosRuntime(
       const text = before + edited.after.join('');
       const next = { ...model, cursor: before.length, cursorTime: 0 };
       if (text === model.text) return [next, []];
+      if (model.settings.typing && action.key !== 'enter' && !action.ctrl) {
+        sounds?.key(action.key, action.shift, model.settings.typing, model.studio.mix?.rootMidi);
+      }
       return [next, [() => {
         engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
         return undefined;
@@ -1827,7 +1837,7 @@ export function createCosmosRuntime(
 
 export function createDeskApp(
   ctx: BijouContext, engine: DeskEngine, readHistory: ReadHistory = async () => ({ status: 'missing' }),
-  agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0, readChat: () => Promise<RecordSnapshot> = async () => ({ status: 'missing' }), readPaste?: ReadPaste, ambient?: AmbientPort, openJim?: OpenEditor,
+  agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0, readChat: () => Promise<RecordSnapshot> = async () => ({ status: 'missing' }), readPaste?: ReadPaste, ambient?: AmbientPort, openJim?: OpenEditor, typingPort?: TypingPort,
 ): App<Model, Message> {
-  return createCosmosRuntime(ctx, engine, readHistory, agents, flybys, speech, bunnySeed, readChat, readPaste, ambient, openJim);
+  return createCosmosRuntime(ctx, engine, readHistory, agents, flybys, speech, bunnySeed, readChat, readPaste, ambient, openJim, typingPort);
 }

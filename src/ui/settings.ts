@@ -9,7 +9,10 @@ import { DESK_CHARCOAL, DESK_PORCELAIN } from './desk-theme.js';
 import { defaultKnotAppearance, knotLightColors, knotMeshColors, type KnotAppearance } from './torus-knot.js';
 import { drawerProgress, drawerVisibleWidth } from './drawer-motion.js';
 
+import { instruments, type TypingSettings } from '../typing.js';
+
 export interface SettingsPanel {
+  readonly typing?: TypingSettings;
   readonly open: boolean;
   readonly progress: number;
   readonly selected: number;
@@ -115,6 +118,11 @@ function settingsSections(panel: SettingsPanel): PreferenceSection[] {
       ...(panel.ambientMusic === undefined ? [] : [{
         id: 'ambient', label: 'Background music', kind: 'toggle' as const, checked: panel.ambientMusic,
       }]),
+      ...(panel.typing ? [
+        { id: 'keys', label: 'Typing volume', kind: 'choice' as const, valueLabel: panel.typing.keys ? panel.typing.keys + '%' : 'Off' },
+        { id: 'instrument', label: 'Keyboard sound', kind: 'choice' as const, valueLabel: panel.typing.instrument },
+        { id: 'kittens', label: 'Kitten notes', kind: 'choice' as const, valueLabel: panel.typing.kittens ? panel.typing.kittens + '%' : 'Off' },
+      ] : []),
     ],
   }];
 }
@@ -165,6 +173,15 @@ export function settingsKey(panel: SettingsPanel, key: KeyMsg): SettingsPanel {
     return { ...panel, modelChoices: new Map(panel.modelChoices).set(agent, choice) };
   }
   switch (id) {
+    case 'keys':
+    case 'kittens': {
+      if (!panel.typing) return panel;
+      const level = cycleChoice([0, 10, 20, 40, 60, 80, 100], panel.typing[id], direction);
+      return { ...panel, typing: { ...panel.typing, [id]: level } };
+    }
+    case 'instrument': return panel.typing ? {
+      ...panel, typing: { ...panel.typing, instrument: cycleChoice(instruments, panel.typing.instrument, direction) },
+    } : panel;
     case 'speech': return {
       ...panel, speechEngine: cycleChoice([undefined, ...(panel.speechEngines ?? [])], panel.speechEngine, direction),
     };
