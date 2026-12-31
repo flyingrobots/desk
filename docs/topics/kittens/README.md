@@ -65,7 +65,13 @@ To use LM Studio, start its local server and load a model. You can include CLI a
 
 _Listing 2. Example local LM Studio Kitten profile in `~/.config/desk/agents.json`._
 
-## Dictate an editable message on macOS
+## Send a message on pause
+
+Press **i** to open the composer. By default, Desk sends ordinary chat text after **500 ms** without another edit. The composer stays open for the next message. **Enter** sends immediately and closes the composer. **Esc** cancels the timer and closes the composer.
+
+Press **Ctrl+T** in the composer to switch between automatic and manual sending for the session. Use manual mode before drafting text you want to review. Pasted text, multiline drafts, slash commands and project edits require explicit submission.
+
+## Dictate a message on macOS
 
 Run Desk on the Mac with the microphone. A remote terminal uses the microphone on the machine running Desk. In the main workspace with the project drawer closed, press **Ctrl+D**. Wait for the input meter at the top before speaking.
 
@@ -73,7 +79,7 @@ Run Desk on the Mac with the microphone. A remote terminal uses the microphone o
 ● MIC ▰▰▰▰▰▱▱▱▱▱  Ctrl+D finish · Esc cancel
 ```
 
-Press **Ctrl+D** again to finish, or **Esc** to discard the recording. Capture stops automatically after 30 seconds. Review the text inserted at the cursor, edit names or add an `@mention`, then press **Enter** to send. Desk processes audio in memory on the local machine. The resulting text follows ordinary draft and chat history rules.
+In automatic mode, 500 ms of quiet after sustained sound ends the recording and sends the recognized message. The detector uses audio level, so background noise can affect timing. Press **Ctrl+D** again before the pause to review instead, or **Esc** to discard. In manual mode, press **Ctrl+D** to finish and **Enter** to send. Reaching the 30-second capture limit leaves the transcript for review. Start each recording explicitly. Desk processes audio in memory on the local machine. The resulting text follows ordinary draft and chat history rules.
 
 Choose **F2 → Display → Dictate · Ctrl+D** to switch between Parakeet (default) and Whisper for the session. The listener loads the selected model on first use and can reuse it for three minutes after recognition.
 
@@ -90,7 +96,7 @@ For a manual Parakeet check, run `node scripts/check-dictation.mjs` on the micro
 
 ## Shared chat and speech
 
-Desk coordinates group chat through an epoch-guarded floor controller in [src/group-chat.ts](../../../src/group-chat.ts); group chat is always active whenever one or more agents are configured in the room. Human messages wait 1,500 ms before floor evaluation so rapid-fire messages bundle together, or 300 ms when you `@mention` a configured agent. Submitting a new human message increments the room epoch and immediately cancels any pending debounce, bidding, typing jitter, in-flight generation, or active speech, dropping stale bot replies.
+Desk coordinates group chat through the [floor controller](../../../src/group-chat.ts). When agents are configured, each submitted message starts floor evaluation on the next scheduler tick. A new human message increments the room epoch and cancels pending bids, simulated typing, generation or speech. Stale replies cannot take the floor.
 
 When no agent is explicitly mentioned since the last bot turn, all configured agents bid in parallel (`[PASS]` or `[BID 0-10]`) against the last 15 room messages. Desk subtracts a 2-point recency penalty if an agent spoke in the last 2 turns, compares the adjusted score against an escalating threshold (`7 + consecutiveBotTurns × 1.5`), and gives the floor to the highest scoring candidate. The selected speaker shows a `Typing...` indicator for 800–2,500 ms before generating its reply. After a completed reply’s flash and speech finish, Desk waits 400 ms before evaluating follow-up bot turns and stops after at most 3 consecutive bot turns until you speak again. Address specific agents with `@codex`, `@agy`, a leading `codex,`, explicit multi-mentions (`@codex @claude`), or `@both` (shorthand for `@codex @agy` when those profiles are configured) to skip bidding and dispatch them in order, or end a bot reply with `@earthling` on its own final line to yield the floor immediately.
 

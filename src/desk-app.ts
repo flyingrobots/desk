@@ -88,6 +88,9 @@ type Message =
 type InputAction = KeyMsg | 'open-editor' | 'close-editor' | 'studio' | 'jim';
 
 interface Model {
+  autoSend: boolean;
+  pendingSend?: { text: string; remainingMs: number } | undefined;
+  reviewDraft?: boolean;
   mic?: Progress | undefined;
   columns: number;
   rows: number;
@@ -587,7 +590,22 @@ export function createCosmosRuntime(
     }, commands];
   }
 
+  function conversational(model: Model, text: string): boolean {
+    if (!model.autoSend || model.reviewDraft || model.project.compose || model.project.saving
+      || model.view !== 'workspace' || model.focus.active !== 'main' || model.editorLayer === undefined
+      || (model.agentRun?.tool && model.agentRun.running) || /[\r\n]/u.test(text)) return false;
+    const normalized = normalizeHumanInput(text, agents?.profiles.map(p => p.id) ?? []);
+    return !normalized.unknownPrefix && !!normalized.prompt.trim() && !normalized.prompt.trimStart().startsWith('/')
+      && !routePrompt(text, undefined).prompt.trimStart().startsWith('/');
+  }
+
+  function sendOnPause(model: Model, text: string): [Model, Cmd<Message>[]] {
+    const [sent, commands] = submitPrompt({ ...model, pendingSend: undefined }, text, true);
+    return [openEditor({ ...sent, cursor: 0 }), commands];
+  }
+
   function submitPrompt(model: Model, text: string, clearDraft: boolean): [Model, Cmd<Message>[]] {
+    model = { ...model, pendingSend: undefined, reviewDraft: false };
     currentSettings = model.settings;
     const { id: prefix, prompt: routedPrompt } = routePrompt(text, undefined);
     if (prefix === undefined && routedPrompt.trim() === '/tools') return openTools(model, clearDraft);
@@ -665,7 +683,7 @@ export function createCosmosRuntime(
       }]];
     }
 
-    // Group chat human turn: immediately interrupt active TTS/bidding/typing/generation and bundle within debounce window.
+    // A new submission interrupts any in-flight turn.
     if (clearDraft && model.editorLayer !== undefined) input.remove(model.editorLayer);
     activeToolGeneration += 1;
     activeToolAgent?.dispose();
@@ -988,7 +1006,7 @@ export function createCosmosRuntime(
       };
       currentSettings = settings;
       return [{
-        columns: ctx.runtime.columns, rows: ctx.runtime.rows, text: '', cursor: 0,
+        columns: ctx.runtime.columns, rows: ctx.runtime.rows, text: '', cursor: 0, autoSend: true,
         editorLayer: undefined, settings, agentTurn: -1, agentOffset: 0, view: 'workspace', palette: undefined,
         themeScroll: 0, starTime: 0, speechRotation: [0, 0], spinImpulse: [0, 0], knotArrivalTime: 0,
         project: initialProject, history: initialHistoryPanel, chat: initialHistoryPanel, studio: initialSynthStudio,
@@ -1034,6 +1052,8 @@ export function createCosmosRuntime(
           cursor: Math.min(model.cursor, latestDraft.text.length),
         };
       }
+      if (model.pendingSend && (isKeyMsg(msg) || (isMouseMsg(msg) && msg.action === 'press') || msg.type === 'terminal.paste'
+        || msg.type === 'cosmos.suspend')) model = { ...model, pendingSend: undefined };
       const toggleMic = isKeyMsg(msg) && msg.ctrl && !msg.alt && !msg.shift && msg.key === 'd';
       if (msg.type === 'dictation') {
         if (!model.mic || msg.id !== recordingId) return [model, []];
@@ -1049,7 +1069,10 @@ export function createCosmosRuntime(
           title: 'Dictation', message: 'error' in event ? event.error : 'No speech recognized.',
           variant: 'TOAST', tone: 'ERROR', durationMs: 6000, placement: 'UPPER_RIGHT',
         }, model.notificationTime) }, []];
-        msg = { type: 'terminal.paste', text: insertSpeech(model.text, model.cursor, words) };
+        const insertion = insertSpeech(model.text, model.cursor, words);
+        const text = model.text.slice(0, model.cursor) + insertion + model.text.slice(model.cursor);
+        if ('text' in event && event.paused && conversational(model, text)) return sendOnPause(model, text);
+        msg = { type: 'terminal.paste', text: insertion };
       } else if (model.mic) {
         if (msg.type === 'cosmos.suspend' || (isKeyMsg(msg) && (msg.key === 'escape'
           || (msg.ctrl && (msg.key === 'x' || msg.key === 'c'))))) {
@@ -1069,7 +1092,8 @@ export function createCosmosRuntime(
         speechLifetime.abort();
         speechLifetime = new AbortController();
         if (model.settings.ambientMusic) ambient?.setParams({ masterGain: 0 });
-        dictation.start(model.settings.recognizer, event => roomEmit?.({ type: 'dictation', id, event }));
+        dictation.start(model.settings.recognizer, event => roomEmit?.({ type: 'dictation', id, event }),
+          model.autoSend && !model.reviewDraft);
         return [{ ...openEditor(model), mic: { phase: 'loading' }, flash: undefined, speechLevel: undefined }, []];
       }
       if (msg.type === 'cosmos.suspend') {
@@ -1125,6 +1149,13 @@ export function createCosmosRuntime(
         if (isPulseMsg(msg)) editor.pulse(msg.dt);
       }
       if (isPulseMsg(msg)) {
+        const pending = model.pendingSend;
+        if (pending) {
+          const remainingMs = pending.remainingMs - msg.dt * 1000;
+          const valid = model.text === pending.text && conversational(model, model.text);
+          if (valid && remainingMs <= 0) return sendOnPause(model, model.text);
+          model = { ...model, pendingSend: valid ? { ...pending, remainingMs } : undefined };
+        }
         const commands: Cmd<Message>[] = [];
         const chat = slideHistory(model.chat, msg.dt);
         if (chat.open) {
@@ -1393,7 +1424,7 @@ export function createCosmosRuntime(
         if (model.project.saving || msg.text === '' || (model.focus.active !== 'main' && model.focus.active !== 'chat')
           || model.view === 'theme-playground') return [model, []];
         const text = model.text.slice(0, model.cursor) + msg.text + model.text.slice(model.cursor);
-        const next = { ...openEditor(model), cursor: model.cursor + msg.text.length };
+        const next = { ...openEditor(model), cursor: model.cursor + msg.text.length, reviewDraft: true };
         return [next, [() => {
           engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
           return undefined;
@@ -1668,6 +1699,9 @@ export function createCosmosRuntime(
       }
 
       if (model.project.saving) return [model, []];
+      if (msg.ctrl && !msg.alt && msg.key === 't' && model.focus.active === 'main' && !model.project.compose) {
+        return [{ ...model, autoSend: !model.autoSend }, []];
+      }
       const action = input.dispatch(msg);
       if (action === 'open-editor') return [openEditor(model), []];
       if (action === 'close-editor' && model.editorLayer !== undefined) {
@@ -1685,7 +1719,11 @@ export function createCosmosRuntime(
       if (typeof action !== 'object') return [model, []];
 
       if (action.key === 'enter' && !action.ctrl && !action.alt && !action.shift) {
-        if (model.text.trim() === '') return [model, []];
+        if (model.text.trim() === '') {
+          if (model.project.compose || model.editorLayer === undefined) return [model, []];
+          input.remove(model.editorLayer);
+          return [{ ...model, editorLayer: undefined, focus: model.chat.open ? focusView(model.focus, 'chat') : model.focus }, []];
+        }
         const compose = model.project.compose;
         if (compose) {
           const file = model.project.state?.history[compose.selection];
@@ -1710,7 +1748,9 @@ export function createCosmosRuntime(
       if (model.settings.typing && action.key !== 'enter' && !action.ctrl) {
         sounds?.key(action.key, action.shift, model.settings.typing, model.studio.mix?.rootMidi);
       }
-      return [next, [() => {
+      const reviewDraft = text !== '' && (model.reviewDraft === true || text.includes('\n'));
+      const pendingSend = !reviewDraft && conversational(model, text) ? { text, remainingMs: 500 } : undefined;
+      return [{ ...next, pendingSend, reviewDraft }, [() => {
         engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
         return undefined;
       }]];
@@ -1847,7 +1887,12 @@ export function createCosmosRuntime(
         if (overlay.surface !== undefined) screen.blit(overlay.surface, overlay.col, overlay.row);
       }
       if (model.mic && model.settings.recognizer && columns > 0 && rows > 0) {
-        const label = microphoneLabel(model.settings.recognizer, model.mic);
+        const label = microphoneLabel(model.settings.recognizer, model.mic)
+          + (model.mic.phase === 'listening' && model.autoSend && !model.reviewDraft ? ' · Auto-send 500 ms' : '');
+        screen.blit(stringToSurface(label, Math.min(columns, label.length), 1), 0, 0);
+      } else if (model.editorLayer !== undefined && model.focus.active === 'main' && !model.project.compose && rows && columns) {
+        const label = model.reviewDraft ? 'Review · Enter to send'
+          : model.autoSend ? 'Auto-send 500 ms · Ctrl+T manual' : 'Enter to send · Ctrl+T auto';
         screen.blit(stringToSurface(label, Math.min(columns, label.length), 1), 0, 0);
       }
       return model.focus.active === 'palette' && model.palette !== undefined

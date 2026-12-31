@@ -8,7 +8,7 @@ const response = z.union([
   z.object({ ready: z.literal(true) }),
   z.object({ phase: z.literal('listening'), level: z.number().min(0).max(1) }),
   z.object({ phase: z.literal('transcribing') }),
-  z.object({ text: z.string().max(16000) }),
+  z.object({ text: z.string().max(16000), paused: z.boolean().default(false) }),
   z.object({ error: z.string().max(256) }),
 ]);
 
@@ -26,6 +26,7 @@ export function openDictation(spawnListener = launch): Dictation {
   let listener: ((event: DictationEvent) => void) | undefined;
   let deadline: NodeJS.Timeout | undefined;
   let opening = false;
+  let autoSend = false;
 
   function limit(ms: number, error: string) {
     clearTimeout(deadline);
@@ -70,7 +71,7 @@ export function openDictation(spawnListener = launch): Dictation {
       if ('ready' in event) {
         opening = true;
         limit(10_000, 'Microphone startup timed out. Check terminal permission and Sound → Input on the Desk host.');
-        child.stdin.write('r');
+        child.stdin.write(autoSend ? 'a' : 'r');
         receive({ phase: 'opening' });
         return;
       }
@@ -83,12 +84,13 @@ export function openDictation(spawnListener = launch): Dictation {
         clearTimeout(deadline);
         deadline = setTimeout(cancel, 180_000).unref();
       }
-      receive(event);
+      receive('text' in event ? { ...event, paused: autoSend && event.paused } : event);
     });
   }
 
   return {
-    start(name, receive) {
+    start(name, receive, automatic) {
+      autoSend = automatic;
       if (listener || loaded !== name) cancel();
       clearTimeout(deadline);
       if (!worker) startWorker(name);
@@ -96,7 +98,10 @@ export function openDictation(spawnListener = launch): Dictation {
       limit(30_000, name + ' model loading timed out.');
       worker?.stdin.write('?');
     },
-    finish() { if (listener) worker?.stdin.write('s'); },
+    finish() {
+      autoSend = false;
+      if (listener) worker?.stdin.write('s');
+    },
     cancel,
   };
 }

@@ -1,7 +1,7 @@
 import { replyBody } from './agent-persona.js';
 
-export const DEBOUNCE_HUMAN_MS = 1500;
-export const DEBOUNCE_MENTION_MS = 300;
+export const DEBOUNCE_HUMAN_MS = 0;
+export const DEBOUNCE_MENTION_MS = 0;
 export const DEBOUNCE_BOT_MS = 400;
 export const MAX_CONSECUTIVE_BOTS = 3;
 export const BID_THRESHOLD = 7;
@@ -671,17 +671,13 @@ export class GroupChatRoom {
     }
 
     // 3. Schedule floor evaluation after debounce window.
-    const agentIds = this.getAgents().map((agent) => agent.id);
-    if (agentIds.length === 0) {
+    if (this.getAgents().length === 0) {
       this.phase = 'idle';
       return;
     }
 
     const myEpoch = this.currentEpoch;
-    let delay = msg.sender.isHuman ? DEBOUNCE_HUMAN_MS : DEBOUNCE_BOT_MS;
-    if (msg.sender.isHuman && extractMentions(msg, agentIds).length > 0) {
-      delay = DEBOUNCE_MENTION_MS;
-    }
+    const delay = msg.sender.isHuman ? DEBOUNCE_HUMAN_MS : DEBOUNCE_BOT_MS;
 
     this.phase = 'debouncing';
     if (!msg.sender.isHuman && this.botDebounceHeld) {

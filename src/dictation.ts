@@ -1,10 +1,10 @@
 export const recognizers = ['Parakeet', 'Whisper'] as const;
 export type Recognizer = typeof recognizers[number];
 export type Progress = { phase: 'loading' | 'opening' | 'transcribing' } | { phase: 'listening'; level: number };
-export type DictationEvent = Progress | { text: string } | { error: string };
+export type DictationEvent = Progress | { text: string; paused?: boolean } | { error: string };
 
 export interface Dictation {
-  start(model: Recognizer, receive: (event: DictationEvent) => void): void;
+  start(model: Recognizer, receive: (event: DictationEvent) => void, autoSend: boolean): void;
   finish(): void;
   cancel(): void;
 }

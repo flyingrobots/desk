@@ -138,8 +138,7 @@ test('normalizeHumanInput extracts leading, multi-agent, @both, and inline menti
   });
 });
 
-test('rapid-fire human messages bundle within the 1500ms debounce window before evaluating the floor', async () => {
-  // Oracle: spec DEBOUNCE_HUMAN_MS = 1500 resets on each human message so only one evaluation runs.
+test('each human submission starts bidding immediately and supersedes the prior round', async () => {
   const scheduler = new VirtualScheduler();
   const bidWindows = [];
   const generatedHistories = [];
@@ -160,16 +159,12 @@ test('rapid-fire human messages bundle within the 1500ms debounce window before 
   });
 
   room.onMessage(humanMsg('first thought'));
+  await scheduler.advance(0);
+  assert.deepEqual(bidWindows, [['first thought']]);
   await scheduler.advance(900);
-  assert.equal(bidWindows.length, 0);
-
   room.onMessage(humanMsg('second thought'));
-  await scheduler.advance(900);
-  // 900ms since second message (< 1500ms): must still be debouncing.
-  assert.equal(bidWindows.length, 0);
-
-  await scheduler.advance(DEBOUNCE_HUMAN_MS - 900);
-  assert.deepEqual(bidWindows, [['first thought', 'second thought']]);
+  await scheduler.advance(0);
+  assert.deepEqual(bidWindows, [['first thought'], ['first thought', 'second thought']]);
   assert.equal(room.typingAgent, 'codex');
 
   await scheduler.advance(1000);
@@ -179,8 +174,7 @@ test('rapid-fire human messages bundle within the 1500ms debounce window before 
   assert.equal(scheduler.hasPendingTimers(), false);
 });
 
-test('explicit human @mention shortens debounce to 300ms and skips parallel bidding', async () => {
-  // Oracle: spec delay = 300 on human @mention and evaluate_floor deterministic @mention override.
+test('explicit human @mention routes immediately and skips parallel bidding', async () => {
   const scheduler = new VirtualScheduler();
   let bidsCalled = 0;
   const generated = [];
@@ -201,10 +195,7 @@ test('explicit human @mention shortens debounce to 300ms and skips parallel bidd
   });
 
   room.onMessage(humanMsg('hey @agy take this'));
-  await scheduler.advance(DEBOUNCE_MENTION_MS - 1);
-  assert.equal(room.typingAgent, null);
-
-  await scheduler.advance(1);
+  await scheduler.advance(0);
   assert.equal(bidsCalled, 0);
   assert.equal(room.typingAgent, 'agy');
 
@@ -234,7 +225,7 @@ test('multiple @mentions dispatch sequentially across bot turns via on_message b
   });
 
   room.onMessage(humanMsg('thoughts?', ['codex', 'agy']));
-  // First mention: 300ms debounce + 800ms jitter -> codex posts.
+  // First mention: 800ms jitter -> codex posts.
   await scheduler.advance(DEBOUNCE_MENTION_MS + 800);
   assert.deepEqual(spoken, [{ id: 'codex', mentioned: true }]);
   assert.equal(bidRounds, 0);
@@ -365,12 +356,11 @@ test('human message during typing jitter aborts before generation starts and cle
   // Advance 500ms into the 2000ms typing jitter, then human speaks again.
   await scheduler.advance(500);
   room.onMessage(humanMsg('actually wait'));
-  await scheduler.advance(0);
   assert.equal(room.typingAgent, null);
   assert.deepEqual(typingEvents, [['codex', true], ['codex', false]]);
   assert.equal(generateCalls, 0);
 
-  // After the new 1500ms debounce + 2000ms jitter, codex generates once on the combined history.
+  // After the new 2000ms jitter, codex generates once on the combined history.
   await scheduler.advance(DEBOUNCE_HUMAN_MS + 2000);
   assert.equal(generateCalls, 1);
 });
@@ -613,7 +603,7 @@ test('GroupChatRoom catches generate() rejections and AbortError without unhandl
 
   // 1. Provider throw must not emit unhandledRejection and must reset room.isBusy to false.
   room.onMessage({ sender: { id: 'james', isHuman: true }, text: 'hello' });
-  await scheduler.advance(1500 + 850);
+  await scheduler.advance(DEBOUNCE_HUMAN_MS + 850);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(unhandled.length, 0);
   assert.equal(room.isBusy, false);
@@ -622,7 +612,7 @@ test('GroupChatRoom catches generate() rejections and AbortError without unhandl
   // 2. Standard AbortError rejection on mid-generation human interrupt must suppress quietly.
   mode = 'abort_reject';
   room.onMessage({ sender: { id: 'james', isHuman: true }, text: 'start slow turn' });
-  await scheduler.advance(1500 + 850);
+  await scheduler.advance(DEBOUNCE_HUMAN_MS + 850);
   assert.equal(room.isBusy, true);
   mode = 'ok';
   room.onMessage({ sender: { id: 'james', isHuman: true }, text: 'interrupt and recover' });
@@ -630,7 +620,7 @@ test('GroupChatRoom catches generate() rejections and AbortError without unhandl
   assert.equal(unhandled.length, 0);
   assert.equal(genFailures.length, 1);
 
-  await scheduler.advance(1500 + 850 + 500);
+  await scheduler.advance(DEBOUNCE_HUMAN_MS + 850 + 500);
   assert.equal(room.history.at(-1)?.text, 'Recovered reply');
   assert.equal(room.isBusy, false);
 });
@@ -687,10 +677,10 @@ test('Multi-@mention queue dispatches remaining addressed agents when an earlier
   assert.equal(room.consecutiveBotTurns, 1);
 });
 
-test('GroupChatRoom enforces 1499/1500ms debounce boundary, invalidates held bot debounce on human speech, and aborts re-entrant stop() (P-12)', async () => {
+test('GroupChatRoom bids on the first scheduler tick, invalidates held bot debounce on human speech, and aborts re-entrant stop() (P-12)', async () => {
   const scheduler = new VirtualScheduler();
   const bidFailures = [];
-  let bidFiredAt1499 = false;
+  let bidFired = false;
   let stopOnPost = false;
 
   let room;
@@ -711,7 +701,7 @@ test('GroupChatRoom enforces 1499/1500ms debounce boundary, invalidates held bot
       {
         id: 'codex',
         async bid() {
-          bidFiredAt1499 = true;
+          bidFired = true;
           throw new Error('codex bid socket reset');
         },
         async generate() {
@@ -739,13 +729,11 @@ test('GroupChatRoom enforces 1499/1500ms debounce boundary, invalidates held bot
     ],
   });
 
-  // 1. Exact 1499 ms vs 1500 ms boundary + mixed throw & { error } bid failure reporting.
+  // 1. Immediate bidding + mixed throw & { error } bid failure reporting.
   room.setBotDebounceHold(true);
   room.onMessage({ sender: { id: 'james', isHuman: true }, text: 'check boundary' });
-  await scheduler.advance(1499);
-  assert.equal(bidFiredAt1499, false);
-  await scheduler.advance(1);
-  assert.equal(bidFiredAt1499, true);
+  await scheduler.advance(0);
+  assert.equal(bidFired, true);
   assert.equal(bidFailures.length, 2);
 
   // 2. Hold bot-to-bot debounce after local posts, then speak as human while held -> releasing hold must not fire stale epoch.
@@ -761,7 +749,7 @@ test('GroupChatRoom enforces 1499/1500ms debounce boundary, invalidates held bot
   // 3. Re-entrant room.stop() inside onPostMessage must prevent appending the bot message to room.history.
   stopOnPost = true;
   const historyLenBefore = room.history.length;
-  await scheduler.advance(1500 + 800);
+  await scheduler.advance(DEBOUNCE_HUMAN_MS + 800);
   assert.equal(room.history.length, historyLenBefore);
   assert.equal(room.isBusy, false);
 });
@@ -895,12 +883,12 @@ test('GroupChatRoom falls back to parallel bidding after partial multi-@mention 
     await scheduler.advance(100);
     burstRoom.onMessage({ sender: { id: 'james', isHuman: true }, text: `line ${i}` });
   }
-  await scheduler.advance(1500 + 800);
+  await scheduler.advance(DEBOUNCE_HUMAN_MS + 800);
   assert.deepEqual(dispatched, ['codex'], '17-line burst must preserve @codex mention from line 1');
 
   // Interrupt while codex's first generate() is still in flight, enter new typing jitter for codex, then settle old generate() -> typingAgent must stay 'codex'!
   burstRoom.onMessage({ sender: { id: 'james', isHuman: true }, text: '@codex second turn' });
-  await scheduler.advance(350); // past 300ms mention debounce, inside 800ms typing jitter
+  await scheduler.advance(350); // inside 800ms typing jitter
   assert.equal(burstRoom.typingAgent, 'codex');
   releaseStaleGenerate();
   await Promise.resolve();

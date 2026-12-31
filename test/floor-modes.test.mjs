@@ -82,7 +82,7 @@ test('F4 is retired and the bottom HUD shows active typing without F4 or raised-
   assert.match(bottom(), /Ctrl\+X Stop/u);
 });
 
-test('Desk TUI bundles rapid-fire human prompts within 1500ms before bidding and generating once', async (t) => {
+test('Desk TUI bids on each submission and combines superseding turns before generation', async (t) => {
   const ctx = initDefaultContext();
   const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
   const bidSnapshots = [];
@@ -104,18 +104,12 @@ test('Desk TUI bundles rapid-fire human prompts within 1500ms before bidding and
   await runtime.resize(100, 24);
 
   for (const key of 'ipart one\r') await runtime.press(key);
-  await runtime.pulse(0.8);
-  assert.equal(bidSnapshots.length, 0);
-
+  await runtime.pulse(0.001);
+  assert.deepEqual(bidSnapshots.map(b => b.texts), [['part one'], ['part one']]);
   for (const key of 'ipart two\r') await runtime.press(key);
-  await runtime.pulse(1.0);
-  // 1.0s since second prompt (< 1.5s): still debouncing.
-  assert.equal(bidSnapshots.length, 0);
-
-  await runtime.pulse(0.6);
-  // 1.6s since second prompt: parallel bidding ran once across both agents with both messages in window.
-  assert.equal(bidSnapshots.length, 2);
-  assert.deepEqual(bidSnapshots[0]?.texts, ['part one', 'part two']);
+  await runtime.pulse(0.001);
+  assert.equal(bidSnapshots.length, 4);
+  assert.deepEqual(bidSnapshots[2]?.texts, ['part one', 'part two']);
   assert.equal(runtime.model.typingAgent, 'agy');
 
   await runtime.pulse(2.5);
@@ -894,7 +888,7 @@ test('Explicit @agent addressing skips bidding on the addressed turn and opens f
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
 
-  // @mention uses 300ms fast-track debounce (not 1500ms) and skips bidding for codex's turn.
+  // @mention skips bidding for codex's turn.
   for (const key of 'i@codex Explain this\r') await runtime.press(key);
   await runtime.pulse(0.31);
   assert.equal(runtime.model.typingAgent, 'codex');
@@ -1076,7 +1070,7 @@ test('mid-debounce /tool resets burst, slow recordUserTurn after Ctrl+X cannot o
   // 3. BP-F-4b: 2nd human line at 500ms during @codex @agy typing jitter bundles BOTH lines for both agents!
   starts.length = 0;
   for (const key of 'i@codex @agy compare Rust and Zig\r') await runtime.press(key);
-  await runtime.pulse(0.5); // past 300ms mention debounce, inside 800..2500ms typing jitter
+  await runtime.pulse(0.5); // inside 800..2500ms typing jitter
   for (const key of 'ifocus on memory safety\r') await runtime.press(key);
   await runtime.pulse(4.5);
   await runtime.settle();

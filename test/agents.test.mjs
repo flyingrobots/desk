@@ -254,8 +254,8 @@ test('Desk shows typing jitter, respects an @agent handoff after speech, and let
 
   const rowText = (row) => runtime.frame.getRow(row).map(({ char }) => char).join('');
   await submit('first');
-  // At 1.6s: past 1.5s human debounce, inside 0.8..2.5s typing jitter.
-  await runtime.pulse(1.6);
+  // Observe the typing indicator on the first tick.
+  await runtime.pulse(0.001);
   assert.equal(runtime.model.typingAgent, 'codex');
   assert.match(rowText(24 - Math.floor(24 * 0.27)), /Typing\./u);
   await runtime.pulse(2.5);

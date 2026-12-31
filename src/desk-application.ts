@@ -323,7 +323,8 @@ export function createDeskApplication(
         const passCosmosEscape = action?.type === 'return-title-confirm'
           && model.screen === 'cosmos'
           && cosmosEscapeClosesWorkspace(model);
-        if (action !== undefined && !passCosmosEscape) return applyViewAction(action, model);
+        if (action !== undefined && !passCosmosEscape) return applyViewAction(action,
+          model.screen === 'cosmos' ? { ...model, pendingSend: undefined } : model);
         if (model.screen !== 'cosmos' || activeRuntimeView(model.views)?.kind !== 'cosmos') {
           return [model, []];
         }

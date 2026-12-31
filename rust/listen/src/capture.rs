@@ -93,22 +93,38 @@ fn start(buffer: &Arc<Mutex<Capture>>) -> Result<cpal::Stream, &'static str> {
     Ok(stream)
 }
 
-pub(super) fn record(commands: &Receiver<u8>, seconds: u64) -> Result<Vec<f32>, &'static str> {
+pub(super) fn record(
+    commands: &Receiver<u8>,
+    seconds: u64,
+    mut endpoint: Option<crate::endpoint::Endpoint>,
+) -> Result<(Vec<f32>, bool), &'static str> {
     let buffer = Arc::new(Mutex::new(Capture::new()));
     let stream = start(&buffer)?;
     let started = Instant::now();
     let mut peak = 0.0_f32;
+    let mut paused = false;
     while started.elapsed() < Duration::from_secs(seconds) {
         let level = {
             let mut data = buffer.lock().map_err(|_| "Microphone unavailable.")?;
             if data.failed {
                 return Err("Microphone disconnected.");
             }
+            if endpoint
+                .as_mut()
+                .is_some_and(|detector| detector.paused(&data.samples))
+            {
+                paused = true;
+                break;
+            }
             std::mem::take(&mut data.peak)
         };
         peak = peak.max(level);
         println!("{}", json!({"phase":"listening","level":level}));
-        match commands.recv_timeout(Duration::from_millis(80)) {
+        match commands.recv_timeout(Duration::from_millis(if endpoint.is_some() {
+            20
+        } else {
+            80
+        })) {
             Ok(b's') => break,
             Err(RecvTimeoutError::Timeout) => (),
             _ => return Err("Recording cancelled."),
@@ -124,7 +140,7 @@ pub(super) fn record(commands: &Receiver<u8>, seconds: u64) -> Result<Vec<f32>, 
     if samples.len() < 3200 || (peak < 0.005 && samples.iter().all(|s| s.abs() < 0.005)) {
         return Err("No clear input. Check microphone permission and input level.");
     }
-    Ok(samples)
+    Ok((samples, paused))
 }
 
 #[cfg(test)]

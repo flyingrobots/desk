@@ -12,6 +12,7 @@ async function composer(t) {
     subscribeToDraft(handler) { publish = handler; return { dispose() {} }; },
     dispatch(command) {
       commands.push(command);
+      if (command.type === 'prompt.submit') return { type: 'prompt.submitted', text: command.text };
       if (command.type === 'draft.replace') publish({ type: 'draft.changed', text: command.text, revision: 1n });
     },
   };
@@ -71,4 +72,48 @@ test('F2 selects Whisper and Ctrl+X cancels the active microphone', async t => {
   await runtime.press('\x18');
   assert.equal(turns[0].cancelled, true);
   assert.deepEqual(commands, []);
+});
+
+test('typing restarts the 500 ms clock and keeps the composer ready for more', async t => {
+  const { runtime, commands } = await composer(t);
+  const sent = () => commands.filter(c => c.type === 'prompt.submit').map(c => c.text);
+  await runtime.press('i');
+  await runtime.press('a');
+  await runtime.pulse(0.499);
+  await runtime.press('b');
+  await runtime.pulse(0.499);
+  assert.deepEqual(sent(), []);
+  await runtime.pulse(0.001);
+  assert.deepEqual(sent(), ['ab']);
+  await runtime.press('c');
+  await runtime.press('\r');
+  assert.equal(runtime.model.editorLayer, undefined);
+  await runtime.press('\r');
+  await runtime.pulse(1);
+  assert.deepEqual(sent(), ['ab', 'c']);
+});
+
+test('speech endpoint sends one completed transcript without another pause', async t => {
+  const { runtime, turns, commands } = await composer(t);
+  await runtime.press('\x04');
+  turns[0].receive({ text: 'hello there', paused: true });
+  await runtime.settle();
+  assert.deepEqual(commands.filter(c => c.type === 'prompt.submit').map(c => c.text), ['hello there']);
+});
+
+test('manual mode, Escape, and tool requests keep drafts private while idle', async t => {
+  const { runtime, commands } = await composer(t);
+  for (const key of 'i/tool create') await runtime.press(key);
+  await runtime.pulse(1);
+  assert.equal(runtime.model.view, 'workspace');
+  for (let i = 0; i < 12; i++) await runtime.press('\x7f');
+  await runtime.press('a');
+  await runtime.press('\x1b');
+  await runtime.pulse(1);
+  await runtime.press('i');
+  await runtime.press('\x14');
+  await runtime.press('b');
+  await runtime.pulse(1);
+  assert.equal(runtime.model.text, 'ab');
+  assert.equal(commands.some(c => c.type === 'prompt.submit'), false);
 });

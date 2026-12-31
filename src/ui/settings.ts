@@ -122,7 +122,7 @@ function settingsSections(panel: SettingsPanel): PreferenceSection[] {
       }]),
       ...(panel.recognizer ? [{
         id: 'recognizer', label: 'Dictate · Ctrl+D', kind: 'choice' as const, valueLabel: panel.recognizer,
-        description: 'Local microphone. Ctrl+D again to finish, Esc to cancel. Enter sends after review.',
+        description: 'Local mic. Pause 500 ms to send in auto mode. Ctrl+D again to review, Esc to cancel.',
       }] : []),
       ...(panel.typing ? [
         { id: 'keys', label: 'Typing volume', kind: 'choice' as const, valueLabel: panel.typing.keys ? panel.typing.keys + '%' : 'Off' },

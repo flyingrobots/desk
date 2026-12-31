@@ -1,6 +1,7 @@
 //! This module owns a local speech model and serializes dictation requests.
 #![forbid(unsafe_code)]
 mod capture;
+mod endpoint;
 use serde_json::json;
 use std::{
     io::{self, Read},
@@ -67,26 +68,27 @@ fn main() -> ExitCode {
             continue;
         }
         let seconds = match command {
-            b'r' => 30,
+            b'r' | b'a' => 30,
             b't' => 4,
             _ => continue,
         };
-        let result = capture::record(&rx, seconds).and_then(|audio| {
+        let detector = (command == b'a').then(endpoint::Endpoint::default);
+        let result = capture::record(&rx, seconds, detector).and_then(|(audio, paused)| {
             println!("{}", json!({"phase":"transcribing"}));
             model
                 .transcribe(&audio, &options)
-                .map(|r| r.text)
+                .map(|r| (r.text, paused))
                 .map_err(|_| "Local transcription failed.")
         });
         if command == b't' {
             println!(
                 "{}",
-                json!({"recognized":result.is_ok_and(|text| !text.trim().is_empty())})
+                json!({"recognized":result.is_ok_and(|(text, _)| !text.trim().is_empty())})
             );
             continue;
         }
         match result {
-            Ok(text) => println!("{}", json!({"text":text})),
+            Ok((text, paused)) => println!("{}", json!({"text":text,"paused":paused})),
             Err(error) => println!("{}", json!({"error":error})),
         }
     }
