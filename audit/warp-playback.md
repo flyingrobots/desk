@@ -38,7 +38,7 @@ Each row names the component responsible for a boundary. “Unchanged” means t
 | Agent host · prompt and delivery, source | `src/node-chat.ts:212–239`, `src/node-pure-tools.ts:207–235`, `src/node-agents.ts:377–401,546–556`. Installed files influence instructions. The host launches generation after a turn marker. | Joined or Started records a digest. Replay checks activity, without reissuing the provider or verifying its capabilities. | [#116](https://github.com/flyingrobots/desk/issues/116) |
 | Studio bridge · plain, inline and invalid batch, measured | `src/studio-bridge.ts:94–143,227–263`. Host normalizes units and validates up to 16 final fenced actions. One unrecognized action returns the whole reply as prose. | Unchanged. Invalid JSON controls can reach speech as text. No persisted admission result. | [#74](https://github.com/flyingrobots/desk/issues/74), [#91](https://github.com/flyingrobots/desk/issues/91) |
 | Project adapter · path lookup, missing case measured | `src/node-pure-tools.ts:251–274`, `src/node-agents.ts:504–526`. A saved path needs a file, caller and SDK. An eligible read uses the captured revision, then JS parses and validates the bytes. | A file transaction can advance project history (`src/node-project.ts:114–125,159–196`). Missing path added no file tick. Successful attachment readback remains unmeasured. | [#82](https://github.com/flyingrobots/desk/issues/82) |
-| Chat host · final response, measured | `src/node-agents.ts:337–341,504–526`. Host strips valid controls, signs display and speech, hashes display, appends JSONL, then emits the actions. | Joined → Reply. The activity digest covers display text. The control and player result cannot be recovered from that digest. JSONL append can fail separately. | [#114](https://github.com/flyingrobots/desk/issues/114), [#82](https://github.com/flyingrobots/desk/issues/82) |
+| Chat host · final response, measured | `src/node-agents.ts:337–341,504–526`. Host strips valid controls, splits display from optional speech and derives a plain fallback, hashes display, appends JSONL, then emits the actions. | Joined → Reply. The activity digest covers display text. The control and player result cannot be recovered from that digest. JSONL append can fail separately. | [#114](https://github.com/flyingrobots/desk/issues/114), [#82](https://github.com/flyingrobots/desk/issues/82) |
 | Desk reducer · alternate delivery, source | `src/desk-app.ts:772–781`, `src/node-agents.ts:349–357,497–505`. Explicit actions take precedence over fallback parsing. Result, decline and error suppress controls. | Unchanged. Cold read does not run this alternate parser. | [#81](https://github.com/flyingrobots/desk/issues/81) |
 | Floor and cancellation · stale completion measured | `src/desk-app.ts:244–281,404–417`, `src/node-agents.ts:553–556`. Abort disposes the handle. Epoch and signal checks discard late deliveries. | Reply → Stopped in sampled ordering. A stopped turn supplies no serialized player release decision. Stop racing an already queued start remains unmeasured. | [#84](https://github.com/flyingrobots/desk/issues/84) |
 | Studio reducer · mixed controls, source | `src/desk-app.ts:781–839`. Stop and ambient start clear pending play. Mix and layout changes run locally. Later play replaces pending play. Suspension suppresses dispatch. | Unchanged. Neither layout nor pending transport is reconstructed by project replay. | [#118](https://github.com/flyingrobots/desk/issues/118), [#84](https://github.com/flyingrobots/desk/issues/84) |
@@ -73,7 +73,7 @@ node_modules/.bin/tsc -p tsconfig.json
 HOME="$work" node probe.mjs first
 ```
 
-The following temporary fixture prints one JSON record per case. Compare the activity labels and counters above. An absent `running` field means the initial value was undefined. Each `match` must be true and `before` and `after` must agree.
+The following temporary fixture prints one JSON record per case. Compare the activity labels and counters above. Check the saved chat text, spoken field and actual speech inputs separately. Both solo and refused should say “Sent to Studio.” The invalid batch should expose the bogus operation in speech. An absent `running` field means the initial value was undefined. Each `match` must be true and `before` and `after` must agree.
 
 ```js
 import { initDefaultContext } from '@flyingrobots/bijou-node';
@@ -81,7 +81,7 @@ import { testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from './dist/desk-app.js';
 import { openAgents } from './dist/node-agents.js';
 import { Project } from './dist/node-project.js';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 const play={op:'synth.play',track:{patches:[{waveform:'sine'}],notes:[{midi:60}]}};
 const fence = value => '\x60\x60\x60desk-studio\n'+JSON.stringify(value)+'\n\x60\x60\x60';
@@ -101,7 +101,8 @@ for(const [name,reply] of Object.entries({plain:'Hello.',solo:fence(play),cancel
   }};
   const counts={ambient:0,track:0,speech:0};
   const player={available:true,start(){counts.ambient++},stop(){},setParams(){},playTrack(){counts.track++;return name!=='refused'}};
-  const speech={engines:['fake'],canInstallKokoro:false,async speak(){counts.speech++}};
+  const speechInputs=[];
+  const speech={engines:['fake'],canInstallKokoro:false,async speak(_,text){counts.speech++;speechInputs.push(text)}};
   const agents={...a,start(p,q,emit,id,required){
     return a.start(p,q,e=>{if(e.type==='agent.ended')done.resolve({e,emit});else emit(e)},id,required);
   }};
@@ -119,7 +120,8 @@ for(const [name,reply] of Object.entries({plain:'Hello.',solo:fence(play),cancel
   const snapshot=await a.project.read();
   const replay=await new Project(root+'/desk/pure-tools/projects/desk',root).read();
   const ids=s=>s.ticks.map(t=>t.commitId);
-  console.log(JSON.stringify({name,before,running,studioError:e.studioError,ticks:snapshot.activity.map(x=>x.text.split(' ')[1]),match:JSON.stringify(ids(snapshot))===JSON.stringify(ids(replay)),after:counts}));
+  const saved=JSON.parse((await readFile(root+'/chat','utf8')).trim().split('\n').at(-1));
+  console.log(JSON.stringify({name,before,running,response:e.response,chat:saved.text,spoken:saved.spoken,speechInputs,studioError:e.studioError,ticks:snapshot.activity.map(x=>x.text.split(' ')[1]),match:JSON.stringify(ids(snapshot))===JSON.stringify(ids(replay)),after:counts}));
   await rt.teardown();
 }
 ```
