@@ -149,6 +149,7 @@ export function createDeskApplication(
       ready.ambient,
       ready.openJim,
       ready.typing,
+      ready.dictation,
     );
     cosmos = runtime;
     const [started, commands] = runtime.init();
@@ -318,7 +319,7 @@ export function createDeskApplication(
     }]],
     update: (msg, model) => {
       if (isKeyMsg(msg)) {
-        const action = routeViewKeys(model.views, msg);
+        const action = model.screen === 'cosmos' && model.mic ? undefined : routeViewKeys(model.views, msg);
         const passCosmosEscape = action?.type === 'return-title-confirm'
           && model.screen === 'cosmos'
           && cosmosEscapeClosesWorkspace(model);

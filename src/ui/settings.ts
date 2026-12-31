@@ -10,8 +10,10 @@ import { defaultKnotAppearance, knotLightColors, knotMeshColors, type KnotAppear
 import { drawerProgress, drawerVisibleWidth } from './drawer-motion.js';
 
 import { instruments, type TypingSettings } from '../typing.js';
+import { recognizers, type Recognizer } from '../dictation.js';
 
 export interface SettingsPanel {
+  readonly recognizer?: Recognizer;
   readonly typing?: TypingSettings;
   readonly open: boolean;
   readonly progress: number;
@@ -118,6 +120,10 @@ function settingsSections(panel: SettingsPanel): PreferenceSection[] {
       ...(panel.ambientMusic === undefined ? [] : [{
         id: 'ambient', label: 'Background music', kind: 'toggle' as const, checked: panel.ambientMusic,
       }]),
+      ...(panel.recognizer ? [{
+        id: 'recognizer', label: 'Dictate · Ctrl+D', kind: 'choice' as const, valueLabel: panel.recognizer,
+        description: 'Local microphone. Ctrl+D again to finish, Esc to cancel. Enter sends after review.',
+      }] : []),
       ...(panel.typing ? [
         { id: 'keys', label: 'Typing volume', kind: 'choice' as const, valueLabel: panel.typing.keys ? panel.typing.keys + '%' : 'Off' },
         { id: 'instrument', label: 'Keyboard sound', kind: 'choice' as const, valueLabel: panel.typing.instrument },
@@ -173,6 +179,9 @@ export function settingsKey(panel: SettingsPanel, key: KeyMsg): SettingsPanel {
     return { ...panel, modelChoices: new Map(panel.modelChoices).set(agent, choice) };
   }
   switch (id) {
+    case 'recognizer': return panel.recognizer ? {
+      ...panel, recognizer: cycleChoice(recognizers, panel.recognizer, direction),
+    } : panel;
     case 'keys':
     case 'kittens': {
       if (!panel.typing) return panel;

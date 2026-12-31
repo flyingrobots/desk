@@ -9,6 +9,7 @@ import { chatDrawerSize, paintChatControl } from './ui/chat-drawer.js';
 import { agentColor } from './ui/agent-colors.js';
 import { REACTION_SECONDS } from './ui/agent-faces.js';
 import type { Speech } from './speech.js';
+import { insertSpeech, microphoneLabel, type Dictation, type DictationEvent, type Progress } from './dictation.js';
 import { sanitizePlainTerminalText, stringToSurface, type BijouContext } from '@flyingrobots/bijou';
 import {
   createInputStack, createNotificationState, isKeyMsg, isMouseMsg, isPulseMsg, isResizeMsg,
@@ -67,6 +68,7 @@ type FloorEvent =
   | { readonly type: 'floor.bid.failures'; readonly epoch: number; readonly failures: readonly { readonly id: string; readonly error: string }[] };
 
 type Message =
+  | { type: 'dictation'; id: number; event: DictationEvent }
   | EditorEvent
   | { type: 'cosmos.suspend' }
   | { type: 'cosmos.resume' }
@@ -86,6 +88,7 @@ type Message =
 type InputAction = KeyMsg | 'open-editor' | 'close-editor' | 'studio' | 'jim';
 
 interface Model {
+  mic?: Progress | undefined;
   columns: number;
   rows: number;
   text: string;
@@ -154,7 +157,7 @@ function latestHumanBurst(history: readonly RoomMessage[]): RoomMessage[] {
 
 export function createCosmosRuntime(
   ctx: BijouContext, engine: DeskEngine, readHistory: ReadHistory = async () => ({ status: 'missing' }),
-  agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0, readChat: () => Promise<RecordSnapshot> = async () => ({ status: 'missing' }), readPaste?: ReadPaste, ambient?: AmbientPort, openJim?: OpenEditor, typingPort?: TypingPort,
+  agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0, readChat: () => Promise<RecordSnapshot> = async () => ({ status: 'missing' }), readPaste?: ReadPaste, ambient?: AmbientPort, openJim?: OpenEditor, typingPort?: TypingPort, dictation?: Dictation,
 ): App<Model, Message> {
   let editor: ProjectEditor | undefined;
   let beforeJim = initialViewFocus.active;
@@ -172,6 +175,7 @@ export function createCosmosRuntime(
   const buttonAgents = agents?.profiles.length ? agents.profiles.slice(0, 3).map((p) => p.id) : undefined;
 
   const sounds = typingPort && typingSounds(typingPort);
+  let recordingId = 0;
   const roomScheduler = new VirtualScheduler();
   const roomRandom = createSeededRandom(bunnySeed);
   let roomEmit: ((msg: Message) => void) | undefined;
@@ -756,7 +760,7 @@ export function createCosmosRuntime(
     const service = speechService;
     const speechId = ++nextSpeechId;
     const commands: Cmd<Message>[] = [];
-    const speechCmdLaunched = !audioSuspended && flash !== undefined && engineName !== undefined && service !== undefined;
+    const speechCmdLaunched = !model.mic && !audioSuspended && flash !== undefined && engineName !== undefined && service !== undefined;
     if (speechCmdLaunched) {
       commands.push((emit) => {
         void service.speak(`desk-${speakerId}`, plainSpeech(msg.spoken ?? response), engineName, speechLifetime.signal,
@@ -972,6 +976,7 @@ export function createCosmosRuntime(
       const settings: SettingsPanel = {
         ...initialSettings,
         ...(sounds ? { typing: defaultTyping } : {}),
+        ...(dictation ? { recognizer: 'Parakeet' } : {}),
         ...(ambient?.available ? { ambientMusic: true } : {}),
         ...(speech === undefined ? {} : {
           speechEngines: speech.engines, speechEngine: speech.engines[0],
@@ -1008,6 +1013,7 @@ export function createCosmosRuntime(
         () => ({
           dispose: () => {
             editor?.dispose();
+            dictation?.cancel();
             room.stop();
             activeToolAgent?.dispose();
             speechLifetime.abort();
@@ -1027,6 +1033,44 @@ export function createCosmosRuntime(
           basis: latestDraft.basis,
           cursor: Math.min(model.cursor, latestDraft.text.length),
         };
+      }
+      const toggleMic = isKeyMsg(msg) && msg.ctrl && !msg.alt && !msg.shift && msg.key === 'd';
+      if (msg.type === 'dictation') {
+        if (!model.mic || msg.id !== recordingId) return [model, []];
+        const event = msg.event;
+        if ('phase' in event) {
+          if (model.mic.phase === 'transcribing') return [model, []];
+          return [{ ...model, mic: event }, []];
+        }
+        model = { ...model, mic: undefined };
+        if (model.settings.ambientMusic) ambient?.setParams({ masterGain: model.studio.mix?.masterGain ?? 0.78 });
+        const words = 'text' in event ? sanitizePlainTerminalText(event.text).trim() : '';
+        if (!words) return [{ ...model, notifications: pushNotification(model.notifications, {
+          title: 'Dictation', message: 'error' in event ? event.error : 'No speech recognized.',
+          variant: 'TOAST', tone: 'ERROR', durationMs: 6000, placement: 'UPPER_RIGHT',
+        }, model.notificationTime) }, []];
+        msg = { type: 'terminal.paste', text: insertSpeech(model.text, model.cursor, words) };
+      } else if (model.mic) {
+        if (msg.type === 'cosmos.suspend' || (isKeyMsg(msg) && (msg.key === 'escape'
+          || (msg.ctrl && (msg.key === 'x' || msg.key === 'c'))))) {
+          recordingId++;
+          dictation?.cancel();
+          if (model.settings.ambientMusic) ambient?.setParams({ masterGain: model.studio.mix?.masterGain ?? 0.78 });
+          model = { ...model, mic: undefined };
+          if (isKeyMsg(msg)) return [model, []];
+        } else if (toggleMic && model.mic.phase === 'listening') {
+          dictation?.finish();
+          return [{ ...model, mic: { phase: 'transcribing' } }, []];
+        } else if (isKeyMsg(msg) || isMouseMsg(msg) || msg.type === 'terminal.paste') return [model, []];
+      } else if (toggleMic && dictation && model.settings.recognizer && model.view === 'workspace'
+        && !model.project.saving && !model.project.compose && !model.project.open
+        && (model.focus.active === 'main' || model.focus.active === 'chat')) {
+        const id = ++recordingId;
+        speechLifetime.abort();
+        speechLifetime = new AbortController();
+        if (model.settings.ambientMusic) ambient?.setParams({ masterGain: 0 });
+        dictation.start(model.settings.recognizer, event => roomEmit?.({ type: 'dictation', id, event }));
+        return [{ ...openEditor(model), mic: { phase: 'loading' }, flash: undefined, speechLevel: undefined }, []];
       }
       if (msg.type === 'cosmos.suspend') {
         audioSuspended = true;
@@ -1267,7 +1311,7 @@ export function createCosmosRuntime(
         if (msg.epoch !== room.epoch) return [model, []];
         const run = model.agentRun;
         if (!run?.running || run.id !== msg.id) return [model, []];
-        if (!msg.event.replace && !msg.event.toolProgress && model.settings.typing) {
+        if (!model.mic && !msg.event.replace && !msg.event.toolProgress && model.settings.typing) {
           sounds?.reply(run.id, msg.event.text, model.settings.typing, model.studio.mix?.rootMidi);
         }
         const output = (msg.event.replace ? msg.event.text : run.output + msg.event.text).slice(-AGENT_OUTPUT_LIMIT);
@@ -1802,6 +1846,10 @@ export function createCosmosRuntime(
       for (const overlay of renderNotificationStack(model.notifications, { screenWidth: columns, screenHeight: rows, ctx: activeContext, margin: 1 })) {
         if (overlay.surface !== undefined) screen.blit(overlay.surface, overlay.col, overlay.row);
       }
+      if (model.mic && model.settings.recognizer && columns > 0 && rows > 0) {
+        const label = microphoneLabel(model.settings.recognizer, model.mic);
+        screen.blit(stringToSurface(label, Math.min(columns, label.length), 1), 0, 0);
+      }
       return model.focus.active === 'palette' && model.palette !== undefined
         ? drawDebugPalette(activeContext, screen, model.palette) : screen;
     },
@@ -1837,7 +1885,7 @@ export function createCosmosRuntime(
 
 export function createDeskApp(
   ctx: BijouContext, engine: DeskEngine, readHistory: ReadHistory = async () => ({ status: 'missing' }),
-  agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0, readChat: () => Promise<RecordSnapshot> = async () => ({ status: 'missing' }), readPaste?: ReadPaste, ambient?: AmbientPort, openJim?: OpenEditor, typingPort?: TypingPort,
+  agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0, readChat: () => Promise<RecordSnapshot> = async () => ({ status: 'missing' }), readPaste?: ReadPaste, ambient?: AmbientPort, openJim?: OpenEditor, typingPort?: TypingPort, dictation?: Dictation,
 ): App<Model, Message> {
-  return createCosmosRuntime(ctx, engine, readHistory, agents, flybys, speech, bunnySeed, readChat, readPaste, ambient, openJim, typingPort);
+  return createCosmosRuntime(ctx, engine, readHistory, agents, flybys, speech, bunnySeed, readChat, readPaste, ambient, openJim, typingPort, dictation);
 }

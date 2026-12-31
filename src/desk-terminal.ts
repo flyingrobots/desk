@@ -1,5 +1,6 @@
 import { openJim } from './node-jim.js';
 import { openTyping } from './node-typing.js';
+import { openDictation } from './node-dictation.js';
 import { randomInt } from 'node:crypto';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { createEventBus, run } from '@flyingrobots/bijou-tui';
@@ -65,6 +66,7 @@ export async function runDesk(emitTick: TickArtifactSink): Promise<void> {
   let ambient: AmbientPort | undefined;
   let typing: Awaited<ReturnType<typeof openTyping>>;
   const interactive = base.mode === 'interactive';
+  const dictation = interactive && process.platform === 'darwin' ? openDictation() : undefined;
   if (interactive) base.io.write('\x1b[>1u\x1b[>4;1m');
   await runDeskLifecycle(
     (ports) => run(createDeskApplication(ctx, ports), { ctx, mouse: true, mouseMode: 'drag' }),
@@ -81,6 +83,7 @@ export async function runDesk(emitTick: TickArtifactSink): Promise<void> {
       if (signal.aborted) typing?.stop();
       return {
         ...(typing ? { typing } : {}),
+        ...(dictation ? { dictation } : {}),
         engine,
         readHistory: readParleyHistory,
         agents,
@@ -95,6 +98,7 @@ export async function runDesk(emitTick: TickArtifactSink): Promise<void> {
     },
     () => {
       typing?.stop();
+      dictation?.cancel();
       ambient?.stop();
       pasteBus.dispose();
       engine?.dispose();

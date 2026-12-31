@@ -65,6 +65,29 @@ To use LM Studio, start its local server and load a model. You can include CLI a
 
 _Listing 2. Example local LM Studio Kitten profile in `~/.config/desk/agents.json`._
 
+## Dictate an editable message on macOS
+
+Run Desk on the Mac with the microphone. A remote terminal uses the microphone on the machine running Desk. In the main workspace with the project drawer closed, press **Ctrl+D**. Wait for the input meter at the top before speaking.
+
+```text
+● MIC ▰▰▰▰▰▱▱▱▱▱  Ctrl+D finish · Esc cancel
+```
+
+Press **Ctrl+D** again to finish, or **Esc** to discard the recording. Capture stops automatically after 30 seconds. Review the text inserted at the cursor, edit names or add an `@mention`, then press **Enter** to send. Desk processes audio in memory on the local machine. The resulting text follows ordinary draft and chat history rules.
+
+Choose **F2 → Display → Dictate · Ctrl+D** to switch between Parakeet (default) and Whisper for the session. The listener loads the selected model on first use and can reuse it for three minutes after recognition.
+
+### Install the optional listener
+
+Use the source checkout on an Apple Silicon Mac with CMake, the Rust toolchain and the regular Desk dependencies installed. From the repository root run `cargo build --manifest-path rust/listen/Cargo.toml --locked --release` and `npm run build:ui`. Download the files for the engine you intend to use.
+
+- Put `encoder-model.int8.onnx`, `decoder_joint-model.int8.onnx`, `nemo128.onnx` and `vocab.txt` from [Parakeet v3 ONNX](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/tree/main) in `target/dictation/parakeet/`.
+- Put [Whisper base English](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-base.en.bin) in `target/dictation/ggml-base.en.bin`.
+
+These files live in ignored build directories. Reinstall them if you clear those directories. Start Desk again after rebuilding.
+
+For a manual Parakeet check, run `node scripts/check-dictation.mjs` on the microphone host. Speak after the countdown. The check reports the input peak and whether it recognized speech, without printing the words. If the meter stays flat, check the selected input under macOS Sound and microphone access for the terminal under Privacy & Security. Repeat the check after granting access.
+
 ## Shared chat and speech
 
 Desk coordinates group chat through an epoch-guarded floor controller in [src/group-chat.ts](../../../src/group-chat.ts); group chat is always active whenever one or more agents are configured in the room. Human messages wait 1,500 ms before floor evaluation so rapid-fire messages bundle together, or 300 ms when you `@mention` a configured agent. Submitting a new human message increments the room epoch and immediately cancels any pending debounce, bidding, typing jitter, in-flight generation, or active speech, dropping stale bot replies.

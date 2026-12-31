@@ -9,6 +9,7 @@ import type { ReadPaste } from '../ui/terminal-keys.js';
 import type { BrailleMesh } from '../ui/torus-knot.js';
 
 export interface DeskSession {
+  readonly dictation?: import('../dictation.js').Dictation;
   readonly typing?: import('../typing.js').TypingPort;
   readonly engine: DeskEngine;
   readonly readHistory?: ReadHistory;
