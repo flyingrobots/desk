@@ -260,7 +260,7 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
     if (output !== '') {
       const text = output;
       output = '';
-      emit({ type: 'agent.output', text, live });
+      emit({ type: 'agent.output', text, live, replyDelta: live });
       live = '';
     }
   }

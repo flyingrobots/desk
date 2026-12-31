@@ -3,7 +3,8 @@ import type { Collaboration, ProjectState } from './project.js';
 import { avatarButtons, drawProject, initialProject, paintButtons, projectRows, type ProjectPanel } from './ui/project-drawer.js';
 import { isToolCommand, TOOL_HELP } from './pure-tool-protocol.js';
 import type { ReadPaste } from './ui/terminal-keys.js';
-import { plainSpeech } from './agent-reply.js';
+import { signReply } from './agent-persona.js';
+import { previewReply, SentenceQueue } from './agent-reply.js';
 import { createRecordListBlock, type RecordSnapshot } from './blocks/record-list.js';
 import { chatDrawerSize, paintChatControl } from './ui/chat-drawer.js';
 import { agentColor } from './ui/agent-colors.js';
@@ -21,7 +22,7 @@ import {
   type AgentEvent, type AgentProfile, type AgentRun, type Agents,
 } from './agents.js';
 import {
-  createSeededRandom, GroupChatRoom, normalizeHumanInput, VirtualScheduler,
+  GroupChatRoom, normalizeHumanInput, VirtualScheduler,
   type GeneratedReply, type RoomAgentPort, type RoomMessage,
 } from './group-chat.js';
 import type { AmbientPort } from './node-ambient.js';
@@ -174,13 +175,33 @@ export function createCosmosRuntime(
   let audioSuspended = false;
   let activeToolGeneration = 0;
   let nextSpeechId = 0;
+  let rawReply = '';
+  let narration: SentenceQueue | undefined;
+
+  function interruptSpeech(): void {
+    speechLifetime.abort();
+    speechLifetime = new AbortController();
+  }
+
+  function startNarration(model: Model, speaker: string): SentenceQueue | undefined {
+    const engine = model.settings.speechEngine;
+    const service = speechService;
+    if (model.mic || audioSuspended || !engine || !service) return undefined;
+    const id = ++nextSpeechId;
+    const signal = speechLifetime.signal;
+    const voice = agents?.profiles.find(profile => profile.id === speaker)?.voice;
+    return new SentenceQueue(id, signal, (text, fraction) => service.speak(
+      'desk-' + speaker, text, engine, signal,
+      (level, progress) => roomEmit?.({ type: 'speech.level', id, level, progress: progress === undefined ? undefined : fraction(progress) }),
+      text => roomEmit?.({ type: 'speech.caption', id, text }), voice,
+    ));
+  }
   let activeToolAgent: ReturnType<Agents['start']> | undefined;
   const buttonAgents = agents?.profiles.length ? agents.profiles.slice(0, 3).map((p) => p.id) : undefined;
 
   const sounds = typingPort && typingSounds(typingPort);
   let recordingId = 0;
   const roomScheduler = new VirtualScheduler();
-  const roomRandom = createSeededRandom(bunnySeed);
   let roomEmit: ((msg: Message) => void) | undefined;
   let inUpdate = false;
   const emitFromRoom = (msg: Message): void => {
@@ -366,11 +387,7 @@ export function createCosmosRuntime(
   const room = new GroupChatRoom({
     agents: () => roomAgents,
     scheduler: roomScheduler,
-    random: roomRandom,
     callbacks: {
-      onEvaluationStarted() {
-        // Keep burstWindowOpen open through bidding and typing jitter so rapid human follow-ups bundle cleanly.
-      },
       onRoundSettled() {
         resetBurstState();
       },
@@ -422,8 +439,7 @@ export function createCosmosRuntime(
     room.stop();
     resetBurstState();
     presentedReplies.clear();
-    speechLifetime.abort();
-    speechLifetime = new AbortController();
+    interruptSpeech();
     return [{
       ...model,
       typingAgent: undefined,
@@ -626,8 +642,7 @@ export function createCosmosRuntime(
       resetBurstState();
       presentedReplies.clear();
       if (model.flash?.speechId !== undefined) {
-        speechLifetime.abort();
-        speechLifetime = new AbortController();
+        interruptSpeech();
       }
       if (clearDraft && model.editorLayer !== undefined) input.remove(model.editorLayer);
       const launch: Cmd<Message> = (emit) => {
@@ -688,9 +703,8 @@ export function createCosmosRuntime(
     activeToolGeneration += 1;
     activeToolAgent?.dispose();
     activeToolAgent = undefined;
-    if (model.flash?.speechId !== undefined) {
-      speechLifetime.abort();
-      speechLifetime = new AbortController();
+    if (model.flash?.speechId !== undefined || narration) {
+      interruptSpeech();
     }
 
     const cmd: Cmd<Message> = () => {
@@ -775,19 +789,17 @@ export function createCosmosRuntime(
       duration: readingSeconds(response),
     } : undefined;
     const engineName = model.settings.speechEngine;
-    const service = speechService;
-    const speechId = ++nextSpeechId;
+    const stream = toolRun ? undefined : narration;
+    if (!toolRun) narration = undefined;
+    const queue = flash && (stream ?? startNarration(model, speakerId));
+    const speechId = queue?.id;
     const commands: Cmd<Message>[] = [];
-    const speechCmdLaunched = !model.mic && !audioSuspended && flash !== undefined && engineName !== undefined && service !== undefined;
+    const speechCmdLaunched = queue !== undefined && !queue.signal.aborted;
     if (speechCmdLaunched) {
       commands.push((emit) => {
-        void service.speak(`desk-${speakerId}`, plainSpeech(msg.spoken ?? response), engineName, speechLifetime.signal,
-          (level, progress) => emit({ type: 'speech.level', id: speechId, level, progress }),
-          (text) => emit({ type: 'speech.caption', id: speechId, text }),
-          agents?.profiles.find((profile) => profile.id === speakerId)?.voice,
-        ).then(
-          () => emit({ type: 'speech.done', id: speechId }),
-          () => emit({ type: 'speech.done', id: speechId, error: `${engineName} playback failed · F2 to change voice` }),
+        void queue.finish(response, msg.spoken).then(
+          () => emit({ type: 'speech.done', id: queue.id }),
+          () => emit({ type: 'speech.done', id: queue.id, error: `${engineName} playback failed · F2 to change voice` }),
         );
         return undefined;
       });
@@ -932,7 +944,13 @@ export function createCosmosRuntime(
         : !model.studio.spec.visible && model.focus.active === 'main' && model.editorLayer === undefined && view === 'workspace'
           ? focusView(model.focus, 'studio') : model.focus,
       project: { ...model.project, streams },
-      flash: flash === undefined ? model.flash : { ...flash, ...(speechCmdLaunched ? { speechId, voice: engineName } : {}) },
+      flash: flash === undefined ? model.flash : {
+        ...flash,
+        ...(speechCmdLaunched && speechId !== undefined && engineName ? {
+          speechId, voice: engineName,
+          ...(stream && model.flash?.caption ? { caption: model.flash.caption } : {}),
+        } : {}),
+      },
       reactionAge: toolRun || msg.error !== undefined || (flash !== undefined && !speechCmdLaunched) ? 0 : undefined,
       agentRun: {
         id: speakerId,
@@ -1089,8 +1107,7 @@ export function createCosmosRuntime(
         && !model.project.saving && !model.project.compose && !model.project.open
         && (model.focus.active === 'main' || model.focus.active === 'chat')) {
         const id = ++recordingId;
-        speechLifetime.abort();
-        speechLifetime = new AbortController();
+        interruptSpeech();
         if (model.settings.ambientMusic) ambient?.setParams({ masterGain: 0 });
         dictation.start(model.settings.recognizer, event => roomEmit?.({ type: 'dictation', id, event }),
           model.autoSend && !model.reviewDraft);
@@ -1098,8 +1115,7 @@ export function createCosmosRuntime(
       }
       if (msg.type === 'cosmos.suspend') {
         audioSuspended = true;
-        speechLifetime.abort();
-        speechLifetime = new AbortController();
+        interruptSpeech();
         ambient?.stop();
         const studio = model.studio.customTrackPlaying ? clearCustomTrack(model.studio) : model.studio;
         const flash = model.flash?.speechId === undefined
@@ -1322,9 +1338,10 @@ export function createCosmosRuntime(
       }
       if (msg.type === 'floor.agent.started') {
         if (msg.epoch !== room.epoch) return [model, []];
+        rawReply = '';
+        narration = undefined;
         if (model.flash?.speechId !== undefined) {
-          speechLifetime.abort();
-          speechLifetime = new AbortController();
+          interruptSpeech();
         }
         return [{
           ...model,
@@ -1345,18 +1362,52 @@ export function createCosmosRuntime(
         if (!model.mic && !msg.event.replace && !msg.event.toolProgress && model.settings.typing) {
           sounds?.reply(run.id, msg.event.text, model.settings.typing, model.studio.mix?.rootMidi);
         }
+        let flash = model.flash;
+        if (msg.event.replace || msg.event.toolProgress) {
+          rawReply = '';
+          if (narration) interruptSpeech();
+          narration = undefined;
+          flash = undefined;
+        } else {
+          const delta = msg.event.replyDelta ?? msg.event.text;
+          rawReply += delta.slice(0, AGENT_OUTPUT_LIMIT - rawReply.length);
+          const preview = previewReply(rawReply);
+          if (preview) {
+            narration ??= startNarration(model, run.id);
+            const display = run.id === 'grok'
+              ? signReply(run.id, preview).replace(/\nGrok out\.$/u, '') : preview;
+            const clean = sanitizePlainTerminalText(display, { preserveNewlines: true });
+            narration?.append(clean);
+            flash = {
+              text: '[AI] ' + run.id + '\n' + clean,
+              reply: true, age: 0, duration: readingSeconds(display),
+              ...(narration && !narration.signal.aborted && model.settings.speechEngine ? {
+                speechId: narration.id, voice: model.settings.speechEngine,
+                progress: model.flash?.progress,
+                ...(model.flash?.caption ? { caption: model.flash.caption } : {}),
+              } : {}),
+            };
+          }
+        }
         const output = (msg.event.replace ? msg.event.text : run.output + msg.event.text).slice(-AGENT_OUTPUT_LIMIT);
         const streams = new Map(model.project.streams);
         const prior = streams.get(run.id) ?? '';
         streams.set(run.id, (prior + (msg.event.replace ? '\n' : '') + (msg.event.live ?? msg.event.text)).slice(-AGENT_OUTPUT_LIMIT));
         const project = { ...model.project, streams };
         return [
-          { ...model, project, agentRun: { ...run, output, toolProgress: msg.event.toolProgress ? msg.event.text : undefined } },
+          { ...model, flash, project, agentRun: { ...run, output, toolProgress: msg.event.toolProgress ? msg.event.text : undefined } },
           project.open && msg.event.toolProgress ? [refreshProject()] : [],
         ];
       }
       if (msg.type === 'floor.agent.ended') {
         if (msg.epoch !== room.epoch) return [model, []];
+        if (msg.event.declined || msg.event.error !== undefined || !msg.event.response?.trim()) {
+          if (narration) {
+            interruptSpeech();
+            narration = undefined;
+          }
+          model = { ...model, flash: undefined, speechLevel: undefined };
+        }
         if (msg.event.declined) {
           room.setBotDebounceHold(false);
           return [{
@@ -1817,11 +1868,11 @@ export function createCosmosRuntime(
         const composerRows = model.composerProgress > 0 ? 3 : 0;
         const flash = model.flash;
         const endRow = Math.max(replyTop, chatSize.visible > 0 ? chatSize.top : rows - (replyTop > 0 ? composerRows + 1 : 0));
-        if (flash.speechId === undefined) {
+        if (flash.speechId === undefined || flash.caption === undefined) {
           drawPromptFlash(activeContext, workspace, flash.text, flash.age, replyTop, endRow,
             flash.progress ?? (flash.reply ? flash.age / Math.max(1, (flash.duration ?? PROMPT_FLASH_SECONDS) - 1) : undefined),
             flash.duration, flash.reply ? agentColor(model.agentRun?.id) : undefined, flash.reply === true);
-        } else if (flash.caption !== undefined) {
+        } else {
           const progress = flash.progress ?? flash.age / readingSeconds(flash.caption);
           drawPromptFlash(activeContext, workspace, flash.text, 0, replyTop, endRow, progress, undefined, agentColor(model.agentRun?.id), true);
         }

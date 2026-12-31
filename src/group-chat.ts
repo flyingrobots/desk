@@ -9,8 +9,7 @@ export const BID_ESCALATION_PER_BOT_TURN = 1.5;
 export const RECENCY_PENALTY = 2;
 export const RECENCY_TURNS = 2;
 export const RECENT_WINDOW_SIZE = 15;
-export const TYPING_JITTER_MIN_MS = 800;
-export const TYPING_JITTER_MAX_MS = 2500;
+export const BID_DEADLINE_MS = 1000;
 
 export interface RoomSender {
   readonly id: string;
@@ -73,7 +72,6 @@ export interface GroupChatCallbacks {
 export interface GroupChatRoomOptions {
   readonly agents: () => readonly RoomAgentPort[];
   readonly scheduler: SchedulerPort;
-  readonly random: RandomPort;
   readonly callbacks?: GroupChatCallbacks | undefined;
   readonly initialHistory?: readonly RoomMessage[] | undefined;
 }
@@ -546,7 +544,6 @@ export function selectBidder(
 export class GroupChatRoom {
   private readonly getAgents: () => readonly RoomAgentPort[];
   private readonly scheduler: SchedulerPort;
-  private readonly random: RandomPort;
   private readonly callbacks: GroupChatCallbacks | undefined;
   private readonly historyList: RoomMessage[];
   private currentEpoch = 0;
@@ -558,12 +555,11 @@ export class GroupChatRoom {
   private botDebounceHeld = false;
   private heldBotDebounceEpoch: number | null = null;
   private readonly attemptedInCurrentBurst = new Set<string>();
-  private phase: 'idle' | 'debouncing' | 'evaluating' | 'typing' | 'generating' = 'idle';
+  private phase: 'idle' | 'debouncing' | 'evaluating' | 'generating' = 'idle';
 
   constructor(options: GroupChatRoomOptions) {
     this.getAgents = options.agents;
     this.scheduler = options.scheduler;
-    this.random = options.random;
     this.callbacks = options.callbacks;
     this.historyList = options.initialHistory ? [...options.initialHistory] : [];
     let trailingBots = 0;
@@ -651,7 +647,7 @@ export class GroupChatRoom {
     }
     this.historyList.push(msg);
 
-    // 1. Cancel any pending debounce, routing/bidding, typing jitter, or in-flight generation.
+    // 1. Cancel any pending debounce, routing/bidding, or in-flight generation.
     this.currentEpoch += 1;
     if (msg.sender.isHuman) {
       this.botDebounceHeld = false;
@@ -781,19 +777,31 @@ export class GroupChatRoom {
     signal: AbortSignal,
     expectedEpoch: number,
   ): Promise<string[]> {
-    const bids = await Promise.all(
-      roomAgents.map(async (agent): Promise<FloorBid> => {
+    const pending = new Set(roomAgents.map((_, index) => index));
+    const bids: FloorBid[] = roomAgents.map(() => ({ pass: true, score: 0 }));
+    const round = new AbortController();
+    await new Promise<void>((resolve) => {
+      const finish = (): void => {
+        timer.cancel();
+        signal.removeEventListener('abort', finish);
+        round.abort();
+        resolve();
+      };
+      const timer = this.scheduler.setTimer(BID_DEADLINE_MS, finish);
+      signal.addEventListener('abort', finish, { once: true });
+      roomAgents.forEach(async (agent, index) => {
+        let bid: FloorBid;
         try {
-          return await agent.bid(window, signal);
+          bid = await agent.bid(window, round.signal);
         } catch (error) {
-          return {
-            pass: true,
-            score: 0,
-            error: error instanceof Error ? error.message : 'Bid request failed.',
-          };
+          bid = { pass: true, score: 0, error: error instanceof Error ? error.message : 'Bid request failed.' };
         }
-      }),
-    );
+        if (round.signal.aborted) return;
+        bids[index] = bid;
+        pending.delete(index);
+        if (!pending.size) finish();
+      });
+    });
 
     if (signal.aborted || this.currentEpoch !== expectedEpoch) return [];
 
@@ -809,12 +817,17 @@ export class GroupChatRoom {
       this.callbacks?.onBidFailures?.(failures);
     }
 
-    return selectBidder(
+    const winners = selectBidder(
       roomAgents.map((agent) => agent.id),
       bids,
       window,
       this.botTurnCount,
     );
+    if (!winners.length && window.at(-1)?.sender.isHuman) {
+      const fallback = roomAgents.find((_, index) => pending.has(index));
+      if (fallback) return [fallback.id];
+    }
+    return winners;
   }
 
   private async generateAndPost(
@@ -823,23 +836,10 @@ export class GroupChatRoom {
     signal: AbortSignal,
     isMentioned: boolean,
   ): Promise<void> {
-    // 1. Human-like typing jitter (abortable if someone else speaks).
-    this.phase = 'typing';
+    this.phase = 'generating';
     this.typingAgentId = agent.id;
     this.callbacks?.onTypingIndicator?.(agent.id, true);
-    const jitterMs = this.random.intInclusive(TYPING_JITTER_MIN_MS, TYPING_JITTER_MAX_MS);
-    await this.scheduler.sleep(jitterMs, signal);
-
-    if (signal.aborted || this.currentEpoch !== expectedEpoch) {
-      if (this.currentEpoch === expectedEpoch && this.typingAgentId === agent.id) {
-        this.typingAgentId = null;
-        this.callbacks?.onTypingIndicator?.(agent.id, false);
-      }
-      return;
-    }
-
-    // 2. Generate reply (abortable mid-stream).
-    this.phase = 'generating';
+    if (signal.aborted || this.currentEpoch !== expectedEpoch) return;
     const historySnapshot = this.historyList.slice();
     let reply: GeneratedReply | null = null;
     try {
@@ -859,7 +859,7 @@ export class GroupChatRoom {
       }
     }
 
-    // 3. Atomic commit guard: drop reply if room moved on during generation.
+    // Atomic commit guard: drop reply if room moved on during generation.
     if (signal.aborted || this.currentEpoch !== expectedEpoch) {
       return;
     }

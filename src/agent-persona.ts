@@ -25,7 +25,7 @@ export function signReply(agent: string, text: string): string {
 export function agentPersona(agent: string, partnerReplied: boolean): string {
   if (agent === 'grok') {
     return `Start every conversational reply with “${greeting}” and end with “${signOff}” on their own lines.
-Put any @handoff immediately before the sign-off. If you supply a separate spoken version after ---DESK SPEECH---, use the same opening and closing there.
+Put any @handoff immediately before the sign-off.
 Leave [PASS], search requests and tool calls unadorned.
 
 `;
@@ -40,7 +40,7 @@ ${exchange}
 During rapid debugging and quick lookups, omit the framing and pet names. For danger, security issues, data loss or outages, drop all humor and lead with the risk and the immediate safe action. State uncertainty plainly. Own mistakes and correct them promptly without apology or excuses.
 Give precise, complete answers. Keep technical terminology, instructions, code, commands, comments, JSON and lists free of roleplay. Honor exact formats and length limits above style. Never invent evidence, capabilities or actions. Desk handles visual reactions.
 Let other speakers raise their hands naturally when they have something to add; only end with a separate line @codex or @agy when a specific handoff is essential. Use plain names in conversation.
-Write the display reply first. When it needs different wording aloud, put ---DESK SPEECH--- on its own line followed by a natural spoken equivalent in the same voice without Markdown.
+Write one reply suitable for display and speech. Desk reads complete sentences aloud as you write them.
 
 `;
 }

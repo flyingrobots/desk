@@ -15,3 +15,53 @@ export function plainSpeech(text: string): string {
     .replace(/^[ \t]*(?:#{1,6}\s+|>\s*|[-*+]\s+)/gmu, '')
     .replace(/(`+|\*{1,3}|_{1,3}|~~)([^\n]+?)\1/gu, '$2');
 }
+
+// Only the conversational prefix can be presented before final validation.
+export function previewReply(raw: string): string {
+  const text = raw.trimStart();
+  const controls = ['DESK_', '[PASS]', '<think>'];
+  if (controls.some(token => token.startsWith(text) || text.startsWith(token))) return '';
+  return text.split(/^[ \t]*(?:---DESK SPEECH---|\x60{3}desk-studio)/mu, 1)[0]?.trimEnd() ?? '';
+}
+
+export class SentenceQueue {
+  private tail = Promise.resolve();
+  private queued = '';
+  private length = 0;
+  private failed = false;
+
+  constructor(
+    readonly id: number,
+    readonly signal: AbortSignal,
+    private readonly speak: (text: string, fraction: (progress: number) => number) => Promise<void>,
+  ) {}
+
+  append(display: string, final = false): void {
+    this.length = display.length;
+    if (!display.startsWith(this.queued)) return;
+    const start = this.queued.length;
+    const rest = display.slice(start);
+    const part = final ? rest : /^[\s\S]*[.!?…。！？]["”’)*_\x60]*(?=\s|$)/u.exec(rest)?.[0];
+    if (!part) return;
+    // Keep offsets in display text so Markdown removal cannot shift later sentences.
+    this.queued += part;
+    const text = plainSpeech(part).trim();
+    if (!text) return;
+    this.tail = this.tail.then(async () => {
+      if (this.signal.aborted || this.failed) return;
+      try {
+        await this.speak(text, progress => (start + progress * part.length) / Math.max(1, this.length));
+      } catch {
+        this.failed = true;
+      }
+    });
+  }
+
+  finish(display: string, spoken?: string): Promise<void> {
+    if (!this.queued) return this.speak(plainSpeech(spoken ?? display), progress => progress);
+    this.append(display, true);
+    return this.tail.then(() => {
+      if (this.failed) throw new Error('Speech playback failed');
+    });
+  }
+}
