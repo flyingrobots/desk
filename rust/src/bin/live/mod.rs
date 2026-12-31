@@ -48,7 +48,7 @@ impl Voice {
     // Fixed-size stdin packet from node-typing.ts. Only musical parameters cross the pipe.
     fn new([midi, patch, pan, gain, millis]: [u8; 5]) -> Self {
         let hz = 440.0 * ((f64::from(midi.min(108)) - 69.0) / 12.0).exp2();
-        let volume = f64::from(gain.min(100)) * 0.00045;
+        let volume = f64::from(gain.min(100)) * 0.0036;
         let right = f64::from(pan.min(200)) / 200.0;
         Self {
             age: 0.0,
@@ -73,7 +73,7 @@ impl Voice {
             1 => phase.sin() + 0.36 * (2.71 * phase).sin(),
             2 => (phase.sin() + 0.45 * (3.0 * phase).sin()) * decay,
             3 => (phase + 1.4 * (2.0 * phase).sin() * decay).sin(),
-            4 => (phase * (1.0 - u * 0.4)).sin() * decay.powi(5),
+            4 => 1.3 * (phase * (1.0 - u * 0.4)).sin() * decay.powi(2),
             5 => phase.sin() * u.powi(3),
             _ => phase.sin() + 0.28 * (2.01 * phase).sin() * decay,
         };
@@ -124,6 +124,14 @@ impl Mix {
                 frame.right += old.left * 0.06;
             }
         }
+        // Link the channels to preserve panning. Leave ordinary notes untouched
+        // and compress peaks above half scale before feeding the reflections.
+        let peak = frame.left.abs().max(frame.right.abs());
+        if peak > 0.5 {
+            let scale = (0.5 + 0.5 * (2.0 * peak - 1.0).tanh()) / peak;
+            frame.left *= scale;
+            frame.right *= scale;
+        }
         for line in &mut self.reflections {
             line.push_back(frame);
         }
@@ -134,6 +142,23 @@ impl Mix {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_typing_has_an_audible_attack_even_during_fast_input() {
+        // Fast typing at the 40% default sends 18% gain and an 80 ms envelope.
+        for patch in 0..=5 {
+            let mut mix = Mix::new();
+            mix.strike(Voice::new([
+                if patch == 4 { 50 } else { 62 },
+                patch,
+                100,
+                18,
+                80,
+            ]));
+            let peak = (0..3528).map(|_| mix.next().left.abs()).fold(0.0, f64::max);
+            assert!(peak >= 0.035, "patch {patch} peak {peak}");
+        }
+    }
 
     #[test]
     fn saturated_input_stays_below_full_scale() {
