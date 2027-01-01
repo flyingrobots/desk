@@ -4,6 +4,8 @@ Desk needs one authoritative path from entering Cosmos to leaving it. Start with
 
 This is a **local migration proposal**, dated 2026-12-31. The baseline is local main `90bec05`. The prototype at `e956650` is seven commits ahead and contains extra input and audio paths. The paused interjection edits are excluded. No behavior changes with this plan.
 
+See the [WARP runtime design](../docs/topics/workspace/warp-runtime.md) for the nine host systems, their state diagrams and cutover checks.
+
 ## What runs today
 
 Read the [chat design](warp-chat.md), [host inventory](warp-host.md) and [playback traces](warp-playback.md) for evidence. The table classifies authority over the user-visible operation. A Rust crate, a separate experiment or a later activity receipt alone cannot establish that authority. References use baseline lines unless marked prototype.
