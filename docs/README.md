@@ -17,6 +17,8 @@ _Table 1. Desk guides cover everyday use, project history and development._
 
 Use the [Echo System Design Pack](topics/development/echo-system-design-pack.md) to design a new system. For Desk, start with [session ownership](topics/workspace/session-lifecycle.md), [runtime systems](topics/workspace/warp-runtime.md), [external effects and rewind](topics/workspace/external-effects.md) and [Ambyte lawpacks](topics/sdk-and-lawpacks/warp-lawpacks.md).
 
+See the [Music Studio proposal](topics/workspace/music-studio.md) for the arrangement graph, editable F8 workspace and live performance design.
+
 The [RFCs and decisions](rfcs/) explain the design and include proposals that may still be under discussion. For project storage, read the [Ambyte project files proposal](rfcs/0011-ambyte-project-files.md) and its [acceptance decision](rfcs/adr-ambyte-project-files.md). For interactive patch review and the Gate G3 evidence transfer to Axio, read [RFC 0020 · Interactive Patches](rfcs/0020-interactive-patches.md) and the [RFC 0020 Gate G3 transfer manifest](rfcs/0020-g3-transfer-manifest.md).
 
 ## Colophon
