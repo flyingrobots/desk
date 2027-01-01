@@ -25,6 +25,13 @@ tui: wasm audio
 preview: window
     @RUNE_PERF_WARN="${RUNE_PERF_WARN:-0}" ./target/desk-rune --offline
 
+# Explore the offline Echo room transcript with Left, Right and F4
+[group('development')]
+chat-replay: window
+    @make -C experiments/group-chat-graph-model pkg/group_chat_kernel_bg.wasm
+    @test -f experiments/group-chat-graph-model/pkg/group_chat_kernel.js || bash experiments/group-chat-graph-model/build.sh
+    @DESK_CHAT_REPLAY=1 RUNE_PERF_WARN=0 ./target/desk-rune --offline
+
 # Check the native toolchain and report optional capture support
 [group('development')]
 doctor: _tools _check-rune

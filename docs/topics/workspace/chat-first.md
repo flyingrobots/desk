@@ -1,0 +1,88 @@
+# Chat as the default workspace
+
+**Delivery plan · proposed behavior.** Start here for the next Desk UI work. The [current workspace](README.md) still opens Cosmos. Extend the [UI graph](ui-state-machine.md) and [conversation history](conversation-history.md) together.
+
+## Try the read-only prototype
+
+After `just setup`, run `just chat-replay` from the repository root. The first run builds the group-chat WebAssembly demo if missing. Run `bash experiments/group-chat-graph-model/build.sh` again after changing the kernel. The preview reads the wallet scenario, without launching agents, audio or the live room.
+
+Use Left and Right to seek through WARP history and F4 to flip between cells and native controls. Start at cut 19. Press Left four times to see the bids and pass, then Right once to see the lease holder. The transcript shows the latest lines that fit. The live composer, scrollback, expandable activity and presets below remain planned.
+
+## First minute
+
+Enter the room and type immediately. See who is present, who answered and why someone stayed silent. Keep the answer readable even when several agents are working. Open activity only when the outcome needs an explanation.
+
+```text
+ Desk / Project                  Chat ▾    Codex · Grok · Local
+ ──────────────────────────────────────────────────────────────
+                              You  Can both of you check this?
+                                   @codex  @grok
+
+ Grok     The second write can finish after the worker exits.
+          ▸ 2 files inspected · 1 failed test         [Changes]
+
+          ▸ Grok won the floor · Codex passed · Local warming
+ ──────────────────────────────────────────────────────────────
+ [＋]  Message the room…                         [Mic] [Send]
+```
+
+This example shows two explicit recipients. Expanding the floor line reveals the bid, pass and award in tick order. Selecting a pass shows its recorded reason or “No reason supplied”. A timeout, an unavailable model and a pass have different labels. The agent’s name opens its inspector. A private conversation requires a separate, visibly addressed thread and scoped read permissions.
+
+Use one centered reading column. On wide windows the activity drawer docks beside it. In narrow windows the drawer overlays the thread and restores focus on close. Leave the composer and Stop reachable during a reply. A long answer wraps naturally without a fixed-height card or a second click to read it.
+
+## One room, two independent choices
+
+| Preset | Main surface | Defaults for a new profile |
+| --- | --- | --- |
+| Chat | Transcript, compact roster and inline floor summary | Static, quiet, explicit send |
+| Lounge | Same transcript with animated presence and a visible ledger | Ambient background, typing feedback and speech |
+| Cosmos | Existing spatial scene with transcript overlay | Meshes, music and speech |
+
+Changing preset preserves explicit user overrides, active calls, draft, selection, scroll anchor, participants and room identity. Changing renderer with F4 preserves the preset. Neither operation grants microphone access, resubmits a prompt or restarts a worker. Respect reduced motion across both faces. Keep the title experience separate.
+
+```mermaid
+flowchart LR
+  I[Input or observed host event] --> R[WARP rewrite]
+  R --> U[Workspace revision]
+  U --> P[Preset and renderer]
+  U --> A[Anchor, focus and expanded turn IDs]
+  U --> T[Authorized room cut]
+  T --> M[Messages and public activity]
+  P --> B[Wesley blocks]
+  A --> B
+  M --> B
+  B --> J[Bijou cells]
+  B --> N[Rune controls]
+```
+
+Capture viewport geometry, key or pointer action, target ID and observed revision at ingress. Record preset, renderer, focus and anchor changes in the workspace. Store the anchor as a message ID and text offset so reflow can relocate it. Follow the tail only while already there. When reading earlier turns, show a count and a jump-to-latest action. Keep the anchor stable during streaming, resize and face changes.
+
+Only committed effect requests may reach ports. Record completion, refusal, timeout or cancellation against the request ID. Reject stale approvals. Replay renders historical results without opening links, running tools, playing speech or starting capture. A fork retains historical permissions but must obtain live authority for new effects under the [external effects contract](external-effects.md).
+
+## Component choices
+
+Reviewed all 21 [AI Elements patterns](https://ui.shadcn.com/docs/ai-elements) in both Base and Radix. The following are Desk design choices. Each row groups patterns that can share a Wesley block.
+
+| Inspiration | Desk block | Implementation direction |
+| --- | --- | --- |
+| [Chat](https://ui.shadcn.com/docs/ai-elements/base/chat), [Message](https://ui.shadcn.com/docs/ai-elements/base/message) | Thread and Turn | Bijou viewportSurface and markdown. Rune list rows with measured, selectable text. Keep the user prompt compact and give long answers the full text column. |
+| [Prompt Input](https://ui.shadcn.com/docs/ai-elements/base/prompt-input), [Suggestion](https://ui.shadcn.com/docs/ai-elements/base/suggestion) | Composer | Reuse TextEntry and button bindings. Suggestions fill an editable draft. Only a submit intent can send it. |
+| [Chain of Thought](https://ui.shadcn.com/docs/ai-elements/base/chain-of-thought), [Reasoning](https://ui.shadcn.com/docs/ai-elements/base/reasoning), [Subagent](https://ui.shadcn.com/docs/ai-elements/base/subagent) | Turn activity | Use progressiveDisclosureBlock and Rune Collapsible. Show public execution events and delegated results only. Never request private reasoning. |
+| [Plan](https://ui.shadcn.com/docs/ai-elements/base/plan), [Queue](https://ui.shadcn.com/docs/ai-elements/base/queue), [Task](https://ui.shadcn.com/docs/ai-elements/base/task) | Work list | Use badge, progressBar and Rune ListRow. Distinguish proposed steps, queued requests and observed work. No invented percentages. |
+| [Tool](https://ui.shadcn.com/docs/ai-elements/base/tool), [Confirmation](https://ui.shadcn.com/docs/ai-elements/base/confirmation) | Action request | Show target, scope and effect before approval. Use a Bijou modal and Rune action buttons. Bind approval to one pending request and revision. |
+| [Terminal](https://ui.shadcn.com/docs/ai-elements/base/terminal), [Stack Trace](https://ui.shadcn.com/docs/ai-elements/base/stack-trace), [Test Results](https://ui.shadcn.com/docs/ai-elements/base/test-results) | Result | Use a bounded viewport and expandable failures. Sanitize control sequences. Rune ansi-log is optional. Show exit status and omitted line count. |
+| [File Tree](https://ui.shadcn.com/docs/ai-elements/base/file-tree), [Checkpoint](https://ui.shadcn.com/docs/ai-elements/base/checkpoint) | Change set | Pair tree and renderDiff with Rune FileTree and diff. Select a file at the recorded tick. Preview a cut before explicitly branching. |
+| [Inline Citation](https://ui.shadcn.com/docs/ai-elements/base/inline-citation), [Sources](https://ui.shadcn.com/docs/ai-elements/base/sources) | Evidence | Number references in the text. Use inspectorDrawer and Rune link controls with keyboard access. Resolve against the turn’s captured sources. |
+| [Context](https://ui.shadcn.com/docs/ai-elements/base/context), [Model Selector](https://ui.shadcn.com/docs/ai-elements/base/model-selector) | Kitten inspector | Show the selected agent’s reported usage and available models. Use a meter and menus. Unknown usage stays unknown. Apply changes to future invocations. |
+
+The [block contract](../../../src/blocks/view.ts) and [Rune adapter](../../../packages/bijou-rune/src/blocks.rs) already cover labels, buttons, panels, inputs and meters. An input role currently paints a container. Keep composition and cursor ownership in the shared editor. Rune Kit exports Collapsible, ListRow and FileTree, but the adapter needs explicit lowering and action bindings before Desk can use them directly. Both Rust manifests disable Kit defaults. Measure the cost of optional Markdown, terminal and timeline features before enabling them. Start with shared text runs and existing controls.
+
+## Delivery order
+
+- [ ] **CHAT-01 · Room projection.** Map a verified room cut into ordered turns, roster and floor facts. Test two bidders, one pass, timeout, interruption and late completion. Compare headless and rendered IDs. The [current reader](../../../src/node-chat.ts) reverses JSONL records for browsing. Keep that browser for inspection and remove its authority over the live transcript.
+- [ ] **CHAT-02 · Read and reply.** Compose Thread, Turn and Composer in [the workspace](../../../src/desk-app.ts). Test an empty room, multiline paste, wide glyphs, long code, scrollback during streaming and one submission per Enter. Check both faces at 80×24 and a maximized window.
+- [ ] **CHAT-03 · Explain this turn.** Expand the inline floor summary into the ledger. Show participants even when nobody wins. Test keyboard and pointer navigation, a worker dying mid-turn and a rejected approval. A missing completion must stay visible.
+- [ ] **CHAT-04 · Make Chat the entry default.** Commit the preset on first entry. Restore on resume. Test Chat → Cosmos → Lounge → Chat during generation with an unsent draft, then F4 in each preset. Verify no duplicate worker, audio or message effects. Keep Chat usable without scene assets.
+- [ ] **CHAT-05 · Inspect and branch.** Add scoped context, source and file views, then checkpoint preview and fork. Test offline replay with zero live calls and private messages excluded from room readback.
+
+Ship the first four together as the default experience. Keep the existing entry path until those checks pass.
