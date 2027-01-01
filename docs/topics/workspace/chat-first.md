@@ -8,6 +8,12 @@ After `just setup`, run `just chat-replay` from the repository root. The first r
 
 Use Left and Right to seek through WARP history and F4 to flip between cells and native controls. Start at cut 19. Press Left four times to see the bids and pass, then Right once to see the lease holder. Click a portrait or press 1, 2 or 3. The first click fans out its layers. Subsequent clicks shift the palette and then morph the symbol. Each layer starts slightly later and settles after a damped bounce. The timing follows [Bairui Su’s Observable sketch](https://observablehq.com/d/f5b43aa4166d7dea). The preview derives offsets and palettes from the agent and click count for repeatable playback. Rune honors Reduce Motion. Bijou draws the outlines in Braille. The presentation graph retains the chosen form across seeks and F4. Floor labels follow the selected room cut. This offline scenario has no speech playback, so only explicit input triggers the animation. The transcript shows the latest lines that fit. The live composer, scrollback, expandable activity and presets below remain planned.
 
+### Parley Dial
+
+The three slices follow roster order clockwise from the top. A filled slice marks the author of the latest published message. The center lights for a human message and never opens the microphone. A thin rim in Rune or denser shading in Bijou marks the agent who holds the floor. These are replay cues. They do not measure audio.
+
+From cut 19, press Right three times for Local, five more for Codex and another five for Agy. Go backwards to retrace the sequence. Click a slice to flash it and shift that agent’s portrait without changing the room. The graphite finish and illuminated arcs take inspiration from [Paul Buffa’s chart](https://observablehq.com/@pstuffa/neumorphism-pie-chart).
+
 ## First minute
 
 Enter the room and type immediately. See who is present, who answered and why someone stayed silent. Keep the answer readable even when several agents are working. Open activity only when the outcome needs an explanation.

@@ -5,6 +5,7 @@ use bijou_rune::{Block, BlockRenderer};
 use rune::{El, ElementShader, ShaderSpec, Shape, canvas, el};
 
 thread_local! {
+    static DIAL: ShaderSpec = ShaderSpec::new(include_str!("dial.wgsl"));
     static PORTRAIT: ShaderSpec = ShaderSpec::new(include_str!("portrait.wgsl"));
     static FIELD: ShaderSpec = ShaderSpec::new(include_str!("contours.wgsl"));
 }
@@ -28,6 +29,39 @@ pub(super) fn widgets(scene: &Scene, pitch: [f32; 2], reduced: bool) -> El {
 
 fn graphics<const MOTION: bool>(block: &Block, [width, height]: [f32; 2]) -> Option<El> {
     match block.role.as_str() {
+        "dial" if (1..=8).contains(&block.palette.len()) => {
+            let [x, y, w, h] = block.bounds?;
+            let [holder, human, touches @ ..] = block.samples.as_slice() else {
+                return None;
+            };
+            let mut shader = DIAL.with(|spec| ElementShader::new(spec)).uniform_vec4([
+                block.palette.len() as f32,
+                block.value,
+                *holder,
+                *human,
+            ]);
+            for (color, touch) in block.palette.iter().zip(touches) {
+                shader = shader.uniform_color(ink(color)).uniform_vec4([
+                    if MOTION { *touch } else { 0. },
+                    0.,
+                    0.,
+                    0.,
+                ]);
+            }
+            let size = width.min(height);
+            Some(el().label(block.label.clone()).shader(shader).on_press(
+                move |state: &mut super::State, tx: &mut rune::Tx| {
+                    if let Some(at) = tx.press_point() {
+                        let col = x + w * (0.5 + (at.x - width * 0.5) / size) - 0.5;
+                        let row = y + h * (0.5 + (at.y - height * 0.5) / size) - 0.5;
+                        super::send(
+                            state,
+                            serde_json::json!({"type":"click","col":col,"row":row}),
+                        );
+                    }
+                },
+            ))
+        }
         "portrait" if block.points.len() == 10 => {
             let [from, _, dx, dy, half] = block.samples.as_slice() else {
                 return None;

@@ -132,3 +132,53 @@ test('ten contour layers fan from the prior offset, recolor, then morph and stop
   assert.equal(pose(1225)[9].x, 9 * pose(1225)[1].x);
   assert.equal(pose(1225)[9].y, 9 * pose(1225)[1].y);
 });
+
+test('dial follows the last published speaker in both directions, independent of floor leases', {
+  skip: !existsSync(kernel) && 'Build the group chat demo kernel first',
+}, async () => {
+  const { chatPreview } = await import('./chat-preview.mjs');
+  const app = chatPreview(initDefaultContext());
+  let [model] = app.init();
+  function dialAt(index) {
+    while (model.room.cut_index !== index) {
+      [model] = app.update({ type: 'key', key: model.room.cut_index < index ? 'right' : 'left' }, model);
+    }
+    const { root } = app.viewBlocks(model);
+    return root.children[0].children.flatMap(n => n.children).find(n => n.role === 'dial');
+  }
+  assert.equal(dialAt(19).label, 'Last · James');
+  assert.equal(dialAt(21).value, -1);
+  const local = dialAt(22);
+  assert.equal(local.value, 2);
+  assert.equal(local.label, 'Last · Local');
+  assert.equal(dialAt(27).value, 1);
+  assert.equal(dialAt(32).value, 0);
+  assert.deepEqual(dialAt(22), local);
+  assert.equal(dialAt(0).label, 'No messages');
+});
+
+test('dial hit targets follow seat order and leave the microphone and gaps inert', {
+  skip: !existsSync(kernel) && 'Build the group chat demo kernel first',
+}, async () => {
+  const { chatPreview } = await import('./chat-preview.mjs');
+  const attempts = [];
+  const app = chatPreview(initDefaultContext(), (id, cut) => attempts.push([id, cut]));
+  const [initial] = app.init();
+  for (const [columns, rows] of [[80, 24], [100, 34], [192, 60]]) {
+    const [model] = app.update({ type: 'resize', columns, rows }, initial);
+    const { root } = app.viewBlocks(model);
+    const ring = root.children[0].children.flatMap(n => n.children).find(n => n.role === 'dial');
+    const [left, top, width, height] = ring.box;
+    const click = (x, y) => app.update({
+      type: 'mouse', action: 'press', button: 'left',
+      col: left + (1 + x) * width / 2 - 0.5, row: top + (1 + y) * height / 2 - 0.5,
+    }, model);
+    assert.equal(click(0, 0)[0], model);
+    assert.equal(click(0, 0.6)[0], model);
+    for (const [x, y] of [[0, -0.6], [0.52, 0.3], [-0.52, 0.3]]) {
+      const [clicked] = click(x, y);
+      assert.equal(clicked.room, model.room);
+    }
+    assert.deepEqual(attempts.splice(0), [['agy', 'w0@c19'], ['codex', 'w0@c19'], ['local', 'w0@c19']]);
+  }
+});
