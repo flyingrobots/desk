@@ -6,6 +6,8 @@ Give each [session](session-lifecycle.md) one authoritative workspace UI subgrap
 
 **Try this as a design test.** Press **i**, type a draft, place the cursor halfway through it and press **F2**. Settings takes focus. Press **Esc**. The same draft, selection and cursor return. Press **Esc** again. The composer closes and retains its draft. Only the next **Esc** can ask to return to the title, assuming the workspace is otherwise clear. Replaying those inputs without drawing a frame must produce the same result.
 
+The [Chat-first delivery plan](chat-first.md) applies this model to the default room, Lounge and Cosmos across both renderers.
+
 ## 1. Model independent dimensions
 
 The graph stores the base view, open surfaces, underlying focus, modal stack and input mode independently. Opening a drawer does not destroy the view beneath it. A modal temporarily captures input without replacing the underlying focus. This avoids enumerating every possible combination.
