@@ -4,6 +4,7 @@ import * as kernel from '../group-chat-graph-model/pkg/group_chat_kernel.js';
 import { settingsContext } from '../../dist/ui/settings.js';
 import { tick } from '@flyingrobots/bijou-tui';
 import { capture } from '../../dist/blocks/view.js';
+import { dialSeat } from '../../dist/ui/parley-dial.js';
 import { chatThread } from '../../dist/ui/chat-thread.js';
 
 const roomQuery = 0x4351_0001;
@@ -44,7 +45,15 @@ export function chatPreview(ctx, shift) {
       let id;
       if (event.type === 'mouse' && event.action === 'press' && event.button === 'left') {
         const { root } = this.viewBlocks(model);
-        id = root.children[0].children.flatMap(node => node.children).find(node => {
+        const controls = root.children[0].children.flatMap(node => node.children);
+        const ring = controls.find(node => node.role === 'dial');
+        if (ring) {
+          const [x, y, w, h] = ring.box;
+          const seats = model.room.participants.filter(p => p.role === 'agent');
+          const seat = dialSeat((event.col + 0.5 - x) * 2 / w - 1, (event.row + 0.5 - y) * 2 / h - 1, seats.length);
+          if (seat >= 0) id = seats[seat].participant_id;
+        }
+        id ??= controls.find(node => {
           if (node.role !== 'portrait') return false;
           const [x, y, w, h] = node.box;
           return event.col >= x && event.col < x + w && event.row >= y && event.row < y + h;
