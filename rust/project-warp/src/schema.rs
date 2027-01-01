@@ -39,6 +39,11 @@ pub const ECHO_WARP_ATOM_ADAPTER_COORDINATE: &str = "echo.warp.atom.echo-adapter
 pub const MAX_ATOM_BYTES: usize = 4096;
 /// Pinned `echo.warp@1.Edges` ceiling (`List<..., max=16>`).
 pub const MAX_OUTGOING_EDGES: usize = 16;
+/// Pinned maximum files per atomic disk projection manifest (`== MAX_OUTGOING_EDGES`).
+pub const MAX_PROJECTION_BATCH_FILES: usize = MAX_OUTGOING_EDGES;
+/// Pinned maximum aggregate payload bytes per atomic disk projection batch
+/// (`== BUDGET_CEILING_READ_BYTES`, `16 * 4096`).
+pub const MAX_PROJECTION_BATCH_BYTES: usize = 65_536;
 /// Pinned `graphReads.maxClosureDepth` ceiling (`4`).
 pub const MAX_CLOSURE_DEPTH: u64 = 4;
 /// Pinned `graphReads.maxClosureNodes` and `Closure.nodes` ceiling (`8`).
@@ -76,6 +81,10 @@ pub const TY_PROJECT_ROOT: &str = "desk/project/root";
 pub const TY_AGENT_ATTACHMENT: &str = "desk/project/agent_attachment";
 /// Node type tag for an immutable read-only projected file node.
 pub const TY_PROJECTED_FILE: &str = "desk/project/projected_file";
+/// Node type tag for a structural read-only disk projection manifest node (`<= 64` B header).
+pub const TY_PROJECTION_MANIFEST: &str = "desk/project/projection_manifest";
+/// Node type tag for the canonical CBOR projection manifest metadata table (`<= 4096` B).
+pub const TY_PROJECTION_MANIFEST_META: &str = "desk/project/projection_manifest_meta";
 /// Node type tag for an immutable canonical CBOR metadata node.
 pub const TY_ATTACHMENT_META: &str = "desk/project/attachment_meta";
 /// Node type tag for an immutable content-addressed payload atom node.
@@ -88,8 +97,12 @@ pub const TY_ATOM_RAW: &str = "desk/project/atom.raw.v1";
 
 /// Edge type connecting `ProjectRoot -> AgentAttachment`.
 pub const EDGE_HAS_ATTACHMENT: &str = "desk/project/has_attachment";
-/// Edge type connecting `ProjectRoot -> ProjectedFile`.
+/// Edge type connecting `ProjectRoot -> ProjectedFile` or `ProjectionManifest -> ProjectedFile`.
 pub const EDGE_HAS_PROJECTED_FILE: &str = "desk/project/has_projected_file";
+/// Edge type connecting `ProjectRoot -> ProjectionManifest` (at most one active edge per tick).
+pub const EDGE_HAS_MANIFEST: &str = "desk/project/has_manifest";
+/// Edge type connecting `ProjectionManifest(g) -> ProjectionManifest(g-1)` for manifest lineage.
+pub const EDGE_PREV_MANIFEST: &str = "desk/project/prev_manifest";
 /// Edge type connecting a revision node to its parent revision node (`Revision(n) -> Revision(n-1)`).
 pub const EDGE_PREV_REVISION: &str = "desk/project/prev_revision";
 /// Edge type connecting a revision node to its canonical CBOR `AttachmentMeta` node.
@@ -191,6 +204,8 @@ pub fn encode_project_readonly_footprint_law_cbor() -> Result<Vec<u8>, AtomError
             sorted_type_id_array(&[
                 EDGE_HAS_ATTACHMENT,
                 EDGE_HAS_PROJECTED_FILE,
+                EDGE_HAS_MANIFEST,
+                EDGE_PREV_MANIFEST,
                 EDGE_PREV_REVISION,
                 EDGE_HAS_META,
                 EDGE_HAS_PAYLOAD,
@@ -202,6 +217,8 @@ pub fn encode_project_readonly_footprint_law_cbor() -> Result<Vec<u8>, AtomError
                 TY_PROJECT_ROOT,
                 TY_AGENT_ATTACHMENT,
                 TY_PROJECTED_FILE,
+                TY_PROJECTION_MANIFEST,
+                TY_PROJECTION_MANIFEST_META,
                 TY_ATTACHMENT_META,
                 TY_ATTACHMENT_PAYLOAD,
             ]),

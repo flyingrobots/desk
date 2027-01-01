@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 blake3 = { version = "1.0", default-features = false }
+desk-host-confinement = { path = "../host-confinement" }
 echo-edict-canonical = { git = "https://github.com/flyingrobots/echo.git", rev = "845b53191fa487233b6e99f51af0c02551cdb06b", default-features = false }
 echo-wasm-abi = { git = "https://github.com/flyingrobots/echo.git", rev = "845b53191fa487233b6e99f51af0c02551cdb06b", default-features = false, features = ["std"] }
 warp-core = { git = "https://github.com/flyingrobots/echo.git", rev = "845b53191fa487233b6e99f51af0c02551cdb06b", default-features = false, features = ["trusted_runtime", "native_rule_bootstrap", "footprint_enforce_release"] }

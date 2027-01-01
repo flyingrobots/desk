@@ -13,7 +13,7 @@ import { evaluatePointerWitness } from "./pointer-witness.js";
 import { createDeck, precedingAward } from "./rewind.mjs";
 import { playTapeView } from "./tape-view.mjs";
 
-// Application `KernelPort::dispatch_intent` EINT operation IDs (matching `rust-kernel/src/protocol.rs`)
+// Application `KernelPort::dispatch_intent` EINT operation IDs (matching `rust/chat-kernel/src/protocol.rs`)
 const APP_OP_STEP_BATCH = 0x4341_0001;
 const APP_OP_FORK_FROM_CUT = 0x4341_0002;
 const APP_OP_SEEK_CUT = 0x4341_0003;
@@ -27,7 +27,7 @@ const APP_OP_REHEARSE_AWARD_RECONCILE = 0x4341_000e;
 const APP_OP_REHEARSE_AWARD_EXIT = 0x4341_000f;
 const APP_OP_REHEARSE_AWARD_INJECT_LIE = 0x4341_0010;
 
-// Application `KernelPort::observe` Query IDs (matching `rust-kernel/src/protocol.rs`)
+// Application `KernelPort::observe` Query IDs (matching `rust/chat-kernel/src/protocol.rs`)
 const QUERY_CHAT_ROOM = 0x4351_0001;
 const QUERY_CHAT_GRAPH = 0x4351_0002;
 const QUERY_CHAT_DECISION = 0x4351_0003;
@@ -660,8 +660,12 @@ function renderPointerWitnessAtDisplayPlayhead(playheadMs) {
   }
 
   const stageRect = wrap.getBoundingClientRect();
+  const escapedNodeId =
+    typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(String(focus.target_graph_node_id))
+      : String(focus.target_graph_node_id).replace(/["\\]/g, "\\$&");
   const targetNode = document.querySelector(
-    `#graph-svg g.graph-node[data-node-id="${focus.target_graph_node_id}"] rect.node-rect`
+    `#graph-svg g.graph-node[data-node-id="${escapedNodeId}"] rect.node-rect`
   );
   const targetRect = targetNode ? targetNode.getBoundingClientRect() : null;
   const witness = evaluatePointerWitness(
@@ -1569,15 +1573,17 @@ function rewindBids() {
   stopTape();
   const { worldline_id, cut_id } = state.room;
   const coord = { worldline_id, cut_index: target.cut_index };
-  const awardRoom = observeQuery(worldline_id, QUERY_CHAT_ROOM, coord);
-  const lease = awardRoom.floor.active_lease;
-  if (!lease || awardRoom.state_root_hex !== target.post_root_hex) {
-    clearPreview();
-    return;
-  }
-
+  // Frontier queries must name the committed cursor. Seek before reading
+  // the lease and verify the recorded award before releasing preview effects.
   state.graphView?.settleImmediately();
   dispatchAppOp(APP_OP_SEEK_CUT, coord, { rewind: true });
+  const awardRoom = observeQuery(worldline_id, QUERY_CHAT_ROOM, coord);
+  const lease = awardRoom.floor.active_lease;
+  if (!lease || awardRoom.cut_id !== target.cut_id || awardRoom.state_root_hex !== target.post_root_hex) {
+    clearPreview();
+    refreshAllFromWasm({ forceCameraReframe: true });
+    return;
+  }
   state.selectedFocusId = lease.lease_id;
   state.inspectorTab = "provenance";
   setInspectorPinned(true);

@@ -3,8 +3,14 @@
 
 #![deny(clippy::arithmetic_side_effects)]
 
+mod manifest;
+
 use echo_edict_canonical::{CanonicalValueV1, encode_canonical_cbor_v1};
 use warp_core::{AtomPayload, AttachmentValue, Hash, NodeId};
+
+pub use self::manifest::{
+    ProjectionManifestData, ProjectionManifestEntry, ProjectionManifestHeader,
+};
 
 use crate::error::AtomError;
 use crate::schema::{MAX_ATOM_BYTES, MAX_CLOSURE_NODE_ATOM_BYTES, TY_ATOM_CBOR, ty_id};
@@ -391,28 +397,28 @@ fn decode_origin(value: &CanonicalValueV1) -> Result<AttachmentOrigin, AtomError
     }
 }
 
-fn ctext(value: &str) -> CanonicalValueV1 {
+pub(super) fn ctext(value: &str) -> CanonicalValueV1 {
     CanonicalValueV1::Text(value.to_owned())
 }
 
-fn cmap(entries: Vec<(&str, CanonicalValueV1)>) -> CanonicalValueV1 {
+pub(super) fn cmap(entries: Vec<(&str, CanonicalValueV1)>) -> CanonicalValueV1 {
     CanonicalValueV1::Map(entries.into_iter().map(|(k, v)| (ctext(k), v)).collect())
 }
 
-fn encode_bounded(value: &CanonicalValueV1, limit: usize) -> Result<Vec<u8>, AtomError> {
+pub(super) fn encode_bounded(value: &CanonicalValueV1, limit: usize) -> Result<Vec<u8>, AtomError> {
     let bytes = encode_canonical_cbor_v1(value)?;
     check_limit(bytes.len(), limit)?;
     Ok(bytes)
 }
 
-fn check_limit(observed: usize, limit: usize) -> Result<(), AtomError> {
+pub(super) fn check_limit(observed: usize, limit: usize) -> Result<(), AtomError> {
     if observed > limit {
         return Err(AtomError::ByteBoundExceeded { observed, limit });
     }
     Ok(())
 }
 
-fn exact_map<'a>(
+pub(super) fn exact_map<'a>(
     value: &'a CanonicalValueV1,
     context: &'static str,
     expected_keys: &[&str],
@@ -439,7 +445,7 @@ fn exact_map<'a>(
     Ok(entries)
 }
 
-fn req_val<'a>(
+pub(super) fn req_val<'a>(
     entries: &'a [(CanonicalValueV1, CanonicalValueV1)],
     key: &str,
     context: &'static str,
@@ -456,7 +462,7 @@ fn req_val<'a>(
         })
 }
 
-fn req_text<'a>(
+pub(super) fn req_text<'a>(
     entries: &'a [(CanonicalValueV1, CanonicalValueV1)],
     key: &str,
     context: &'static str,
@@ -470,7 +476,7 @@ fn req_text<'a>(
     }
 }
 
-fn req_i128(
+pub(super) fn req_i128(
     entries: &[(CanonicalValueV1, CanonicalValueV1)],
     key: &str,
     context: &'static str,
@@ -484,7 +490,7 @@ fn req_i128(
     }
 }
 
-fn req_u64(
+pub(super) fn req_u64(
     entries: &[(CanonicalValueV1, CanonicalValueV1)],
     key: &str,
     context: &'static str,
@@ -496,7 +502,7 @@ fn req_u64(
     })
 }
 
-fn req_bytes32(
+pub(super) fn req_bytes32(
     entries: &[(CanonicalValueV1, CanonicalValueV1)],
     key: &str,
     context: &'static str,

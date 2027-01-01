@@ -3,7 +3,10 @@
 
 use std::fmt;
 
+use desk_host_confinement::ConfinementError;
 use echo_edict_canonical::CanonicalValueError;
+
+use crate::validation::VirtualPath;
 
 /// Failure validating Desk canonical identifiers, virtual paths, media types, or integer encodings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -149,6 +152,21 @@ pub enum KernelError {
     },
     /// Observed execution footprint did not match `RecordedAndEnforced`.
     FootprintNotEnforced,
+    /// Rewrite or mutation attempt targeted a read-only projected file node or active projected path.
+    ReadOnlyProjectedFileMutationRejected {
+        /// Stable factual detail.
+        detail: &'static str,
+    },
+    /// EINT rewrite ingress specified an unrecognized command operation ID.
+    UnknownRewriteOp {
+        /// Unrecognized EINT operation identifier.
+        op_id: u32,
+    },
+    /// Persisted Echo `WorldlineState` failed Desk Project root/header validation on reconstruction.
+    InvalidProjectState {
+        /// Stable factual detail.
+        detail: &'static str,
+    },
 }
 
 impl fmt::Display for KernelError {
@@ -172,6 +190,15 @@ impl fmt::Display for KernelError {
             Self::Engine { stage, detail } => write!(f, "echo engine failure at {stage}: {detail}"),
             Self::FootprintNotEnforced => {
                 f.write_str("echo rule execution footprint was not recorded and enforced")
+            }
+            Self::ReadOnlyProjectedFileMutationRejected { detail } => {
+                write!(f, "read-only projected file mutation rejected: {detail}")
+            }
+            Self::UnknownRewriteOp { op_id } => {
+                write!(f, "unknown project rewrite operation id 0x{op_id:08x}")
+            }
+            Self::InvalidProjectState { detail } => {
+                write!(f, "invalid persisted project worldline state: {detail}")
             }
         }
     }
@@ -364,3 +391,162 @@ impl fmt::Display for AtomLawpackError {
 }
 
 impl std::error::Error for AtomLawpackError {}
+
+/// Which pinned or configured batch budget ceiling rejected a disk projection batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BatchBudgetKind {
+    /// Total file entries in the projection manifest exceeded the batch file count ceiling.
+    FileCount,
+    /// Custom reader returned bytes above the per-file ceiling (`<= 4096` B).
+    FileBytes,
+    /// Aggregate payload bytes across the batch exceeded the batch total byte ceiling (`<= 65536` B).
+    TotalBytes,
+    /// Encoded canonical CBOR manifest metadata exceeded the pinned `4096`-byte atom ceiling.
+    ManifestAtomBytes,
+}
+
+impl fmt::Display for BatchBudgetKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::FileCount => f.write_str("file count"),
+            Self::FileBytes => f.write_str("per-file byte length"),
+            Self::TotalBytes => f.write_str("aggregate batch payload bytes"),
+            Self::ManifestAtomBytes => f.write_str("manifest metadata CBOR bytes"),
+        }
+    }
+}
+
+/// Failure staging or atomically committing a confined host disk projection batch into Echo.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum DiskProjectionError {
+    /// Two entries in the requested manifest batch targeted the same canonical virtual path.
+    DuplicatePath {
+        /// Duplicated virtual path.
+        path: VirtualPath,
+    },
+    /// Caller-supplied [`crate::ProjectionBudget`] violated pinned Echo ceilings or invariants.
+    InvalidBudget {
+        /// Stable factual detail.
+        detail: &'static str,
+    },
+    /// Batch exceeded a pinned or configured file count, byte size, or manifest atom budget.
+    BatchBudgetExceeded {
+        /// Which ceiling was exceeded.
+        kind: BatchBudgetKind,
+        /// Observed quantity.
+        observed: usize,
+        /// Maximum permitted quantity.
+        limit: usize,
+    },
+    /// Descriptor-confined host read failed. `ConfinedRootSet` reports oversized files here
+    /// with `ConfinementError::SizeLimitExceeded` before the custom-reader byte check.
+    Confinement {
+        /// Virtual path whose confined read failed.
+        path: VirtualPath,
+        /// Underlying host confinement error.
+        source: ConfinementError,
+    },
+    /// Canonical CBOR validation or encoding failed for a projected payload or manifest atom.
+    Atom(AtomError),
+    /// Domain identifier or virtual path validation failed.
+    Validation(ValidationError),
+    /// Atomic Echo kernel rewrite or footprint enforcement failed.
+    Kernel(KernelError),
+    /// Re-snapshot was requested on a project with no committed active projection manifest.
+    NoActiveManifest,
+    /// Committed projection manifest nodes/edges in Echo `GraphStore` were structurally inconsistent.
+    CorruptManifest {
+        /// Stable factual detail.
+        detail: &'static str,
+    },
+    /// Incrementing a projected file's revision number would overflow `u64`.
+    RevisionOverflow {
+        /// Virtual path whose revision counter overflowed.
+        path: VirtualPath,
+    },
+    /// Incrementing the manifest generation counter would overflow `u64`.
+    GenerationOverflow,
+}
+
+impl fmt::Display for DiskProjectionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DuplicatePath { path } => {
+                write!(
+                    f,
+                    "duplicate virtual path in projection batch: {}",
+                    path.as_str()
+                )
+            }
+            Self::InvalidBudget { detail } => write!(f, "invalid projection budget: {detail}"),
+            Self::BatchBudgetExceeded {
+                kind,
+                observed,
+                limit,
+            } => write!(
+                f,
+                "projection batch {kind} {observed} exceeds limit {limit}"
+            ),
+            Self::Confinement { path, source } => {
+                write!(
+                    f,
+                    "host confinement rejected projected path '{}': {source}",
+                    path.as_str()
+                )
+            }
+            Self::Atom(err) => write!(f, "projection atom error: {err}"),
+            Self::Validation(err) => write!(f, "projection validation error: {err}"),
+            Self::Kernel(err) => write!(f, "projection echo kernel error: {err}"),
+            Self::NoActiveManifest => f.write_str("project has no active projection manifest"),
+            Self::CorruptManifest { detail } => {
+                write!(f, "corrupt projection manifest in echo graph: {detail}")
+            }
+            Self::RevisionOverflow { path } => {
+                write!(
+                    f,
+                    "projected file revision counter overflow for '{}'",
+                    path.as_str()
+                )
+            }
+            Self::GenerationOverflow => f.write_str("projection manifest generation overflow"),
+        }
+    }
+}
+
+impl std::error::Error for DiskProjectionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Confinement { source, .. } => Some(source),
+            Self::Atom(err) => Some(err),
+            Self::Validation(err) => Some(err),
+            Self::Kernel(err) => Some(err),
+            Self::DuplicatePath { .. }
+            | Self::InvalidBudget { .. }
+            | Self::BatchBudgetExceeded { .. }
+            | Self::NoActiveManifest
+            | Self::CorruptManifest { .. }
+            | Self::RevisionOverflow { .. }
+            | Self::GenerationOverflow => None,
+        }
+    }
+}
+
+impl From<AtomError> for DiskProjectionError {
+    fn from(value: AtomError) -> Self {
+        Self::Atom(value)
+    }
+}
+
+impl From<ValidationError> for DiskProjectionError {
+    fn from(value: ValidationError) -> Self {
+        Self::Validation(value)
+    }
+}
+
+impl From<KernelError> for DiskProjectionError {
+    fn from(value: KernelError) -> Self {
+        Self::Kernel(value)
+    }
+}

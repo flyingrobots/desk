@@ -143,6 +143,12 @@ impl MediaType {
         Ok(Self(raw.to_owned()))
     }
 
+    /// Returns the canonical fallback `application/octet-stream` media type.
+    #[must_use]
+    pub fn octet_stream() -> Self {
+        Self("application/octet-stream".to_owned())
+    }
+
     /// Borrows the canonical media type string.
     #[must_use]
     pub fn as_str(&self) -> &str {

@@ -54,10 +54,16 @@ _check-rune:
     @test -f target/rune/crates/rune/Cargo.toml || { echo 'Missing Rune sources. Run just setup.' >&2; exit 1; }
     @test "$(git -C target/rune rev-parse HEAD)" = '{{ rune_rev }}' || { echo 'Expected target/rune at {{ rune_rev }}. Existing checkout left intact.' >&2; exit 1; }
 
-# Build both Wasm engines, audio players, TypeScript and the Rune window
+# Build the project host, Wasm engines, audio players, TypeScript and the Rune window
 [arg('verbose', long, value='1', help='Show full Rune warnings')]
 [group('build')]
-build verbose='0': _check-rune (wasm verbose) (audio verbose) (window verbose)
+build verbose='0': _check-rune (project-host verbose) (wasm verbose) (audio verbose) (window verbose)
+
+# Build the native Echo project lifecycle host
+[arg('verbose', long, value='1', help='Show Cargo progress')]
+[group('build')]
+project-host verbose='0':
+    @cargo build {{ if verbose == '1' { '' } else { '--quiet' } }} --locked --manifest-path rust/project-host/Cargo.toml
 
 # Compile TypeScript and the checked-in Wesley UI scenes
 [arg('verbose', long, value='1', help='Show npm script banners')]
@@ -125,6 +131,7 @@ test-ts:
 [group('verification')]
 test-rust:
     cargo test --locked --workspace
+    cargo test --locked --manifest-path rust/project-host/Cargo.toml
 
 # Test both native binaries using the window build cache
 [group('verification')]
