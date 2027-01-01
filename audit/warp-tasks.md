@@ -403,25 +403,25 @@ Each row links to the first task in the relevant feature groups. The individual 
 | --- | --- |
 | 1 | [IO-01](#io-01) Durable storage and host bridge · [SES-01](#ses-01) Session lifecycle |
 | 2 | [CLK-01](#clk-01) Time, randomness and deadlines |
-| 3 | [UI-01](#ui-01) Workspace focus, input and navigation | · [DM-01](#dm-01) Kitten Inspector
-| 4 | [ROOM-01](#room-01) Bind the promoted WARP room · [HIST-01](#hist-01) Conversation, import and context · [BID-01](#bid-01) Floor arbitration, bidding and leases | · [BRAID-01](#braid-01) Private strands
-| 5 | [POST-01](#post-01) Composer, typing and prompt submission | · [DM-03](#dm-03) Private composer
-| 6 | [HIST-01](#hist-01) Conversation, import and context · [BID-01](#bid-01) Floor arbitration, bidding and leases · [RUN-01](#run-01) Provider dispatch and tool continuations · [BUS-01](#bus-01) Structured room events and shortcuts | · [BRAID-02](#braid-02) Silent turns · [DM-04](#dm-04) Private replies
+| 3 | [UI-01](#ui-01) Workspace focus, input and navigation · [DM-01](#dm-01) Kitten Inspector |
+| 4 | [ROOM-01](#room-01) Bind the promoted WARP room · [HIST-01](#hist-01) Conversation, import and context · [BID-01](#bid-01) Floor arbitration, bidding and leases · [BRAID-01](#braid-01) Private strands |
+| 5 | [POST-01](#post-01) Composer, typing and prompt submission · [DM-03](#dm-03) Private composer |
+| 6 | [HIST-01](#hist-01) Conversation, import and context · [BID-01](#bid-01) Floor arbitration, bidding and leases · [RUN-01](#run-01) Provider dispatch and tool continuations · [BUS-01](#bus-01) Structured room events and shortcuts · [BRAID-02](#braid-02) Silent turns · [DM-04](#dm-04) Private replies |
 | 7 | [STR-01](#str-01) Streaming and final publication · [BUS-01](#bus-01) Structured room events and shortcuts |
 | 8 | [SAY-01](#say-01) Speech synthesis, captions and playback |
 | 9 | [BUS-01](#bus-01) Structured room events and shortcuts · [INT-01](#int-01) Interjections and overlapping conversation |
 | 10 | [MIC-01](#mic-01) Voice input and transcription |
 | 11 | [KEY-01](#key-01) Typing and Kitten instruments |
-| 12 | [HIST-01](#hist-01) Conversation, import and context · [FILE-01](#file-01) Project, Jim, Drive and Records boundaries | · [DM-02](#dm-02) Private history
+| 12 | [HIST-01](#hist-01) Conversation, import and context · [FILE-01](#file-01) Project, Jim, Drive and Records boundaries · [DM-02](#dm-02) Private history |
 | 13 | [VIS-01](#vis-01) Visual reactions and truthful status |
 | 14 | [PLAN-01](#plan-01) Decisions and listening experiments · [CFG-01](#cfg-01) Settings, profiles and capability discovery |
 | 15 | [PLAN-01](#plan-01) Decisions and listening experiments · [MUS-01](#mus-01) Song graph, revisions and interchange · [PLAY-01](#play-01) Transport, ambient and witnessed audio · [ED-01](#ed-01) Track editor and Kitten collaboration · [CUT-01](#cut-01) Composition history and remix · [JAM-01](#jam-01) Native transport and Jam controls |
 | 16 | [FILE-01](#file-01) Project, Jim, Drive and Records boundaries · [END-01](#end-01) Application cutover and release checks |
 | 17 | [EV-01](#ev-01) Evidence and the first real rewrite · [IO-01](#io-01) Durable storage and host bridge |
 | 18 | [FX-01](#fx-01) Live effect release and reconciliation |
-| 19 | [IO-01](#io-01) Durable storage and host bridge · [REW-01](#rew-01) Replay, permissions, rewind and live continuation | · [BRAID-07](#braid-07) Consistent cuts · [DM-06](#dm-06) Audience isolation
-| 20 | [CUT-01](#cut-01) Composition history and remix · [REW-01](#rew-01) Replay, permissions, rewind and live continuation | · [BRAID-07](#braid-07) Consistent cuts · [DM-06](#dm-06) Audience isolation
-| 21 | [REW-01](#rew-01) Replay, permissions, rewind and live continuation | · [BRAID-07](#braid-07) Consistent cuts · [DM-06](#dm-06) Audience isolation
+| 19 | [IO-01](#io-01) Durable storage and host bridge · [REW-01](#rew-01) Replay, permissions, rewind and live continuation · [BRAID-07](#braid-07) Consistent cuts · [DM-06](#dm-06) Audience isolation |
+| 20 | [CUT-01](#cut-01) Composition history and remix · [REW-01](#rew-01) Replay, permissions, rewind and live continuation · [BRAID-07](#braid-07) Consistent cuts · [DM-06](#dm-06) Audience isolation |
+| 21 | [REW-01](#rew-01) Replay, permissions, rewind and live continuation · [BRAID-07](#braid-07) Consistent cuts · [DM-06](#dm-06) Audience isolation |
 | 22 | [LAW-01](#law-01) Ambyte lawpacks and verified operations · [ABI-01](#abi-01) Candidate lawpack conformance slices |
 | 23 | [LAW-01](#law-01) Ambyte lawpacks and verified operations · [ABI-01](#abi-01) Candidate lawpack conformance slices |
 
