@@ -1800,7 +1800,7 @@ export function createCosmosRuntime(
         sounds?.key(action.key, action.shift, model.settings.typing, model.studio.mix?.rootMidi);
       }
       const reviewDraft = text !== '' && (model.reviewDraft === true || text.includes('\n'));
-      const pendingSend = !reviewDraft && conversational(model, text) ? { text, remainingMs: 500 } : undefined;
+      const pendingSend = !reviewDraft && conversational(model, text) ? { text, remainingMs: 2000 } : undefined;
       return [{ ...next, pendingSend, reviewDraft }, [() => {
         engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
         return undefined;
@@ -1943,7 +1943,7 @@ export function createCosmosRuntime(
         screen.blit(stringToSurface(label, Math.min(columns, label.length), 1), 0, 0);
       } else if (model.editorLayer !== undefined && model.focus.active === 'main' && !model.project.compose && rows && columns) {
         const label = model.reviewDraft ? 'Review · Enter to send'
-          : model.autoSend ? 'Auto-send 500 ms · Ctrl+T manual' : 'Enter to send · Ctrl+T auto';
+          : model.autoSend ? 'Auto-send 2 s · Ctrl+T manual' : 'Enter to send · Ctrl+T auto';
         screen.blit(stringToSurface(label, Math.min(columns, label.length), 1), 0, 0);
       }
       return model.focus.active === 'palette' && model.palette !== undefined

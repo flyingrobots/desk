@@ -67,7 +67,7 @@ _Listing 2. Example local LM Studio Kitten profile in `~/.config/desk/agents.jso
 
 ## Send a message on pause
 
-Press **i** to open the composer. By default, Desk sends ordinary chat text after **500 ms** without another edit. The composer stays open for the next message. **Enter** sends immediately and closes the composer. **Esc** cancels the timer and closes the composer.
+Press **i** to open the composer. By default, Desk sends ordinary chat text after **2 seconds** without another edit. The composer stays open for the next message. **Enter** sends immediately and closes the composer. **Esc** cancels the timer and closes the composer.
 
 Press **Ctrl+T** in the composer to switch between automatic and manual sending for the session. Use manual mode before drafting text you want to review. Pasted text, multiline drafts, slash commands and project edits require explicit submission.
 

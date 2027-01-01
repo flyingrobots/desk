@@ -74,14 +74,14 @@ test('F2 selects Whisper and Ctrl+X cancels the active microphone', async t => {
   assert.deepEqual(commands, []);
 });
 
-test('typing restarts the 500 ms clock and keeps the composer ready for more', async t => {
+test('typing restarts the two-second clock and keeps the composer ready for more', async t => {
   const { runtime, commands } = await composer(t);
   const sent = () => commands.filter(c => c.type === 'prompt.submit').map(c => c.text);
   await runtime.press('i');
   await runtime.press('a');
-  await runtime.pulse(0.499);
+  await runtime.pulse(1.999);
   await runtime.press('b');
-  await runtime.pulse(0.499);
+  await runtime.pulse(1.999);
   assert.deepEqual(sent(), []);
   await runtime.pulse(0.001);
   assert.deepEqual(sent(), ['ab']);
@@ -89,7 +89,7 @@ test('typing restarts the 500 ms clock and keeps the composer ready for more', a
   await runtime.press('\r');
   assert.equal(runtime.model.editorLayer, undefined);
   await runtime.press('\r');
-  await runtime.pulse(1);
+  await runtime.pulse(3);
   assert.deepEqual(sent(), ['ab', 'c']);
 });
 
@@ -104,16 +104,16 @@ test('speech endpoint sends one completed transcript without another pause', asy
 test('manual mode, Escape, and tool requests keep drafts private while idle', async t => {
   const { runtime, commands } = await composer(t);
   for (const key of 'i/tool create') await runtime.press(key);
-  await runtime.pulse(1);
+  await runtime.pulse(3);
   assert.equal(runtime.model.view, 'workspace');
   for (let i = 0; i < 12; i++) await runtime.press('\x7f');
   await runtime.press('a');
   await runtime.press('\x1b');
-  await runtime.pulse(1);
+  await runtime.pulse(3);
   await runtime.press('i');
   await runtime.press('\x14');
   await runtime.press('b');
-  await runtime.pulse(1);
+  await runtime.pulse(3);
   assert.equal(runtime.model.text, 'ab');
   assert.equal(commands.some(c => c.type === 'prompt.submit'), false);
 });
