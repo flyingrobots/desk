@@ -295,6 +295,7 @@ export class Project implements ProjectEchoLifecyclePort {
   read() { return this.enqueue(); }
 
   inspect(revision: Revision): ProjectTrace {
+    this.assertNotRefused();
     const state = this.cached;
     if (!state) throw new Error('Refresh the project before inspecting.');
     return inspectLineage(state, revision);
@@ -379,10 +380,14 @@ export class Project implements ProjectEchoLifecyclePort {
     return result;
   }
 
-  private async replay(next?: Pick<Event, 'actor' | 'change' | 'invocation'>, receive?: (rows: unknown[]) => void, artifact?: FileArtifact) {
+  private assertNotRefused(): void {
     if (this.lifecycle.status === 'refused') {
       throw new ProjectLifecycleError('Refused', this.lifecycle.error.message);
     }
+  }
+
+  private async replay(next?: Pick<Event, 'actor' | 'change' | 'invocation'>, receive?: (rows: unknown[]) => void, artifact?: FileArtifact) {
+    this.assertNotRefused();
     const state: ProjectState = this.cached ?? { name: this.name, files: [], history: [], ticks: [], activity: [] };
     try {
       await mkdir(this.root, { recursive: true, mode: 0o700 });
@@ -425,6 +430,7 @@ export class Project implements ProjectEchoLifecyclePort {
         if (change.action === 'files' ? stored && stored.admission !== admission : admission !== (change.action === 'activity' ? '' : gate)) {
           throw new Error('Project lawpack mismatch.');
         }
+        this.assertNotRefused();
         const file = projectEvent(state, event);
         if ((index - 1) % 128 === 0) {
           this.host?.close();
@@ -448,6 +454,7 @@ export class Project implements ProjectEchoLifecyclePort {
           const stage = await mkdtemp(join(this.root, '.pending-'));
           try {
             await writeFile(join(stage, 'tick.json'), JSON.stringify({ event, admission, tick }), { mode: 0o600 });
+            this.assertNotRefused();
             await rename(stage, folder);
             if (batch) receive?.(batch.references());
             this.emitTick?.(tick);
@@ -460,6 +467,7 @@ export class Project implements ProjectEchoLifecyclePort {
           ...(change.action === 'activity' && change.room ? { room: change.room } : {}),
         });
       }
+      this.assertNotRefused();
       this.cached = state;
       return structuredClone(state);
     } catch (error) {

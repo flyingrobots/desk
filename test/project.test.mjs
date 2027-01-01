@@ -577,3 +577,20 @@ test('a malformed host response cannot return the handle to legacy access', asyn
   assert.equal(p.lifecycleState().status, 'refused');
   await assert.rejects(p.read(), {code: 'Refused'});
 });
+
+test('unrepaired torn WAL stays refused until the original bytes return', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-torn-'));
+  const p = new Project(root, undefined, 'desk');
+  t.after(async () => { await p.close(); await rm(root, { recursive: true, force: true }); });
+  await p.open();
+  await p.attachWarpRevision({ path: 'notes/a.txt', author: 'ada', revision: 1, mediaType: 'text/plain', payload: 'first' });
+  const segment = await findEchoWalSegment(root);
+  const saved = await readFile(segment);
+  const torn = Buffer.concat([saved, Buffer.from([1, 2, 3])]);
+  await writeFile(segment, torn);
+  await assert.rejects(p.verify(), { code: 'Refused' });
+  await assert.rejects(p.recover(), { code: 'Refused' });
+  assert.deepEqual(await readFile(segment), torn);
+  await writeFile(segment, saved);
+  assert.equal((await p.recover()).worldlineTick, 1);
+});
