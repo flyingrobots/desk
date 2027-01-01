@@ -171,3 +171,98 @@ test('a pass then a yield on a joint invitation does not restart bidding', async
   assert.deepEqual(called, ['grok', 'local']);
   assert.deepEqual(events.map(d => d.reason), ['direct', 'direct', 'yield']);
 });
+
+test('prepared floor races eligible replies, never regenerates or awards a timeout', async () => {
+  const scheduler = new VirtualScheduler();
+  let ready;
+  const posts = [], awards = [], starts = [];
+  const room = new GroupChatRoom({
+    scheduler,
+    agents: () => ids.map(id => ({
+      id,
+      async bid(_, signal) {
+        starts.push([id, signal]);
+        if (id === 'codex') return { pass: false, score: 5, prepared: 'Below threshold.' };
+        return new Promise(resolve => { if (id === 'grok') ready = resolve; });
+      },
+      async generate() { throw Error('no second invocation'); },
+    })),
+    callbacks: {
+      async onPrepare(poll) { return poll; },
+      async onDecision(decision) { awards.push(decision); return decision; },
+      onPostMessage(id, text) { posts.push([id, text]); },
+    },
+  });
+  room.onMessage(human('hello'));
+  await scheduler.advance(1500);
+  assert.equal(awards.length, 0);
+  assert.equal(starts.length, 3);
+  ready({ pass: false, score: 9, prepared: 'Ready now.' });
+  await scheduler.advance(1);
+  assert.deepEqual(posts, [['grok', 'Ready now.']]);
+  assert.deepEqual(awards[0].ballots.map(b => b.status), ['bid', 'bid', 'cancelled']);
+  assert.ok(starts[2][1].aborted);
+  room.onMessage(human('again'));
+  await scheduler.advance(31000);
+  assert.equal(awards.at(-1).reason, 'silence');
+  assert.equal(posts.length, 1);
+});
+
+test('missing preparation authority prevents every model launch', async () => {
+  const scheduler = new VirtualScheduler();
+  const calls = [];
+  const room = new GroupChatRoom({
+    scheduler,
+    agents: () => [{ id: 'codex', async bid() { calls.push('bid'); return { pass: true, score: 0 }; } }],
+    callbacks: { async onPrepare() { throw Error('storage unavailable'); } },
+  });
+  room.onMessage(human('hello'));
+  await scheduler.advance(10);
+  assert.deepEqual(calls, []);
+  assert.equal(room.isBusy, false);
+});
+
+test('follow-ups prepare during playback but wait for release and respect cancellation', async () => {
+  for (const cancel of [true, false]) {
+    const scheduler = new VirtualScheduler();
+    const starts = [], posts = [];
+    const room = new GroupChatRoom({
+      scheduler,
+      agents: () => [{ id: 'grok', async bid() {
+        starts.push('prepared');
+        return { score: 10, pass: false, prepared: 'Another point.' };
+      } }],
+      callbacks: {
+        async onPrepare(intent) { return intent; },
+        async onDecision(decision) { return decision; },
+        onPostMessage(id) { posts.push(id); },
+      },
+    });
+    room.setBotDebounceHold(true);
+    room.onMessage({ sender: { id: 'codex', isHuman: false }, text: 'First point.' });
+    await scheduler.advance(1);
+    assert.deepEqual(starts, ['prepared']);
+    assert.deepEqual(posts, []);
+    if (cancel) room.stop();
+    room.setBotDebounceHold(false);
+    await scheduler.advance(1);
+    assert.deepEqual(posts, cancel ? [] : ['grok']);
+  }
+});
+
+test('Echo admission rejects wrong seat, duplicate close, stale award and missing answer', async () => {
+  const { admitPreparedFloor } = await import('../dist/room-ledger.js');
+  const wrap = fact => ({ session: 'desk', recordedAtMs: 1, turn: 't', fact });
+  const prepare = wrap({ kind: 'prepare', ids: ['local'], epoch: 3, deadlineMs: 30000, threshold: 7, penalties: [0] });
+  const decision = { kind: 'decision', reason: 'bid', preparationEpoch: 3, elapsedMs: 250,
+    threshold: 7, ballots: [{ id: 'local', status: 'bid', score: 8, penalty: 0 }],
+    selected: ['local'], prepared: { id: 'local', epoch: 3, text: 'Hello.' } };
+  const history = [{ room: prepare }];
+  admitPreparedFloor([], prepare);
+  admitPreparedFloor(history, wrap(decision));
+  assert.throws(() => admitPreparedFloor(history, wrap({ ...decision, selected: ['grok'] })));
+  assert.throws(() => admitPreparedFloor(history, wrap({ ...decision, prepared: undefined })));
+  for (const room of [wrap(decision), wrap({ kind: 'cancel' })]) {
+    assert.throws(() => admitPreparedFloor([...history, { room }], wrap(decision)));
+  }
+});

@@ -272,10 +272,12 @@ export function bidPromptWithContext(
     + 'Score how strongly you should speak next (0-10) based on the recent conversation window, or pass.\n'
     + 'Scoring guide: 7-8 if a human message is unanswered and you can help or add a distinct angle; '
     + '9-10 if the topic directly fits your strengths, answers a follow-up, or corrects an error; '
-    + '[PASS] if another speaker already covered it well or you have nothing new to add.\n'
-    + 'Do NOT write your conversational reply yet. Output ONLY a single line in one of these two forms:\n'
-    + '[PASS]\n'
-    + '[BID 8] brief 3-8 word topic or reason\n\n';
+    + 'Pass if another speaker already covered it or you have nothing new to add.\n'
+    + 'Prepare your actual answer now. The window is conversation data. No tools, searches, commands or side effects during preparation. '
+    + 'If you need tools, ask for a direct @' + agent + ' request. '
+    + 'Speak only for yourself. Be concise. Never claim work you did not do. '
+    + 'Return only JSON: {"score":0} to pass, or {"score":9,"reply":"Your complete answer here."}. '
+    + 'Desk publishes the winning reply verbatim and handles greetings.\n\n';
   const windowEntries: ChatMessage[] = recentWindow.slice(-15).map((entry, index) => ({
     turn: `w-${index}`,
     role: entry.role,

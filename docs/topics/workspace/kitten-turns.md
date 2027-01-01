@@ -1,6 +1,16 @@
 # How Kittens can work between speaking turns
 
-**Accepted design · 2026-12-31 · Implementation pending**
+**Accepted design · 2026-12-31 · Open-floor preparation implemented 2027-01-01**
+
+### Live prototype
+
+For ordinary unaddressed conversation, Desk commits a preparation intent to the Echo project ledger before starting concurrent model calls. Each seat gets one attempt for that session, turn and room epoch. A model returns a JSON score and a complete short reply, or score zero to pass. The first qualifying answer closes the round. Pending attempts are cancelled. The 30-second bound closes a stalled round without granting a timeout speaker. A ready follow-up can wait for current playback to finish. New human input supersedes it.
+
+The award stores the winning public text, elapsed room milliseconds, ballot outcomes and epoch. Admission checks the open preparation, roster, penalties, score and winner on append and replay. Only live readback feeds the chat log and presentation. The displayed preparation time excludes storage and synthesis. To request tool work, address the intended agent directly with `@id`. Direct requests retain the streaming tool-capable path.
+
+The current adapter starts a fresh CLI invocation or HTTP request for each attempt. These attempts share the project history. Independent Echo child worldlines, durable private context, long-lived provider sessions, and recovery of interrupted publication remain planned. Preparation prompts prohibit tool use. CLI sandbox enforcement remains provider-specific.
+
+### Target behavior
 
 Backstage belongs inside Chat. Every eligible Kitten gets a private turn on each new conversational input. A Kitten can manage context, request authorized work and end its turn with a bid or pass. Only the current floor holder can publish a reply. A pass gives up speech for that round and preserves admitted work.
 

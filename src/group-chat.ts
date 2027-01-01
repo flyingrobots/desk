@@ -1,4 +1,4 @@
-import type { Ballot, FloorDecision, RoomFact } from './room-ledger.js';
+import type { Ballot, FloorDecision, Preparation, RoomFact } from './room-ledger.js';
 import { resolveAddress as normalizeHumanInput } from './room-address.js';
 import { replyBody } from './agent-persona.js';
 
@@ -27,6 +27,7 @@ export interface RoomMessage {
 }
 
 export interface FloorBid {
+  readonly prepared?: string;
   readonly pass: boolean;
   readonly score: number;
   readonly reason?: string | undefined;
@@ -44,6 +45,7 @@ export interface TimerHandle {
 }
 
 export interface SchedulerPort {
+  now(): number;
   setTimer(delayMs: number, callback: () => void): TimerHandle;
   sleep(delayMs: number, signal: AbortSignal): Promise<void>;
 }
@@ -69,6 +71,7 @@ export interface GroupChatCallbacks {
   onGenerateFailure?(agentId: string, error: string): void;
   onEvaluationStarted?(): void;
   onActivity?(fact: RoomFact): void;
+  onPrepare?(intent: Preparation): Promise<Preparation>;
   onDecision?(decision: FloorDecision): Promise<FloorDecision> | void;
   onRoundSettled?(): void;
 }
@@ -489,6 +492,7 @@ export class GroupChatRoom {
   private activeAbort: AbortController | null = null;
   private typingAgentId: string | null = null;
   private botDebounceHeld = false;
+  private releasePrepared: (() => void) | undefined;
   private heldBotDebounceEpoch: number | null = null;
   private readonly attemptedInCurrentBurst = new Set<string>();
   private phase: 'idle' | 'debouncing' | 'evaluating' | 'generating' = 'idle';
@@ -539,6 +543,7 @@ export class GroupChatRoom {
   setBotDebounceHold(held: boolean): void {
     if (this.botDebounceHeld === held) return;
     this.botDebounceHeld = held;
+    if (!held) this.releasePrepared?.();
     if (!held && this.heldBotDebounceEpoch !== null) {
       const targetEpoch = this.heldBotDebounceEpoch;
       this.heldBotDebounceEpoch = null;
@@ -614,10 +619,10 @@ export class GroupChatRoom {
     }
 
     const myEpoch = this.currentEpoch;
-    const delay = msg.sender.isHuman ? DEBOUNCE_HUMAN_MS : DEBOUNCE_BOT_MS;
+    const delay = msg.sender.isHuman || this.callbacks?.onPrepare ? DEBOUNCE_HUMAN_MS : DEBOUNCE_BOT_MS;
 
     this.phase = 'debouncing';
-    if (!msg.sender.isHuman && this.botDebounceHeld) {
+    if (!msg.sender.isHuman && this.botDebounceHeld && !this.callbacks?.onPrepare) {
       this.heldBotDebounceEpoch = myEpoch;
       return;
     }
@@ -682,14 +687,28 @@ export class GroupChatRoom {
       : await this.selectViaBidding(roomAgents, recentWindow, signal, expectedEpoch);
     if (!decision || signal.aborted || this.currentEpoch !== expectedEpoch) return;
 
-    // The live adapter returns the decision read back from the committed Echo tick.
-    // Recheck the epoch across the I/O boundary before launching any provider.
+    // Prepare while the previous voice plays. Only publication needs the floor.
+    if (this.callbacks?.onPrepare && this.botDebounceHeld && decision.selected.length) {
+      await new Promise<void>(resolve => {
+        const release = (): void => {
+          signal.removeEventListener('abort', release);
+          this.releasePrepared = undefined;
+          resolve();
+        };
+        this.releasePrepared = release;
+        signal.addEventListener('abort', release, { once: true });
+      });
+      if (signal.aborted || this.currentEpoch !== expectedEpoch) return;
+    }
+
+    // Recheck the epoch across readback before publishing or invoking a direct speaker.
     try {
       const receipt = this.callbacks?.onDecision?.(decision);
       if (receipt) decision = await receipt;
+      else if (this.callbacks?.onPrepare) throw Error('Missing floor receipt.');
     } catch {
       if (signal.aborted || this.currentEpoch !== expectedEpoch) return;
-      this.callbacks?.onGenerateFailure?.('desk', 'Could not commit the room decision. No agent was launched.');
+      this.callbacks?.onGenerateFailure?.('desk', this.callbacks?.onPrepare ? 'Could not confirm the floor decision or save its reply.' : 'Could not commit the room decision. No agent was launched.');
       this.settleIdle(expectedEpoch);
       return;
     }
@@ -711,6 +730,15 @@ export class GroupChatRoom {
       this.settleIdle(expectedEpoch);
       return;
     }
+    if (this.callbacks?.onPrepare && !isMentioned) {
+      const ready = decision.prepared;
+      if (decision.reason !== 'bid' || !ready || ready.epoch !== expectedEpoch || ready.id !== nextAgent.id) {
+        this.settleIdle(expectedEpoch);
+        return;
+      }
+      this.publish(nextAgent, { text: ready.text }, expectedEpoch, false);
+      return;
+    }
     await this.generateAndPost(nextAgent, expectedEpoch, signal, isMentioned);
   }
 
@@ -720,18 +748,41 @@ export class GroupChatRoom {
     signal: AbortSignal,
     expectedEpoch: number,
   ): Promise<FloorDecision | undefined> {
-    this.callbacks?.onActivity?.({ kind: 'poll', ids: roomAgents.map(a => a.id) });
+    const ids = roomAgents.map(a => a.id);
+    const prepare = this.callbacks?.onPrepare;
+    const threshold = effectiveBidThreshold(this.botTurnCount);
+    const penalties = ids.map(id => spokeInLastNTurns(id, window) ? RECENCY_PENALTY : 0);
+    let deadline = BID_DEADLINE_MS;
+    if (prepare) {
+      const intent: Preparation = { kind: 'prepare', ids, epoch: expectedEpoch, deadlineMs: 30_000, threshold, penalties };
+      try {
+        const receipt = await prepare(intent);
+        if (receipt.kind !== 'prepare' || receipt.epoch !== expectedEpoch || receipt.deadlineMs !== intent.deadlineMs
+          || receipt.ids.length !== ids.length || ids.some((id, i) => receipt.ids[i] !== id)) throw Error('Wrong preparation receipt');
+        deadline = receipt.deadlineMs;
+      } catch {
+        if (!signal.aborted && this.currentEpoch === expectedEpoch) {
+          this.callbacks?.onGenerateFailure?.('desk', 'Could not commit reply preparation.');
+          this.settleIdle(expectedEpoch);
+        }
+        return undefined;
+      }
+      if (signal.aborted || this.currentEpoch !== expectedEpoch) return undefined;
+    } else this.callbacks?.onActivity?.({ kind: 'poll', ids });
+    const started = this.scheduler.now();
+    let elapsedMs = 0;
     const pending = new Set(roomAgents.map((_, index) => index));
     const bids: FloorBid[] = roomAgents.map(() => ({ pass: true, score: 0 }));
     const round = new AbortController();
     await new Promise<void>((resolve) => {
       const finish = (): void => {
+        elapsedMs = Math.round(this.scheduler.now() - started);
         timer.cancel();
         signal.removeEventListener('abort', finish);
         round.abort();
         resolve();
       };
-      const timer = this.scheduler.setTimer(BID_DEADLINE_MS, finish);
+      const timer = this.scheduler.setTimer(deadline, finish);
       signal.addEventListener('abort', finish, { once: true });
       roomAgents.forEach(async (agent, index) => {
         let bid: FloorBid;
@@ -741,9 +792,12 @@ export class GroupChatRoom {
           bid = { pass: true, score: 0, error: error instanceof Error ? error.message : 'Bid request failed.' };
         }
         if (round.signal.aborted) return;
+        if (prepare && !bid.pass && (bid.error || !bid.prepared?.trim())) {
+          bid = { pass: true, score: 0, error: 'Missing prepared reply.' };
+        }
         bids[index] = bid;
         pending.delete(index);
-        if (!pending.size) finish();
+        if (!pending.size || (prepare && selectBidder(ids, bids, window, this.botTurnCount).length)) finish();
       });
     });
 
@@ -769,12 +823,19 @@ export class GroupChatRoom {
     );
     const ballots = roomAgents.map(({ id }, index): Ballot => {
       const bid = bids[index];
-      if (pending.has(index)) return { id, status: 'timeout' };
+      if (pending.has(index)) return { id, status: prepare && winners.length ? 'cancelled' : 'timeout' };
       if (!bid || bid.error !== undefined) return { id, status: 'error' };
       if (bid.pass) return { id, status: 'pass' };
-      return { id, status: 'bid', score: bid.score, penalty: spokeInLastNTurns(id, window) ? RECENCY_PENALTY : 0 };
+      return { id, status: 'bid', score: bid.score, penalty: penalties[index] ?? 0 };
     });
-    const threshold = effectiveBidThreshold(this.botTurnCount);
+    if (prepare) {
+      const timing = { preparationEpoch: expectedEpoch, elapsedMs };
+      const id = winners[0];
+      const text = id ? bids[ids.indexOf(id)]?.prepared : undefined;
+      return id && text
+        ? { ...timing, kind: 'decision', reason: 'bid', selected: [id], ballots, threshold, prepared: { id, text, epoch: expectedEpoch } }
+        : { ...timing, kind: 'decision', reason: 'silence', selected: [], ballots, threshold };
+    }
     if (!winners.length && window.at(-1)?.sender.isHuman && pending.size) {
       const start = roomAgents.findIndex(agent => agent.id === this.lastFallback) + 1;
       const candidates = [...roomAgents.slice(start), ...roomAgents.slice(0, start)];
@@ -818,6 +879,10 @@ export class GroupChatRoom {
       return;
     }
 
+    this.publish(agent, reply, expectedEpoch, isMentioned);
+  }
+
+  private publish(agent: RoomAgentPort, reply: GeneratedReply | null, expectedEpoch: number, isMentioned: boolean): void {
     this.activeAbort = null;
     this.callbacks?.onActivity?.({ kind: !reply ? 'failure' : reply.declined ? 'decline' : 'reply', id: agent.id });
     if (reply === null || reply.declined) {

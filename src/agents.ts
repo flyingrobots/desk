@@ -43,6 +43,7 @@ export interface Agents {
     required?: boolean,
   ): { dispose(): void; turnId?: string };
   interject?: Listen;
+  recordPrepared?(turn: string, speaker: string, text: string): Promise<void>;
   recordInterjection?(turn: string, speaker: string, text: string): Promise<void>;
   bid?(
     profile: AgentProfile,
