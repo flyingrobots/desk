@@ -222,12 +222,17 @@ export interface WarpClosureResult {
   readonly occurrences: readonly WarpClosureOccurrenceRow[];
 }
 
+/** Native snapshot API. The legacy numbered project transactions remain separate.
+ * Await open before use and close in a finally block. Only recover can clear refusal.
+ * Each IPC request is limited to 65,536 UTF-8 bytes excluding the line ending.
+ */
 export interface ProjectEchoLifecyclePort {
   lifecycleState(): ProjectLifecycleState;
   open(): Promise<VerifiedEchoHead>;
   verify(): Promise<VerifiedEchoHead>;
   recover(): Promise<VerifiedEchoHead>;
   close(): Promise<void>;
+  /** Payloads are limited to 4096 bytes before hex encoding. */
   attachWarpRevision(request: WarpAttachmentRequest): Promise<CommittedWarpAttachment>;
   readWarpProjection(): Promise<WarpProjectProjection>;
   readWarpAtom(scope: WarpReadScope, query: WarpAtomQuery): Promise<Uint8Array>;

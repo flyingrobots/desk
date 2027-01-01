@@ -618,12 +618,21 @@ fn cross_process_binary_ipc_enforces_writer_head_exclusion_and_bounded_lines() {
             "x".repeat(desk_project_host::MAX_IPC_LINE_BYTES + 16)
         )
         .expect("write oversized line");
+        let limit = desk_project_host::MAX_IPC_LINE_BYTES;
+        let state = r#"{"op":"state"}"#;
+        for ending in ["\n", "\r\n"] {
+            write!(stdin, "{state}{}{ending}", " ".repeat(limit - state.len())).unwrap();
+        }
+        stdin.write_all(&[0xff, b'\n']).unwrap();
     }
     let output = child.wait_with_output().expect("wait child");
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 2);
+    assert_eq!(lines.len(), 5);
+    assert!(lines[2].contains("\"ok\":true"));
+    assert!(lines[3].contains("\"ok\":true"));
+    assert!(lines[4].contains("\"code\":\"ProtocolError\""));
     assert!(
         lines[0].contains("\"code\":\"WriterHeadBusy\""),
         "got {}",
@@ -636,4 +645,132 @@ fn cross_process_binary_ipc_enforces_writer_head_exclusion_and_bounded_lines() {
     );
 
     holder.close();
+}
+
+#[test]
+fn cold_open_and_recovery_preserve_torn_bytes() {
+    for length in [0, 1, 8, usize::MAX] {
+        let dir = TempProjectDir::new("cold-torn");
+        let mut live = ProjectHostSession::new(
+            dir.path().to_path_buf(),
+            ProjectName::parse("desk").unwrap(),
+        );
+        live.open().unwrap();
+        live.attach_agent_revision(attach_req("notes/a.txt", 1, "codex", b"first", None))
+            .unwrap();
+        let path = find_wal_segment_file(dir.path());
+        let original = fs::read(&path).unwrap();
+        let broken = &original[..length.min(original.len() - 10)];
+        fs::write(&path, broken).unwrap();
+        assert!(matches!(live.verify(), Err(HostError::Refused(_))));
+        let mut cold = ProjectHostSession::new(
+            dir.path().to_path_buf(),
+            ProjectName::parse("desk").unwrap(),
+        );
+        assert!(
+            matches!(cold.open(), Err(HostError::Refused(_))),
+            "length={length}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), broken);
+        assert!(matches!(live.recover(), Err(HostError::Refused(_))));
+        assert_eq!(fs::read(&path).unwrap(), broken);
+        fs::write(&path, original).unwrap();
+        assert_eq!(live.recover().unwrap().worldline_tick, 1);
+    }
+}
+
+#[test]
+fn changed_epoch_is_refused_and_busy_recovery_preserves_refusal() {
+    let dir = TempProjectDir::new("epoch");
+    let mut live = ProjectHostSession::new(
+        dir.path().to_path_buf(),
+        ProjectName::parse("desk").unwrap(),
+    );
+    live.open().unwrap();
+    let path = dir
+        .path()
+        .join(ECHO_WAL_DIR_NAME)
+        .join("writer-epochs.ecwal");
+    let original = fs::read(&path).unwrap();
+    let mut bad = original.clone();
+    bad[0] ^= 1;
+    fs::write(&path, bad).unwrap();
+    assert!(matches!(live.verify(), Err(HostError::Refused(_))));
+    fs::write(&path, original).unwrap();
+    let mut other = ProjectHostSession::new(
+        dir.path().to_path_buf(),
+        ProjectName::parse("desk").unwrap(),
+    );
+    other.open().unwrap();
+    assert!(matches!(
+        live.recover(),
+        Err(HostError::WriterHeadBusy { .. })
+    ));
+    live.close();
+    assert!(matches!(
+        live.lifecycle_state(),
+        ProjectLifecycleState::Refused(_)
+    ));
+    other.close();
+    live.recover().unwrap();
+}
+
+#[test]
+fn a_clean_but_shorter_wal_cannot_erase_the_last_verified_commit() {
+    let dir = TempProjectDir::new("clean-prefix");
+    let project = ProjectName::parse("desk").unwrap();
+    let mut live = ProjectHostSession::new(dir.path().to_path_buf(), project.clone());
+    live.open().unwrap();
+    live.attach_agent_revision(attach_req("notes/a.txt", 1, "codex", b"first", None))
+        .unwrap();
+    let path = find_wal_segment_file(dir.path());
+    let prefix = fs::read(&path).unwrap();
+    live.attach_agent_revision(attach_req("notes/b.txt", 1, "codex", b"second", None))
+        .unwrap();
+    let original = fs::read(&path).unwrap();
+    fs::write(&path, &prefix).unwrap();
+    assert!(matches!(live.verify(), Err(HostError::Refused(_))));
+    let mut cold = ProjectHostSession::new(dir.path().to_path_buf(), project);
+    assert!(matches!(cold.open(), Err(HostError::Refused(_))));
+    assert!(matches!(live.recover(), Err(HostError::Refused(_))));
+    assert_eq!(fs::read(&path).unwrap(), prefix);
+    fs::write(path, original).unwrap();
+    assert_eq!(live.recover().unwrap().worldline_tick, 2);
+}
+
+#[test]
+fn abandoned_floor_temporary_does_not_block_new_commits() {
+    let dir = TempProjectDir::new("stale-floor");
+    let mut host = ProjectHostSession::new(
+        dir.path().to_path_buf(),
+        ProjectName::parse("desk").unwrap(),
+    );
+    host.open().unwrap();
+    let wal = dir.path().join(ECHO_WAL_DIR_NAME);
+    let stale = wal.join(format!(".desk-verified-floor.{}.0.tmp", std::process::id()));
+    fs::write(&stale, b"incomplete").unwrap();
+    fs::write(wal.join(".desk-verified-floor.tmp"), b"legacy").unwrap();
+    host.attach_agent_revision(attach_req("notes/a.txt", 1, "codex", b"first", None))
+        .unwrap();
+    host.close();
+    assert_eq!(host.open().unwrap().worldline_tick, 1);
+    assert_eq!(fs::read(stale).unwrap(), b"incomplete");
+}
+
+#[test]
+fn torn_tail_after_an_intact_tick_is_refused_before_writer_recovery() {
+    let dir = TempProjectDir::new("trailing-fragment");
+    let project = ProjectName::parse("desk").unwrap();
+    let mut host = ProjectHostSession::new(dir.path().to_path_buf(), project.clone());
+    host.open().unwrap();
+    host.attach_agent_revision(attach_req("notes/a.txt", 1, "codex", b"hello", None))
+        .unwrap();
+    let path = find_wal_segment_file(dir.path());
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.push(1);
+    fs::write(&path, &bytes).unwrap();
+    assert!(matches!(host.verify(), Err(HostError::Refused(err)) if err.code == "WalTailNotClean"));
+    let mut cold = ProjectHostSession::new(dir.path().to_path_buf(), project);
+    assert!(matches!(cold.open(), Err(HostError::Refused(err)) if err.code == "WalTailNotClean"));
+    assert_eq!(fs::read(path).unwrap(), bytes);
 }

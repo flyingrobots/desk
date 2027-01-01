@@ -121,7 +121,13 @@ export class Project implements ProjectEchoLifecyclePort {
     private readonly grant?: ReplacementGrant,
     options?: ProjectHostOptions,
   ) {
-    this.echoHost = new RustProjectHostClient(this.root, this.name, options?.projectHostBin);
+    this.echoHost = new RustProjectHostClient(this.root, this.name, options?.projectHostBin, () => {
+      if (this.lifecycle.status === 'ready') {
+        this.applyLifecycleState({ status: 'refused', error: {
+          code: 'Refused', message: 'Desk Project host exited without releasing its verified session.',
+        } });
+      }
+    });
   }
 
   private pending = Promise.resolve();
@@ -263,6 +269,8 @@ export class Project implements ProjectEchoLifecyclePort {
   }
 
   private applyLifecycleState(next: ProjectLifecycleState): void {
+    // A failed recovery or closing an already refused handle cannot reopen legacy access.
+    if (this.lifecycle.status === 'refused' && next.status === 'unopened') return;
     this.lifecycle = next;
     if (next.status === 'refused') {
       this.host?.close();
@@ -275,11 +283,13 @@ export class Project implements ProjectEchoLifecyclePort {
     try {
       return await operation();
     } catch (error) {
-      if (error instanceof ProjectLifecycleError && error.code === 'Refused') {
+      if (error instanceof ProjectLifecycleError
+          && (error.code === 'Refused' || error.code === 'ProtocolError' || error.code === 'HostIoError')) {
         this.applyLifecycleState({
           status: 'refused',
           error: { code: 'Refused', message: error.message },
         });
+        if (error.code !== 'Refused') await this.echoHost.terminateProcess();
       }
       throw error;
     }

@@ -507,3 +507,71 @@ test('Echo Project alternating commits and reads across sequential turns maintai
   }
   assert.deepEqual(await findFilesNamed(root, 'warp-receipts.jsonl'), []);
 });
+
+test('an idle host exit invalidates cached reads and close preserves refusal', { timeout: 6000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-idle-'));
+  const wrapper = join(root, 'test-host');
+  const { resolveProjectHostBinary } = await import('../dist/project-echo-host.js');
+  await writeFile(wrapper, '#!/bin/sh\necho $$ > "$1/host.pid"\nexec "' + resolveProjectHostBinary() + '" "$@"\n', {mode: 0o700});
+  const p = new Project(root, undefined, 'desk', undefined, undefined, { projectHostBin: wrapper });
+  t.after(async () => { await p.close(); await rm(root, { recursive:true, force:true }); });
+  await p.open();
+  await p.read();
+  process.kill(Number(await readFile(join(root, 'host.pid'), 'utf8')), 'SIGKILL');
+  const deadline = performance.now() + 1500;
+  while (p.lifecycleState().status === 'ready' && performance.now() < deadline) await new Promise(r => setImmediate(r));
+  assert.equal(p.lifecycleState().status, 'refused');
+  await assert.rejects(p.read(), { code: 'Refused' });
+  await p.close();
+  assert.equal(p.lifecycleState().status, 'refused');
+  await p.recover();
+  assert.equal(p.lifecycleState().status, 'ready');
+});
+
+test('the attachment adapter commits an explicit snapshot without populating the legacy store', async t => {
+  const { warpAttachmentRequestForFile } = await import('../dist/project-files.js');
+  const root = await mkdtemp(join(tmpdir(), 'desk-snapshot-'));
+  const p = new Project(root, undefined, 'desk');
+  t.after(async () => { await p.close(); await rm(root, { recursive:true, force:true }); });
+  await p.open();
+  const file = { path: 'notes/new.txt', revision: 1, author: 'codex', source: 'text 🐱' };
+  const request = warpAttachmentRequestForFile(file);
+  assert.deepEqual(request, {path:file.path, revision:1, author:'codex', mediaType:'text/plain', payloadAtomKind:'raw', payload:file.source, parentNodeId:null});
+  await p.attachWarpRevision(request);
+  assert.equal((await p.readWarpProjection()).head.attachmentCount,1);
+  assert.deepEqual((await p.read()).files,[]);
+});
+
+test('the binary resolver respects CARGO_TARGET_DIR and uses the newest build', async t => {
+  const { mkdir, utimes } = await import('node:fs/promises');
+  const { resolveProjectHostBinary } = await import('../dist/project-echo-host.js');
+  const root = await mkdtemp(join(tmpdir(), 'desk-bin-'));
+  const previous = process.env.CARGO_TARGET_DIR;
+  const pinned = process.env.DESK_PROJECT_HOST_BIN;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.CARGO_TARGET_DIR;
+    else process.env.CARGO_TARGET_DIR = previous;
+    if (pinned !== undefined) process.env.DESK_PROJECT_HOST_BIN = pinned;
+    await rm(root, {recursive:true,force:true});
+  });
+  delete process.env.DESK_PROJECT_HOST_BIN;
+  process.env.CARGO_TARGET_DIR = root;
+  for (const [mode, at] of [['release', 100], ['debug', 200]]) {
+    const binary = join(root, mode, 'desk-project-host');
+    await mkdir(join(root, mode));
+    await writeFile(binary, '', {mode:0o700});
+    await utimes(binary, at, at);
+    assert.equal(resolveProjectHostBinary(), binary);
+  }
+});
+
+test('a malformed host response cannot return the handle to legacy access', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-protocol-'));
+  const wrapper = join(root, 'malformed');
+  await writeFile(wrapper, '#!' + process.execPath + '\nprocess.stdin.once("data", () => console.log("{")); process.stdin.resume();\n', {mode: 0o700});
+  const p = new Project(root, undefined, 'desk', undefined, undefined, { projectHostBin: wrapper });
+  t.after(async () => { await p.close(); await rm(root, { recursive:true, force:true }); });
+  await assert.rejects(p.open(), {code: 'ProtocolError'});
+  assert.equal(p.lifecycleState().status, 'refused');
+  await assert.rejects(p.read(), {code: 'Refused'});
+});

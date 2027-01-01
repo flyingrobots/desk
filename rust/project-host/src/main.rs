@@ -10,7 +10,7 @@ use desk_project_host::{MAX_IPC_LINE_BYTES, ProjectHostSession, handle_ipc_line}
 use desk_project_warp::ProjectName;
 
 fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> io::Result<Option<Vec<u8>>> {
-    let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+    let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(2);
     let mut buf = Vec::new();
     let n = reader.take(cap).read_until(b'\n', &mut buf)?;
     if n == 0 {
@@ -25,6 +25,12 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> io::Result<Opt
             if drained == 0 || discard.ends_with(b"\n") {
                 break;
             }
+        }
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
         }
     }
     Ok(Some(buf))

@@ -3,6 +3,7 @@
 //! exclusive writer-head ownership (`F-6`).
 
 mod commit;
+mod guard;
 
 use std::fs;
 use std::path::PathBuf;
@@ -37,6 +38,7 @@ use self::commit::{CommitFailure, execute_echo_commit, prepare_agent_revision_va
 pub const ECHO_WAL_DIR_NAME: &str = ".echo-warp-wal";
 
 struct ReadySession {
+    epoch: blake3::Hash,
     host: TrustedRuntimeHost,
     genesis_state_root: Hash,
     head: VerifiedHead,
@@ -59,6 +61,7 @@ pub struct ProjectHostSession {
     root_node_id: NodeId,
     writer_head_key: WriterHeadKey,
     state: ActiveState,
+    verified_tick: u64,
 }
 
 impl ProjectHostSession {
@@ -84,6 +87,7 @@ impl ProjectHostSession {
             root_node_id,
             writer_head_key,
             state: ActiveState::Unopened,
+            verified_tick: 0,
         }
     }
 
@@ -122,12 +126,19 @@ impl ProjectHostSession {
     /// Returns [`HostError::NotReady`] if `Unopened`, or [`HostError::Refused`] if already
     /// refused or verification detects corruption.
     pub fn verify(&mut self) -> Result<VerifiedHead, HostError> {
-        let (host_ref, genesis_root) = match &self.state {
+        let (host_ref, genesis_root, epoch) = match &self.state {
             ActiveState::Unopened => return Err(HostError::NotReady),
             ActiveState::Refused(err) => return Err(HostError::Refused(err.clone())),
-            ActiveState::Ready(ready) => (&ready.host, ready.genesis_state_root),
+            ActiveState::Ready(ready) => (&ready.host, ready.genesis_state_root, ready.epoch),
         };
 
+        let wal_dir = self.root.join(ECHO_WAL_DIR_NAME);
+        if guard::epoch(&wal_dir) != Ok(epoch) {
+            return Err(self.transition_to_refused(refusal(
+                "WalEpochChanged",
+                "writer epoch ledger changed during session",
+            )));
+        }
         if let Err(err) = verify_wal_against_live_host(host_ref, self.worldline_id) {
             return Err(self.transition_to_refused(err));
         }
@@ -143,7 +154,11 @@ impl ProjectHostSession {
             Err(err) => return Err(self.transition_to_refused(err)),
         };
 
+        if let Err(err) = guard::check_and_advance(&wal_dir, &projection, self.verified_tick) {
+            return Err(self.transition_to_refused(err));
+        }
         let head = projection.head.clone();
+        self.verified_tick = head.worldline_tick;
         if let ActiveState::Ready(ready) = &mut self.state {
             ready.head = head.clone();
             ready.cached_projection = projection;
@@ -159,13 +174,17 @@ impl ProjectHostSession {
     /// Returns [`HostError::Refused`] if Echo's WAL remains corrupted, or
     /// [`HostError::WriterHeadBusy`] if another writer holds the lease.
     pub fn recover(&mut self) -> Result<VerifiedHead, HostError> {
-        self.state = ActiveState::Unopened;
+        if matches!(self.state, ActiveState::Ready(_)) {
+            return self.verify();
+        }
         self.open_fresh_from_wal()
     }
 
     /// Closes the session, drops cached state, and releases Echo's filesystem WAL writer lease.
     pub fn close(&mut self) {
-        self.state = ActiveState::Unopened;
+        if matches!(self.state, ActiveState::Ready(_)) {
+            self.state = ActiveState::Unopened;
+        }
     }
 
     /// Commits a new agent-produced WARP attachment directly through Echo's `TrustedRuntimeHost`
@@ -299,6 +318,8 @@ impl ProjectHostSession {
             detail: err.to_string(),
         })?;
 
+        guard::preflight(&wal_dir, self.verified_tick)
+            .map_err(|err| self.transition_to_refused(err))?;
         let (mut host, genesis_state_root) = self.build_genesis_host()?;
 
         if let Err(err) = host.enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(&wal_dir)) {
@@ -326,8 +347,13 @@ impl ProjectHostSession {
             Err(err) => return Err(self.transition_to_refused(err)),
         };
 
+        let epoch = guard::epoch(&wal_dir).map_err(|err| self.transition_to_refused(err))?;
+        guard::check_and_advance(&wal_dir, &projection, self.verified_tick)
+            .map_err(|err| self.transition_to_refused(err))?;
         let head = projection.head.clone();
+        self.verified_tick = head.worldline_tick;
         self.state = ActiveState::Ready(Box::new(ReadySession {
+            epoch,
             host,
             genesis_state_root,
             head: head.clone(),

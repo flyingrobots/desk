@@ -54,6 +54,8 @@ release identity on reuse. Tool verification does not validate an answer.
 
 ## Project history and trust
 
+For native attachment snapshots, see the [Project Echo WARP lifecycle](../workspace/README.md#project-echo-warp-lifecycle). Those snapshots have a separate history from the editor transactions below.
+
 The editor and agents use the same [project transaction path](../../../src/node-project.ts).
 Desk turns a save into a create or replace operation. A fork names its
 source revision and destination. Echo evaluates the compiled file operations.

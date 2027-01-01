@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -269,13 +269,13 @@ export function resolveProjectHostBinary(explicitPath?: string): string {
     throw new ProjectLifecycleError('HostUnavailable', `DESK_PROJECT_HOST_BIN does not exist: ${envBin}`);
   }
   const repoRoot = fileURLToPath(new URL('..', import.meta.url));
-  const candidates = [
-    resolve(repoRoot, 'rust/project-host/target/release/desk-project-host'),
-    resolve(repoRoot, 'rust/project-host/target/debug/desk-project-host'),
-  ];
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
-  }
+  const configured = process.env['CARGO_TARGET_DIR'];
+  const dir = configured ? resolve(configured) : resolve(repoRoot, 'rust/project-host/target');
+  const candidates = ['debug', 'release']
+    .map(mode => resolve(dir, mode, 'desk-project-host'))
+    .filter(path => existsSync(path))
+    .sort((left, right) => statSync(right).mtimeMs - statSync(left).mtimeMs);
+  if (candidates[0]) return candidates[0];
   throw new ProjectLifecycleError(
     'HostUnavailable',
     'desk-project-host native binary not found. Build rust/project-host before opening Echo Project lifecycle.',
@@ -300,6 +300,7 @@ export class RustProjectHostClient {
     private readonly root: string,
     private readonly projectName: string,
     private readonly explicitBinary?: string,
+    private readonly onUnexpectedExit?: () => void,
   ) {}
 
   private ensureSpawned(): ChildProcessWithoutNullStreams {
@@ -314,6 +315,7 @@ export class RustProjectHostClient {
     });
     const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
     rl.on('line', line => {
+      if (this.child !== child) return;
       const waiting = this.pending;
       this.pending = undefined;
       waiting?.resolve(line);
@@ -324,12 +326,19 @@ export class RustProjectHostClient {
       }
     });
     child.on('error', err => {
+      if (this.child !== child) return;
+      this.onUnexpectedExit?.();
       const waiting = this.pending;
       this.pending = undefined;
       this.cleanup();
       waiting?.reject(new ProjectLifecycleError('HostUnavailable', `Failed to spawn desk-project-host: ${err.message}`));
     });
+    child.on('exit', () => {
+      if (this.child === child) this.onUnexpectedExit?.();
+    });
     child.on('close', (code, signal) => {
+      if (this.child !== child) return;
+      this.onUnexpectedExit?.();
       const waiting = this.pending;
       this.pending = undefined;
       const detail = this.stderrChunks.join('').trim();
@@ -395,7 +404,7 @@ export class RustProjectHostClient {
     if (!parsed['ok']) {
       const code = parseErrorCode(reqString(parsed, 'code'));
       const message = reqString(parsed, 'message');
-      if (nextState.status !== 'ready') {
+      if (nextState.status === 'unopened') {
         await this.terminateProcess();
       }
       throw new ProjectLifecycleError(code, message);
@@ -403,7 +412,7 @@ export class RustProjectHostClient {
     return parsed;
   }
 
-  private async terminateProcess(): Promise<void> {
+  async terminateProcess(): Promise<void> {
     const proc = this.child;
     this.cleanup();
     if (proc && proc.exitCode === null && !proc.killed) {
