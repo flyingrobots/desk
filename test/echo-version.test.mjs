@@ -12,6 +12,7 @@ test('the editor, native tools and provider archive use one Echo revision', asyn
     'rust/bin/Cargo.lock',
     'rust/project-warp/Cargo.lock',
     'rust/project-host/Cargo.lock',
+    'rust/chat-kernel/Cargo.lock',
   ]) {
     const sources = read(file).split('\n').filter(line => line.startsWith('source = "git+https://github.com/flyingrobots/echo.git?'));
     assert.ok(sources.length > 0, file);

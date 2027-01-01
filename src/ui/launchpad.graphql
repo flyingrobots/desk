@@ -1,0 +1,31 @@
+type DeskLaunchpad @bijouBlock(id: "desk.launchpad", component: "DeskLaunchpad")
+  @bijouTarget(kind: "bijou-terminal", cols: 64, rows: 14) {
+  title: String!
+    @bijouText(id: "desk.launchpad.title", x: 2, y: 1)
+    @bijouI18n(key: "desk.launchpad.title", fallback: "Workspace")
+    @bijouToken(fg: "semantic.desk.title")
+
+  compose: String!
+    @bijouText(id: "desk.launchpad.compose", x: 2, y: 3)
+    @bijouAction(id: "launchpad.compose", command: "launchpad.compose", key: "i")
+    @bijouI18n(key: "desk.launchpad.compose", fallback: "Compose")
+    @bijouToken(fg: "semantic.desk.button")
+
+  files: String!
+    @bijouText(id: "desk.launchpad.files", x: 2, y: 5)
+    @bijouAction(id: "launchpad.files", command: "launchpad.files", key: "f9")
+    @bijouI18n(key: "desk.launchpad.files", fallback: "Project files")
+    @bijouToken(fg: "semantic.desk.button")
+
+  studio: String!
+    @bijouText(id: "desk.launchpad.studio", x: 2, y: 7)
+    @bijouAction(id: "launchpad.studio", command: "launchpad.studio", key: "f8")
+    @bijouI18n(key: "desk.launchpad.studio", fallback: "Studio")
+    @bijouToken(fg: "semantic.desk.button")
+
+  settings: String!
+    @bijouText(id: "desk.launchpad.settings", x: 2, y: 9)
+    @bijouAction(id: "launchpad.settings", command: "launchpad.settings", key: "f2")
+    @bijouI18n(key: "desk.launchpad.settings", fallback: "Settings")
+    @bijouToken(fg: "semantic.desk.button")
+}

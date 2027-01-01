@@ -988,7 +988,7 @@ test('submitted group-chat turn advances through debounce and typing timers whil
   await runtime.settle();
   await runtime.press('\r');
 
-  // Submit a group-chat prompt (uses VirtualScheduler debounce + typing jitter).
+  // Submit a group-chat prompt.
   await runtime.press('i');
   for (const ch of '@codex hello from cosmos') await runtime.press(ch);
   await runtime.press('\r');
@@ -1001,7 +1001,7 @@ test('submitted group-chat turn advances through debounce and typing timers whil
   await runtime.press('y');
   assert.equal(runtime.model.screen, 'title');
 
-  // Pulse while on title: VirtualScheduler must advance through debounce (300ms) + typing jitter (<= 2500ms).
+  // Pulse while on title: VirtualScheduler must dispatch the pending turn.
   for (let i = 0; i < 8 && startedCount === 0; i += 1) {
     await runtime.pulse(0.5);
   }

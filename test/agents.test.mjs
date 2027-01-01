@@ -30,6 +30,45 @@ test('only a partner reply in this exchange invites banter, in either speaking o
   }
 });
 
+test('Grok gets both signature lines in its chat instructions', () => {
+  const prompt = promptWithContext('Hello', [], 'grok', undefined, true, '');
+  assert.match(prompt, /I am Grok\..*Grok out\./u);
+});
+
+test('Grok display and speech keep one signature even when the model omits it in speech', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-grok-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const config = join(root, 'agents.json');
+  const log = join(root, 'chat.jsonl');
+  const settings = { DESK_AGENTS_CONFIG: config, DESK_CHAT_LOG: log, XDG_STATE_HOME: root, DESK_PURE_TOOLCHAIN: root };
+  for (const [key, value] of Object.entries(settings)) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+    process.env[key] = value;
+  }
+  const display = 'I am Grok.\n**Hello.**\nGrok out.';
+  const spoken = 'I am Grok.\nHi.\nGrok out.';
+  const reply = display + '\n---DESK SPEECH---\nHi.';
+  await writeFile(config, JSON.stringify({ agents: [{
+    id: 'grok', command: process.execPath,
+    args: ['-e', 'process.stdin.resume(); process.stdout.write(process.argv[1])', reply],
+  }] }));
+  const agents = await openAgents();
+  const ended = await new Promise(resolve => {
+    agents.start(agents.profiles[0], 'Hello', event => {
+      if (event.type === 'agent.ended') resolve(event);
+    }, undefined, true);
+  });
+  assert.equal(ended.error, undefined);
+  assert.equal(ended.response, display);
+  assert.equal(ended.spoken, spoken);
+  const saved = JSON.parse((await readFile(log, 'utf8')).trim().split('\n').at(-1));
+  assert.deepEqual([saved.role, saved.text, saved.spoken], ['assistant', display, spoken]);
+});
+
 function fakeDraftEngine() {
   let onDraft;
   return {
@@ -122,7 +161,7 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   assert.equal(runtime.model.view, 'workspace');
   assert.equal(runtime.model.flash.text, '[AI] agy\nReply: hello $(date)');
   const readFrame = () => Array.from({ length: 24 }, (_, row) => runtime.frame.getRow(row).map(({ char }) => char).join(''));
-  assert.doesNotMatch(readFrame().join('\n'), /Reply: hello/u);
+  assert.match(readFrame().join('\n'), /Reply: hello/u);
   assert.match(readFrame()[Math.floor(24 * 0.27) - 1], /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/u);
   assert.match(readFrame()[23], /test-engine · Preparing/u);
   beginSpeaking();
@@ -175,7 +214,7 @@ test('Desk routes a per-message override to a real local subprocess and streams 
   assert.equal(entries.at(-1).text, echoed);
 });
 
-test('Desk shows typing jitter, respects an @agent handoff after speech, and lets human messages interrupt speech and bundle', async (t) => {
+test('Desk shows active generation, respects an @agent handoff after speech, and lets human messages interrupt speech and generation', async (t) => {
   const ctx = initDefaultContext();
   const calls = [];
   const profiles = ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' }));
@@ -215,11 +254,10 @@ test('Desk shows typing jitter, respects an @agent handoff after speech, and let
 
   const rowText = (row) => runtime.frame.getRow(row).map(({ char }) => char).join('');
   await submit('first');
-  // At 1.6s: past 1.5s human debounce, inside 0.8..2.5s typing jitter.
-  await runtime.pulse(1.6);
+  // Observe the typing indicator on the first tick.
+  await runtime.pulse(0.001);
   assert.equal(runtime.model.typingAgent, 'codex');
   assert.match(rowText(24 - Math.floor(24 * 0.27)), /Typing\./u);
-  await runtime.pulse(2.5);
   assert.equal(calls.length, 1);
 
   calls[0].emit({ type: 'agent.ended', response: 'The stars are out.\n@agy' });
@@ -255,9 +293,9 @@ test('Desk shows typing jitter, respects an @agent handoff after speech, and let
   await runtime.pulse(0.1);
   await submit('bundled follow-up');
   await runtime.pulse(4.5);
-  assert.equal(calls.length, 3);
-  assert.equal(calls[2].id, 'codex');
-  assert.equal(calls[2].prompt, 'direct\nbundled follow-up');
+  assert.deepEqual(calls.slice(2).map(call => [call.id, call.prompt]), [
+    ['codex', 'direct'], ['codex', 'bundled follow-up'],
+  ]);
 });
 
 test('F6 opens the shared tool shelf through the workspace without starting an agent', async (t) => {
@@ -1162,4 +1200,112 @@ process.stdin.on('end', () => {
     capturedAttempts[0].context.recent.every((entry) => entry.turn !== 'standalone check'),
     true,
   );
+});
+
+test('Desk shows partial words and speaks completed sentences once before and after completion', async t => {
+  const ctx = initDefaultContext();
+  const spoken = [];
+  let send;
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles: [{ id: 'codex', command: 'codex', args: [], input: 'stdin' }], defaultAgent: 'codex',
+    start(_, prompt, emit) { send = emit; return { turnId: '1', dispose() {} }; },
+  }, undefined, {
+    engines: ['test'], canInstallKokoro: false,
+    async speak(_, text) { spoken.push(text); },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  for (const key of 'ihi\r') await runtime.press(key);
+  await runtime.pulse(0.01);
+  send({ type: 'agent.output', text: 'Diagnostic.', replyDelta: '' });
+  send({ type: 'agent.output', text: 'DESK_TOOL something.' });
+  send({ type: 'agent.output', text: 'Working.', replace: true, toolProgress: true });
+  send({ type: 'agent.output', text: 'First' });
+  await runtime.settle();
+  assert.match(runtime.model.flash.text, /First$/);
+  const rows = Array.from({ length: 24 }, (_, row) => runtime.frame.getRow(row).map(cell => cell.char).join(''));
+  assert.match(rows.join('\n'), /First/);
+  assert.deepEqual(spoken, []);
+  send({ type: 'agent.output', text: '. Second' });
+  await runtime.settle();
+  assert.deepEqual(spoken, ['First.']);
+  send({ type: 'agent.ended', response: 'First. Second' });
+  await runtime.settle();
+  assert.deepEqual(spoken, ['First.', 'Second']);
+});
+
+test('Ctrl+X cancels active narration and drops queued sentences and late output', async t => {
+  const ctx = initDefaultContext();
+  const spoken = [];
+  let send;
+  let active;
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles: [{ id: 'codex', command: 'codex', args: [], input: 'stdin' }], defaultAgent: 'codex',
+    start(_, prompt, emit) { send = emit; return { turnId: '1', dispose() {} }; },
+  }, undefined, {
+    engines: ['test'], canInstallKokoro: false,
+    speak(_, text, engine, signal) {
+      active = signal;
+      spoken.push(text);
+      return new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  for (const key of 'ihi\r') await runtime.press(key);
+  await runtime.pulse(0.01);
+  send({ type: 'agent.output', text: 'First.' });
+  await runtime.settle();
+  send({ type: 'agent.output', text: ' Second.' });
+  await runtime.settle();
+  assert.deepEqual(spoken, ['First.']);
+  await runtime.press('\x18');
+  send({ type: 'agent.ended', response: 'First. Second. Third.' });
+  await runtime.settle();
+  assert.equal(active.aborted, true);
+  assert.deepEqual(spoken, ['First.']);
+  assert.equal(runtime.model.flash, undefined);
+});
+
+test('Natural mode pauses one speaker for one listener and resumes without replay', async t => {
+  const ctx = initDefaultContext();
+  const events = [];
+  const profiles = ['codex', 'agy', 'grok'].map(id => ({ id, command: id, args: [], input: 'stdin' }));
+  let send;
+  let end;
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    start(_, prompt, emit) { send = emit; return { turnId: 'talk', dispose() {} }; },
+    async interject(profile, context) {
+      events.push([profile.id, context.speaker, context.text]);
+      return { kind: 'INTERRUPT', text: 'Check the units.' };
+    },
+  }, undefined, {
+    engines: ['test'], canInstallKokoro: false,
+    async speak(source, text, engine, signal, level, caption) {
+      events.push(source);
+      if (source !== 'desk-codex') { caption(text); return; }
+      caption(text, () => {
+        events.push('pause');
+        return () => events.push('resume');
+      });
+      await new Promise(resolve => { end = resolve; });
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(110, 48);
+  await runtime.press('\x1bOQ');
+  for (let i = 0; i < 12; i++) await runtime.press('\x1b[B');
+  await runtime.press('\x1b[C');
+  assert.equal(runtime.model.settings.dynamics, 'Natural');
+  await runtime.press('\x1b');
+  for (const key of 'i@codex hello\r') await runtime.press(key);
+  await runtime.pulse(0.01);
+  send({ type: 'agent.ended', response: 'It takes five seconds.' });
+  await new Promise(resolve => setImmediate(resolve));
+  await runtime.settle();
+  assert.deepEqual(events, ['desk-codex', ['agy', 'codex', 'It takes five seconds.'],
+    ['grok', 'codex', 'It takes five seconds.'], 'pause', 'desk-agy', 'resume']);
+  end();
+  await runtime.settle();
 });

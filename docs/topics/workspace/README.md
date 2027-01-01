@@ -1,10 +1,12 @@
 # Workspace controls
 
+Use `npm start` for the live Rune window or `npm run tui` for the standalone terminal. In the window, press `V` to switch presentations without interrupting the session. While typing, searching or browsing files, use `F4` so the editor can accept a literal `v`. For a disposable session with sample data and no audio, use `npm run preview`.
+
 Desk starts on a boot screen, then an animated contour title screen. Press **Enter** to open **cosmos**, the workspace with the starfield, kittens, and prompt. `Ctrl+K` opens the command palette from the title screen or cosmos. `Ctrl+C` opens the quit confirm dialog from any of those screens.
 
 ## Open cosmos
 
-Launch paints a Bijou contour field while Desk loads the engine, agents, speech, and meshes. When boot finishes, the same field stays on the title screen with a rasterized **DESK** wordmark and **Press Enter**. Press `Esc` or `Ctrl+C` on the title screen to open a quit prompt; `Y` or Enter quits, and `N`, `Esc`, or `q` returns to the title screen. Press `Ctrl+K` to open **Commands**. After Enter, cosmos keeps the controls on this page.
+Desk animates a contour field while loading the engine, agents, speech and meshes. Once the room is ready, the title shows **Enter Desk** in Rune and **Press Enter** in Bijou. Press `Esc` or `Ctrl+C` on the title screen to open a quit prompt; `Y` or Enter quits, and `N`, `Esc`, or `q` returns to the title screen. Press `Ctrl+K` to open **Commands**. After Enter, cosmos keeps the controls on this page.
 
 ## Commands
 

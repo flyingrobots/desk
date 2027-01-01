@@ -1,10 +1,39 @@
 # Develop Desk
 
-The TypeScript UI uses Bijou. A Rust library compiled to WebAssembly owns the application state. The terminal keeps cursor position and layout local. Launch runs one application, `createDeskApplication`. Its state stack begins in boot, stacks the title screen when services are ready, and replaces the title screen with cosmos after Enter. `Ctrl+K` opens the Bijou command palette in a `modal()` overlay. **Return to title screen** and idle cosmos `Esc` open a return confirm modal; confirming it replaces cosmos with the title screen and keeps the cosmos runtime so Enter can restore it. `Esc` on the title screen, `Ctrl+C`, and **Quit Desk** open Bijou’s quit confirm modal from `renderShellQuitOverlay`. `schemas/desk.application.graphql` defines that state stack and the CLI argument parser, `scripts/desk-cli.mjs` defines Parley-vous discovery metadata and option bounds, and `schemas/desk.echo.tick.v1.json` and `schemas/desk.engine.status.v1.json` define the Parley wire record schemas.
+Desk defaults to the native Rune window. Both the window and standalone terminal mount `createDeskApplication` with `runDeskSession`. The window requests the Bijou surface and native presentation tree from a single render. The terminal requests the surface alone. Switching the window's presentation preserves the running session.
 
-Start with the [local build](../../../README.md#run-locally). For TypeScript development, run `npm run dev` after the initial build. Run `npm run build:wasm` again when the Rust source changes.
+The Wesley UI scenes in `src/ui` define the welcome action, workspace shortcuts, composer binding and revision inspector. The [shared shortcuts](../../../src/blocks/shortcuts.ts) resolve each command by ID for keyboard input and native controls. Other components use [Bijou blocks](../../../packages/bijou-rune/README.md#add-a-component) with TypeScript layout and custom GPU drawing where needed. Add the component once, then exercise it through both presentations.
+
+## Session and input
+
+Desk runs one application. Its state stack begins in boot, stacks the title screen when services are ready, and replaces the title screen with cosmos after Enter. `Ctrl+K` opens the Bijou command palette in a `modal()` overlay. **Return to title screen** and idle cosmos `Esc` open a return confirm modal; confirming it replaces cosmos with the title screen and keeps the cosmos runtime so Enter can restore it. `Esc` on the title screen, `Ctrl+C`, and **Quit Desk** open Bijou’s quit confirm modal from `renderShellQuitOverlay`. `schemas/desk.application.graphql` defines that state stack and the CLI argument parser, `scripts/desk-cli.mjs` defines Parley-vous discovery metadata and option bounds, and `schemas/desk.echo.tick.v1.json` and `schemas/desk.engine.status.v1.json` define the Parley wire record schemas.
+
+Start with the [local build](../../../README.md#run-locally). Use `npm run dev` to rebuild and start the live window. Use `npm run dev:tui` for the standalone TypeScript terminal. Run `npm run build:wasm` again when Rust code for the Wasm target changes. `npm test` includes block parity and window session tests. See the [Rune guide](../../../experiments/rune-block/README.md#run-locally) for native builds and GPU capture.
 
 The [Echo draft pilot](../../../experiments/echo-draft/README.md) runs the editor against a pinned Echo host through Node/Wasm.
+
+## Use Just
+
+Run `just` from Desk or a subdirectory to list the [recipes](../../../justfile). Use Just 1.60 or later for per-command help. Follow [Run locally](../../../README.md#run-locally) for the toolchains and profile settings. On a new checkout, `just setup` runs `npm ci` (replacing `node_modules`) and builds Desk. The first Rune fetch needs Git with `clone --revision` support. If you have an older Git, [prepare Rune manually](../../../experiments/rune-block/README.md#run-locally) first. Setup leaves an existing Rune checkout alone and stops if its revision differs.
+
+Run `just doctor` to check the installation. Use `just preview` for the offline window. For a live session, `just dev` builds and opens the native window, `just run` opens the last build immediately, and `just tui` starts the standalone terminal without building Rune.
+
+By default, `just dev` skips build progress and warnings from the pinned Rune checkout. Desk warnings and compiler errors stay visible. Use `just build --verbose` for full build diagnostics or `just dev --verbose` to include Rune's startup timings as well. Set `RUNE_PERF_WARN=1` to see those timings with `just run`.
+
+Use `just check` for a quick type and Rust check or `just verify` for the build, application tests, Rust suites and Echo and Parley integrations.
+
+### Capture the cell flip
+
+With FFmpeg on your path, record the [offline sequence](../../../experiments/rune-block/flip.json). Each run replaces the MP4 with the chosen name in `target/`. Pick a fresh name to keep an earlier take.
+
+```sh
+just record --help
+just record --fps 120 --quality 12 --name flip-120
+```
+
+_Listing 1. Write an 11.9-second clip to `target/flip-120.mp4`._
+
+The options are independent and can appear in any order. Without options, `just record` writes `target/desk-wave.mp4` at 60 fps with an H.264 constant rate factor of 16. Lower `--quality` values give higher fidelity. Use `just compare` for two still images of the same inspector revision in `target/bijou.png` and `target/native.png`.
 
 ## Why the draft build resolves Studio
 
@@ -18,7 +47,7 @@ npm run build
 npm run test:parley
 ```
 
-_Listing 1. Trace the renderer to Desk, rebuild both Wasm targets and exercise the terminal integration._
+_Listing 2. Trace the renderer to Desk, rebuild both Wasm targets and exercise the terminal integration._
 
 ## Application and CLI schema
 
@@ -35,7 +64,7 @@ npm test
 npm run test:parley
 ```
 
-_Listing 2. Regenerate the application and CLI schema outputs and verify the build and tests._
+_Listing 3. Regenerate the application and CLI schema outputs and verify the build and tests._
 
 ## UI source
 
@@ -48,7 +77,9 @@ WUI_ROOT=/path/to/wesley-ui BIJOU_ROOT=/path/to/bijou npm run compile:ui
 npm test
 ```
 
-_Listing 3. Regenerate the workspace scene and run the tests after changing the UI source._
+_Listing 4. Regenerate the workspace scene and run the tests after changing the UI source._
+
+`just scenes --help` shows how to pass those same checkout paths with `--wesley` and `--bijou`. Omitted options use `WUI_ROOT` and `BIJOU_ROOT` respectively.
 
 ## Commands and events
 

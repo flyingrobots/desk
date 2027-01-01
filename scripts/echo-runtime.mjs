@@ -10,6 +10,7 @@ for (const path of [
   'experiments/echo-draft/Cargo.lock',
   'rust/project-warp/Cargo.lock',
   'rust/project-host/Cargo.lock',
+  'rust/chat-kernel/Cargo.lock',
 ]) {
   const lock = readFileSync(join(root, path), 'utf8');
   const sources = lock.split('\n').filter(line => line.startsWith('source = "git+https://github.com/flyingrobots/echo.git?'));

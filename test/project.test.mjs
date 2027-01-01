@@ -36,7 +36,9 @@ test('project revisions require Ambyte and replayable Echo ticks, with authorshi
   assert.equal(snapshot.files[1].attachment.parent, snapshot.history[0].attachment.commit);
   assert.equal(snapshot.files[0].attachment.parent, snapshot.history[0].attachment.commit);
   const tick = join(root, '1', 'tick.json');
-  await writeFile(tick, (await readFile(tick, 'utf8')).replace('first', 'changed'));
+  const entry = JSON.parse(await readFile(tick, 'utf8'));
+  entry.event.change.attachments[0].content.key = '0'.repeat(64);
+  await writeFile(tick, JSON.stringify(entry));
   await assert.rejects(new Project(root, kit).read(), /mismatch/u);
 });
 
@@ -513,7 +515,7 @@ test('an idle host exit invalidates cached reads and close preserves refusal', {
   const wrapper = join(root, 'test-host');
   const { resolveProjectHostBinary } = await import('../dist/project-echo-host.js');
   await writeFile(wrapper, '#!/bin/sh\necho $$ > "$1/host.pid"\nexec "' + resolveProjectHostBinary() + '" "$@"\n', {mode: 0o700});
-  const p = new Project(root, undefined, 'desk', undefined, undefined, { projectHostBin: wrapper });
+  const p = new Project(root, undefined, 'desk', undefined, undefined, undefined, { projectHostBin: wrapper });
   t.after(async () => { await p.close(); await rm(root, { recursive:true, force:true }); });
   await p.open();
   await p.read();
@@ -569,7 +571,7 @@ test('a malformed host response cannot return the handle to legacy access', asyn
   const root = await mkdtemp(join(tmpdir(), 'desk-protocol-'));
   const wrapper = join(root, 'malformed');
   await writeFile(wrapper, '#!' + process.execPath + '\nprocess.stdin.once("data", () => console.log("{")); process.stdin.resume();\n', {mode: 0o700});
-  const p = new Project(root, undefined, 'desk', undefined, undefined, { projectHostBin: wrapper });
+  const p = new Project(root, undefined, 'desk', undefined, undefined, undefined, { projectHostBin: wrapper });
   t.after(async () => { await p.close(); await rm(root, { recursive:true, force:true }); });
   await assert.rejects(p.open(), {code: 'ProtocolError'});
   assert.equal(p.lifecycleState().status, 'refused');

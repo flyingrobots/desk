@@ -1,0 +1,16 @@
+[package]
+name = "desk-listen"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+# Keep native inference dependencies out of the editor and its Wasm builds.
+[workspace]
+
+[dependencies]
+cpal = "0.15.3"
+transcribe-rs = { version = "=0.3.12", features = ["whisper-metal", "onnx"] }
+serde_json = "1"
+
+[profile.release]
+debug = false

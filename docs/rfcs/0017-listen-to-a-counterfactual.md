@@ -64,7 +64,7 @@ can leave an old voice ringing. That distinction is audible.
 
 [Project files](0011-ambyte-project-files.md) provide revisioned inputs.
 [Records](../topics/records/README.md) describe Echo commits. Desk’s causal debugger
-verifier ([`experiments/group-chat-graph-model/rust-kernel/src/verifier/`](../../experiments/group-chat-graph-model/rust-kernel/src/verifier/),
+verifier ([`rust/chat-kernel/src/verifier/`](../../rust/chat-kernel/src/verifier/),
 merged into `main` via PR #140 at `d93cccd3`) provides reference verification patterns.
 Neither a score revision nor a tick receipt alone identifies what entered the mixer. This
 proposal adds that join.
@@ -217,7 +217,7 @@ anchor without a Take A anchor establishes only that A and B share that parent a
 one edit — not that A is the authentic recorded performance — and must not display **Verified
 fork** for `Replay A`. A digest supplied solely inside the bundle establishes internal
 consistency only. Reuse the causal debugger’s verification work
-([`experiments/group-chat-graph-model/rust-kernel/src/verifier/`](../../experiments/group-chat-graph-model/rust-kernel/src/verifier/))
+([`rust/chat-kernel/src/verifier/`](../../rust/chat-kernel/src/verifier/))
 where compatible (checking music-domain type compatibility during G3 rather than assuming it),
 and require an explicit check of the music-domain transition.
 

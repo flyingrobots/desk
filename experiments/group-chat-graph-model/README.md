@@ -9,7 +9,7 @@ created: 2026-12-20T00:00:00Z
 
 Interactive causal debugger demonstrating multi-agent group-chat floor arbitration, speculative cancellation, `RFC 0007` observation receipts, `RFC 0010` invocation identity, pairwise footprint contention, cross-worldline presentation direction, and counterfactual worldline forking on real Echo `warp-core` compiled to `wasm32-unknown-unknown`.
 
-Rust owns the simulation (`warp-core` + `warp-wasm` pinned to `flyingrobots/echo` [`845b531`](https://github.com/flyingrobots/echo/tree/845b53191fa487233b6e99f51af0c02551cdb06b)). D3.js and GSAP render evidence-projected motion with persistent seat-anchored spatial layout. The browser hosts the WebAssembly kernel directly with zero JavaScript fallback simulator (`engine.js` does not exist).
+Rust owns the simulation via Desk's promoted [`rust/chat-kernel/`](../../rust/chat-kernel/Cargo.toml) crate (`desk-chat-kernel`, using `warp-core` + `warp-wasm` pinned to `flyingrobots/echo` [`845b531`](https://github.com/flyingrobots/echo/tree/845b53191fa487233b6e99f51af0c02551cdb06b)). This directory is its visual causal debugger and verifier client: D3.js and GSAP render evidence-projected motion with persistent seat-anchored spatial layout, and the browser hosts the WebAssembly kernel directly with zero JavaScript fallback simulator (`engine.js` does not exist).
 
 ## Earning the Gate A.1 Release Criterion
 
@@ -43,6 +43,18 @@ _Figure 1. Isolated `pkg-verifier/` WebAssembly UI rendering the `P01` verdict o
 
 _Figure 2. Separate live Scene 04 rehearsal run (`index.html`) showing `observe_director_award_with_verified_parent` refusing the altered `"agy"` envelope pre-commit so `W_director` remains at frontier tick `0` without committing an observation or focus lease._
 
+## Rewind a floor decision
+
+Follow the build instructions below. Open [Wallet Walkthrough](http://127.0.0.1:8787/index.html), then press **R** outside the composer. The debugger seeks from `w0@c19` to the previous winning bid at `w0@c16`. Agy scored 95, lost 20 for recency and fell below 85. Codex won with 88. Reopen a prompt to see what that bidder received. **R** again goes to the preceding decision. **Space**, then **R** still goes to genesis.
+
+Choose **Fork & ask @agy (fixture)** to fork before the award and submit a new direct request in the child. Press **Step** twice, then **Deliver @agy Reply** for a synthetic continuation. The original branch stays intact. Desk never generated a secret alternate answer here.
+
+**Optional sound experiment.** Open the [audio preview](http://127.0.0.1:8787/index.html?preview=rewind), choose **Play WAV…** and press **R** during the clip or when it finishes. This plays up to the last three seconds of scheduled samples backward. It accelerates, then slows as the graph settles. A short tape sound stands in when there is no clip. **Mute rewind** stops the preview and drops the clip. Use Instant pacing or system reduced motion to skip the visual effect.
+
+The preview accepts a local mono or stereo WAV up to 12 seconds and 4 MB. It keeps the decoded clip in browser memory for one rewind. Changing cuts, muting or hiding the page cancels it. This standalone bench has no microphone, upload, live Desk mix or provider connection. The regular debugger remains silent. The [workspace design](../../docs/topics/workspace/warp-runtime.md#floor-inspector-and-rewind) specifies the separate permissions needed to audition real output.
+
+Run `node --test rewind.test.mjs` for the sample and selection checks. With the workbench built and Playwright available, run `node verify-rewind.mjs` for an offline, muted browser check. Set `PLAYWRIGHT_MODULE` to the installed module directory and `CHROME_EXECUTABLE` to the browser path when using system Chrome.
+
 ## Prerequisites, Build, & Run (`Makefile`)
 
 Building and verifying the workbench locally requires the pinned Rust WebAssembly toolchain and an offline Chromium runner, summarized in Table 2.
@@ -69,7 +81,7 @@ _Listing 1. Command to compile separated WebAssembly packages and serve the inte
 > [!WARNING]
 > **Destructive artifact targets (`make verify` and `make clean`):**
 > - `make verify` deletes and regenerates `traces/verify-run-manifest.json`, `traces/bundles/**`, `traces/trusted/*.cbor`, and `traces/verdicts/*.json` under a fresh `VERIFY_RUN_NONCE` before running browser and native checks.
-> - `make clean` deletes `rust-kernel/target/` plus all gitignored `pkg*/`, `traces/`, `screenshots/`, and `recordings/` outputs (including the `traces/bundles/` inputs used by the standalone CLI examples in Listing 2 and Listing 3; tracked `docs/assets/*.png` files are preserved). Do **not** run `make clean` until you have finished inspecting or archiving generated bundles.
+> - `make clean` deletes `../../rust/chat-kernel/target/` plus all gitignored `pkg*/`, `traces/`, `screenshots/`, and `recordings/` outputs (including the `traces/bundles/` inputs used by the standalone CLI examples in Listing 2 and Listing 3; tracked `docs/assets/*.png` files are preserved). Do **not** run `make clean` until you have finished inspecting or archiving generated bundles.
 
 | Target | Purpose |
 | --- | --- |
@@ -80,7 +92,7 @@ _Listing 1. Command to compile separated WebAssembly packages and serve the inte
 | `make headless` | Run the native headless runner in human-readable mode (`--human`). |
 | `make traces` | Export machine-readable JSONL traces (`99` schema-validated records) to `traces/headless.jsonl`. |
 | `make verify` | Regenerate all three separated WASM targets (`pkg/`, `pkg-verifier/`, and `pkg-test-harness/`), run `verify-browser.mjs` with a fresh `VERIFY_RUN_NONCE`, and run all three release Rust test suites with `REQUIRE_BROWSER_FIXTURES=1`. |
-| `make clean` | Remove `rust-kernel/target/` and all generated `pkg*/`, `traces/`, `screenshots/`, and `recordings/` directories. |
+| `make clean` | Remove `../../rust/chat-kernel/target/` and all generated `pkg*/`, `traces/`, `screenshots/`, and `recordings/` directories. |
 
 _Table 3. `Makefile` workflow targets. Every target runs offline once Cargo dependencies and `vendor/` assets are cached._
 
@@ -129,7 +141,7 @@ _Table 6. Optional `KernelPort` methods left unimplemented. Invoking any unimple
 
 ## Gate A.1 Portable WAL Evidence Bundle & Four-Property Recovery
 
-Completed two-worldline sessions (`W_chat` + `W_director` inside one private `warp_core::TrustedRuntimeHost` with `enable_in_memory_runtime_wal()`) export a canonical CBOR evidence bundle (`desk.exp.presentation_bundle/v1` in `rust-kernel/src/portable_bundle.rs`). Decoding a bundle in a fresh native process or an isolated WebAssembly instance (`pkg-verifier/`) with zero shared memory evaluates four distinct portability properties separately, as detailed in Table 7.
+Completed two-worldline sessions (`W_chat` + `W_director` inside one private `warp_core::TrustedRuntimeHost` with `enable_in_memory_runtime_wal()`) export a canonical CBOR evidence bundle (`desk.exp.presentation_bundle/v1` in `../../rust/chat-kernel/src/portable_bundle.rs`). Decoding a bundle in a fresh native process or an isolated WebAssembly instance (`pkg-verifier/`) with zero shared memory evaluates four distinct portability properties separately, as detailed in Table 7.
 
 | Property | What `decode_and_recover_read_only` Verifies | Pinned `warp-core` `845b531` Boundary |
 | --- | --- | --- |
@@ -142,16 +154,16 @@ _Table 7. Four-property cross-instance WAL portability contract and pinned `warp
 
 ## Standalone `echo-presentation-verify` CLI & Clean Browser Verifier
 
-The pure verification engine (`rust-kernel/src/verifier.rs`) has zero dependency edges to `bridge.rs`, `GroupChatKernel`, or browser UI state, and compiles into both the native `echo-presentation-verify` CLI (`rust-kernel/src/bin/echo-presentation-verify.rs`, with Draft 2020-12 JSON Schemas under `schemas/` served via `--schema` and `--help`) and the isolated `pkg-verifier/` WebAssembly package (`verify_presentation_bundle_cbor(policy_bytes, bundle_bytes)`, verified in a blank Playwright browser route `clean-wasm-verifier.html` inside `verify-browser.mjs` with zero `index.html` or `init_chat` globals).
+The pure verification engine (`../../rust/chat-kernel/src/verifier.rs`) has zero dependency edges to `bridge.rs`, `GroupChatKernel`, or browser UI state, and compiles into both the native `echo-presentation-verify` CLI (`../../rust/chat-kernel/src/bin/echo-presentation-verify.rs`, with Draft 2020-12 JSON Schemas under `../../rust/chat-kernel/schemas/` served via `--schema` and `--help`) and the isolated `pkg-verifier/` WebAssembly package (`verify_presentation_bundle_cbor(policy_bytes, bundle_bytes)`, verified in a blank Playwright browser route `clean-wasm-verifier.html` inside `verify-browser.mjs` with zero `index.html` or `init_chat` globals).
 
 External verification policies (`desk.exp.verification_policy/v1`) are minted out of band from pinned `chat_contract_package` and `director_contract_package` digests, canonical genesis constructors, explicit `RoundSelectorV1` rules, and either regenerated reference fixtures (`AnchorOriginKind::RegeneratedReferenceFixture`, reporting `verified_claim_scope: "dual_world_regenerated_fixture_conformance"` and `authenticated_historical_performance: false`) or externally supplied historical commitments via `--external-chat-anchor <tick>:<root_hex>:<commit_hex>` and `--external-director-anchor <tick>:<root_hex>:<commit_hex>` (`AnchorOriginKind::ExternalHistoricalCommitment`, setting `authenticated_historical_performance: true` only when both worldlines carry external commitments).
 
 After running `NODE_PATH=/path/to/node_modules make verify` once to populate `traces/bundles/`, mint an operator policy and verify the default honest bundle:
 
 ```bash
-cargo run --locked --release --manifest-path rust-kernel/Cargo.toml --bin echo-presentation-verify -- \
+cargo run --locked --release --manifest-path ../../rust/chat-kernel/Cargo.toml --bin echo-presentation-verify -- \
   mint-policy --session-id a1-7-browser-dual-order --out traces/trusted/operator-policy.cbor
-cargo run --locked --release --manifest-path rust-kernel/Cargo.toml --bin echo-presentation-verify -- \
+cargo run --locked --release --manifest-path ../../rust/chat-kernel/Cargo.toml --bin echo-presentation-verify -- \
   verify --policy traces/trusted/operator-policy.cbor --bundle traces/bundles/honest --json
 ```
 
@@ -167,15 +179,15 @@ To verify interactive browser rehearsal bundles downloaded via **Export Active S
 
 ```bash
 # Direct 2-click UI rehearsal export (Deliver Causal Award -> 23,600 ms -> Export Active Session):
-cargo run --locked --release --manifest-path rust-kernel/Cargo.toml --bin echo-presentation-verify -- \
+cargo run --locked --release --manifest-path ../../rust/chat-kernel/Cargo.toml --bin echo-presentation-verify -- \
   mint-policy --session-id gate-a-session-1 --out traces/trusted/rehearsal-2click-policy.cbor
 
 # Stepped 4-click UI rehearsal export (Deliver Causal Award -> 20,000 ms -> 22,000 ms -> 23,600 ms):
-cargo run --locked --release --manifest-path rust-kernel/Cargo.toml --bin echo-presentation-verify -- \
+cargo run --locked --release --manifest-path ../../rust/chat-kernel/Cargo.toml --bin echo-presentation-verify -- \
   mint-policy --session-id gate-a-session-1 --director-clock-ms 20000,22000,23600 --out traces/trusted/rehearsal-4click-policy.cbor
 
 # Time-first arrival order bundle (advanceTime(23,600) -> observeAward):
-cargo run --locked --release --manifest-path rust-kernel/Cargo.toml --bin echo-presentation-verify -- \
+cargo run --locked --release --manifest-path ../../rust/chat-kernel/Cargo.toml --bin echo-presentation-verify -- \
   mint-policy --session-id a1-7-browser-dual-order --arrival-order time-first --out traces/trusted/operator-time-first-policy.cbor
 ```
 

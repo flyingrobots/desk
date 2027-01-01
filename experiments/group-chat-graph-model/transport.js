@@ -10,8 +10,10 @@ import {
   renderProvenanceTab,
 } from "./inspector.js";
 import { evaluatePointerWitness } from "./pointer-witness.js";
+import { createDeck, precedingAward } from "./rewind.mjs";
+import { playTapeView } from "./tape-view.mjs";
 
-// Application `KernelPort::dispatch_intent` EINT operation IDs (matching `rust-kernel/src/protocol.rs`)
+// Application `KernelPort::dispatch_intent` EINT operation IDs (matching `rust/chat-kernel/src/protocol.rs`)
 const APP_OP_STEP_BATCH = 0x4341_0001;
 const APP_OP_FORK_FROM_CUT = 0x4341_0002;
 const APP_OP_SEEK_CUT = 0x4341_0003;
@@ -25,7 +27,7 @@ const APP_OP_REHEARSE_AWARD_RECONCILE = 0x4341_000e;
 const APP_OP_REHEARSE_AWARD_EXIT = 0x4341_000f;
 const APP_OP_REHEARSE_AWARD_INJECT_LIE = 0x4341_0010;
 
-// Application `KernelPort::observe` Query IDs (matching `rust-kernel/src/protocol.rs`)
+// Application `KernelPort::observe` Query IDs (matching `rust/chat-kernel/src/protocol.rs`)
 const QUERY_CHAT_ROOM = 0x4351_0001;
 const QUERY_CHAT_GRAPH = 0x4351_0002;
 const QUERY_CHAT_DECISION = 0x4351_0003;
@@ -144,7 +146,8 @@ function cycleTheme() {
 }
 
 // --- Real Echo WASM ABI calls ---
-function dispatchAppOp(opId, varsObj = null) {
+function dispatchAppOp(opId, varsObj = null, { rewind = false } = {}) {
+  if (!rewind) clearPreview();
   state.dispatchIntentCount += 1;
   const jsonVars = varsObj === null ? "" : JSON.stringify(varsObj);
   const eintBytes = state.wasm.pack_app_intent_eint(opId, jsonVars);
@@ -657,8 +660,12 @@ function renderPointerWitnessAtDisplayPlayhead(playheadMs) {
   }
 
   const stageRect = wrap.getBoundingClientRect();
+  const escapedNodeId =
+    typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(String(focus.target_graph_node_id))
+      : String(focus.target_graph_node_id).replace(/["\\]/g, "\\$&");
   const targetNode = document.querySelector(
-    `#graph-svg g.graph-node[data-node-id="${focus.target_graph_node_id}"] rect.node-rect`
+    `#graph-svg g.graph-node[data-node-id="${escapedNodeId}"] rect.node-rect`
   );
   const targetRect = targetNode ? targetNode.getBoundingClientRect() : null;
   const witness = evaluatePointerWitness(
@@ -1046,6 +1053,9 @@ function renderTopBar() {
   rootEl.title = `post_root=${room.state_root_hex}\npre_root=${room.pre_root_hex}`;
 
   document.getElementById("btn-prev").disabled = room.cut_index <= 0;
+  const rewind = document.getElementById("btn-rewind");
+  rewind.disabled = state.directorState?.active || !precedingAward(state.history);
+  document.getElementById("preview-audio").disabled = rewind.disabled || muted();
 
   const nextAction = describeNextStepAction(room);
   const nextBtn = document.getElementById("btn-next");
@@ -1466,6 +1476,7 @@ function renderRightInspector() {
       },
       stageContext
     );
+    renderAlternateRequests(container);
   } else if (state.inspectorTab === "footprints") {
     renderFootprintsTab(
       container,
@@ -1508,6 +1519,87 @@ function renderRightInspector() {
 }
 
 // --- Navigation, Autoplay & User Actions ---
+function renderAlternateRequests(container) {
+  const { room, provenance } = state;
+  if (state.directorState?.active || state.activeStageProgress ||
+      state.decision?.milestone_tag !== "round_resolved_winner" ||
+      provenance?.focus_kind !== "floor_lease" ||
+      provenance.lease.lease_id !== room.floor.active_lease?.lease_id ||
+      room.cut_index < 1) return;
+  const box = container.querySelector('[data-testid="award-lease-box"]');
+  if (!box) return;
+  for (const slot of provenance.award?.basis?.slot_outcomes ?? []) {
+    if (slot.won || slot.status !== "score") continue;
+    const action = document.createElement("button");
+    action.className = "btn";
+    action.type = "button";
+    action.textContent = `Fork & ask @${slot.agent_id} (fixture)`;
+    action.title = "Fork before the award and send a new direct request in the child";
+    action.addEventListener("click", () => {
+      if (state.room !== room || state.directorState?.active) return;
+      stopAutoplay();
+      seekCut(room.worldline_id, room.cut_index - 1);
+      const child = forkCurrentCut(`Ask @${slot.agent_id} before ${room.cut_id}`);
+      if (child && child !== room.worldline_id) {
+        submitHumanMessage(`@${slot.agent_id} What would you have said?`);
+      }
+    });
+    box.appendChild(action);
+  }
+}
+
+// Opt-in sound design bench only. The debugger and ordinary seeks stay silent.
+const previewAudio = new URLSearchParams(location.search).get("preview") === "rewind";
+const deck = previewAudio ? createDeck(message => {
+  document.getElementById("rewind-status").textContent = muted()
+    ? "Preview muted"
+    : message || "R reverses a local clip or plays a tape cue";
+}) : null;
+let stopTape = () => {};
+
+function muted() {
+  return document.getElementById("rewind-mute").getAttribute("aria-pressed") === "true";
+}
+
+function clearPreview() {
+  stopTape();
+  deck?.cancel();
+}
+
+function rewindBids() {
+  const target = precedingAward(state.history);
+  if (!target || state.directorState?.active) return;
+  stopAutoplay();
+  stopTape();
+  const { worldline_id, cut_id } = state.room;
+  const coord = { worldline_id, cut_index: target.cut_index };
+  // Frontier queries must name the committed cursor. Seek before reading
+  // the lease and verify the recorded award before releasing preview effects.
+  state.graphView?.settleImmediately();
+  dispatchAppOp(APP_OP_SEEK_CUT, coord, { rewind: true });
+  const awardRoom = observeQuery(worldline_id, QUERY_CHAT_ROOM, coord);
+  const lease = awardRoom.floor.active_lease;
+  if (!lease || awardRoom.cut_id !== target.cut_id || awardRoom.state_root_hex !== target.post_root_hex) {
+    clearPreview();
+    refreshAllFromWasm({ forceCameraReframe: true });
+    return;
+  }
+  state.selectedFocusId = lease.lease_id;
+  state.inspectorTab = "provenance";
+  setInspectorPinned(true);
+  if (state.presentationMode) state.presInspectorManualOverride = true;
+  refreshAllFromWasm({ forceCameraReframe: true });
+  document.getElementById("inspector-content").scrollTop = 0;
+  if (state.room.cut_id !== target.cut_id || state.room.state_root_hex !== target.post_root_hex) {
+    clearPreview();
+    return;
+  }
+  if (!document.hidden && !muted()) void deck?.rewind();
+  if (!prefersReducedMotion() && state.playbackMode !== "instant") {
+    stopTape = playTapeView(cut_id, target.cut_id, 1180);
+  }
+}
+
 function seekCut(worldlineId, cutIndex, playChoreography = false, forceCameraReframe = false) {
   state.graphView?.settleImmediately();
   dispatchAppOp(APP_OP_SEEK_CUT, {
@@ -1585,6 +1677,7 @@ function scheduleNextAutoplayTick() {
 }
 
 function startAutoplay() {
+  clearPreview();
   if (!state.room) {
     return;
   }
@@ -1908,6 +2001,32 @@ function isEditableElement(el) {
 }
 
 function wireDomEvents() {
+  document.getElementById("rewind-preview").hidden = !previewAudio;
+  const file = document.getElementById("rewind-wav");
+  const sound = document.getElementById("rewind-mute");
+  document.getElementById("btn-rewind").addEventListener("click", rewindBids);
+  document.getElementById("preview-audio").addEventListener("click", () => {
+    stopAutoplay();
+    clearPreview();
+    file.click();
+  });
+  file.addEventListener("change", () => {
+    const clip = file.files[0];
+    file.value = "";
+    if (clip && !document.hidden && !muted() && !document.getElementById("btn-rewind").disabled) {
+      void deck?.preview(clip);
+    }
+  });
+  sound.addEventListener("click", () => {
+    sound.setAttribute("aria-pressed", String(!muted()));
+    sound.textContent = muted() ? "Unmute rewind" : "Mute rewind";
+    deck?.cancel();
+    renderTopBar();
+  });
+  window.addEventListener("pagehide", clearPreview);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) clearPreview();
+  });
   document.getElementById("theme-select").addEventListener("change", (e) => {
     applyTheme(e.target.value);
   });
@@ -2161,6 +2280,11 @@ function wireDomEvents() {
       }
     }
 
+    if (e.key === "r") {
+      e.preventDefault();
+      if (!e.repeat) rewindBids();
+      return;
+    }
     if (e.key === " ") {
       e.preventDefault();
       state.spaceLeaderArmedUntil = now + 1400;
@@ -2210,6 +2334,7 @@ function enableInteractiveControls() {
     "scenario-select",
     "worldline-select",
     "btn-prev",
+    "rewind-mute",
     "btn-next",
     "playback-mode-select",
     "btn-autoplay",

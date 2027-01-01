@@ -1,5 +1,9 @@
-export const DEBOUNCE_HUMAN_MS = 1500;
-export const DEBOUNCE_MENTION_MS = 300;
+import type { Ballot, FloorDecision, RoomFact } from './room-ledger.js';
+import { resolveAddress as normalizeHumanInput } from './room-address.js';
+import { replyBody } from './agent-persona.js';
+
+export const DEBOUNCE_HUMAN_MS = 0;
+export const DEBOUNCE_MENTION_MS = 0;
 export const DEBOUNCE_BOT_MS = 400;
 export const MAX_CONSECUTIVE_BOTS = 3;
 export const BID_THRESHOLD = 7;
@@ -7,8 +11,7 @@ export const BID_ESCALATION_PER_BOT_TURN = 1.5;
 export const RECENCY_PENALTY = 2;
 export const RECENCY_TURNS = 2;
 export const RECENT_WINDOW_SIZE = 15;
-export const TYPING_JITTER_MIN_MS = 800;
-export const TYPING_JITTER_MAX_MS = 2500;
+export const BID_DEADLINE_MS = 1000;
 
 export interface RoomSender {
   readonly id: string;
@@ -65,13 +68,14 @@ export interface GroupChatCallbacks {
   onBidFailures?(failures: readonly { readonly id: string; readonly error: string }[]): void;
   onGenerateFailure?(agentId: string, error: string): void;
   onEvaluationStarted?(): void;
+  onActivity?(fact: RoomFact): void;
+  onDecision?(decision: FloorDecision): Promise<FloorDecision> | void;
   onRoundSettled?(): void;
 }
 
 export interface GroupChatRoomOptions {
   readonly agents: () => readonly RoomAgentPort[];
   readonly scheduler: SchedulerPort;
-  readonly random: RandomPort;
   readonly callbacks?: GroupChatCallbacks | undefined;
   readonly initialHistory?: readonly RoomMessage[] | undefined;
 }
@@ -353,74 +357,10 @@ export function parseFloorBid(raw: string): FloorBid {
   return { pass: true, score: 0 };
 }
 
-export function normalizeHumanInput(
-  rawText: string,
-  agentIds: readonly string[],
-): {
-  readonly prompt: string;
-  readonly mentions: readonly string[];
-  readonly unknownPrefix?: string | undefined;
-} {
-  const known = new Set(agentIds.map((id) => id.toLowerCase()));
-  const mentions: string[] = [];
-  let unknownPrefix: string | undefined;
+export { normalizeHumanInput };
 
-  const addCandidate = (rawId: string): boolean => {
-    const id = rawId.toLowerCase();
-    if (id === 'both') {
-      let matched = false;
-      for (const pairId of ['codex', 'agy']) {
-        if (known.has(pairId)) {
-          matched = true;
-          if (!mentions.includes(pairId)) mentions.push(pairId);
-        }
-      }
-      return matched;
-    }
-    if (known.has(id)) {
-      if (!mentions.includes(id)) mentions.push(id);
-      return true;
-    }
-    return false;
-  };
-
-  let rest = rawText;
-  while (true) {
-    const atPrefix = /^\s*@([a-z0-9][a-z0-9_-]*)(?=\s|$)/iu.exec(rest);
-    if (atPrefix !== null) {
-      const candidate = atPrefix[1]?.toLowerCase() ?? '';
-      if (addCandidate(candidate)) {
-        rest = rest.slice(atPrefix[0].length).trimStart();
-        continue;
-      }
-      if (candidate !== 'earthling' && mentions.length === 0) {
-        unknownPrefix = candidate;
-        rest = rest.slice(atPrefix[0].length).trimStart();
-      }
-      break;
-    }
-    if (mentions.length === 0) {
-      const namedPrefix = /^\s*([a-z0-9][a-z0-9_-]*)[:,](?:\s+|$)/iu.exec(rest);
-      if (namedPrefix !== null && addCandidate(namedPrefix[1] ?? '')) {
-        rest = rest.slice(namedPrefix[0].length).trimStart();
-      }
-    }
-    break;
-  }
-
-  if (unknownPrefix === undefined) {
-    const inlinePattern = /(?:^|[^\p{L}\p{N}_@])@([a-z0-9][a-z0-9_-]*)(?![\p{L}\p{N}_-])/giu;
-    for (const match of rest.matchAll(inlinePattern)) {
-      const candidate = match[1];
-      if (candidate !== undefined) addCandidate(candidate);
-    }
-  }
-
-  return {
-    prompt: rest,
-    mentions,
-    ...(unknownPrefix !== undefined ? { unknownPrefix } : {}),
-  };
+function finalBotLine(msg: RoomMessage): string {
+  return replyBody(msg.sender.id, msg.rawText ?? msg.text).trim().split('\n').at(-1)?.trim() ?? '';
 }
 
 export function extractMentions(msg: RoomMessage, agentIds: readonly string[]): string[] {
@@ -437,7 +377,7 @@ export function extractMentions(msg: RoomMessage, agentIds: readonly string[]): 
     return [...normalizeHumanInput(msg.rawText ?? msg.text, agentIds).mentions];
   }
 
-  const lastLine = (msg.rawText ?? msg.text).trim().split('\n').at(-1)?.trim() ?? '';
+  const lastLine = finalBotLine(msg);
   const handoff = /^@([a-z0-9][a-z0-9_-]*)$/iu.exec(lastLine);
   if (handoff === null) return [];
   const target = handoff[1]?.toLowerCase() ?? '';
@@ -447,16 +387,13 @@ export function extractMentions(msg: RoomMessage, agentIds: readonly string[]): 
 export function extractMentionsSinceLastBotTurn(
   recentWindow: readonly RoomMessage[],
   agentIds: readonly string[],
+  attempted?: ReadonlySet<string>,
 ): { readonly agents: readonly string[]; readonly yieldToHuman: boolean } {
   if (recentWindow.length === 0) return { agents: [], yieldToHuman: false };
 
   const lastMessage = recentWindow.at(-1);
-  if (lastMessage !== undefined && !lastMessage.sender.isHuman) {
-    const lastLine = (lastMessage.rawText ?? lastMessage.text).trim().split('\n').at(-1)?.trim() ?? '';
-    if (/^@earthling$/iu.test(lastLine)) {
-      return { agents: [], yieldToHuman: true };
-    }
-  }
+  const yielded = lastMessage !== undefined && !lastMessage.sender.isHuman
+    && /^@earthling$/iu.test(finalBotLine(lastMessage));
 
   let cursor = recentWindow.length - 1;
   const trailingBots: RoomMessage[] = [];
@@ -479,16 +416,18 @@ export function extractMentionsSinceLastBotTurn(
   const pending: string[] = [];
   for (const human of humanBurst) {
     for (const mentioned of extractMentions(human, agentIds)) {
-      if (!spokenSinceHuman.has(mentioned) && !pending.includes(mentioned)) {
+      if (!attempted?.has(mentioned) && !spokenSinceHuman.has(mentioned) && !pending.includes(mentioned)) {
         pending.push(mentioned);
       }
     }
   }
 
+  // A speaker can end discretionary follow-ups, never cancel a human invitation.
+  if (yielded && !pending.length) return { agents: [], yieldToHuman: true };
   const latestBot = trailingBots.at(-1);
   if (latestBot !== undefined) {
     for (const handoffTarget of extractMentions(latestBot, agentIds)) {
-      if (handoffTarget !== latestBot.sender.id.toLowerCase() && !pending.includes(handoffTarget)) {
+      if (handoffTarget !== latestBot.sender.id.toLowerCase() && !attempted?.has(handoffTarget) && !pending.includes(handoffTarget)) {
         pending.push(handoffTarget);
       }
     }
@@ -540,10 +479,10 @@ export function selectBidder(
 export class GroupChatRoom {
   private readonly getAgents: () => readonly RoomAgentPort[];
   private readonly scheduler: SchedulerPort;
-  private readonly random: RandomPort;
   private readonly callbacks: GroupChatCallbacks | undefined;
   private readonly historyList: RoomMessage[];
   private currentEpoch = 0;
+  private lastFallback: string | undefined;
   private botTurnCount = 0;
   private burstStartIndex = 0;
   private debounceTimer: TimerHandle | null = null;
@@ -552,12 +491,11 @@ export class GroupChatRoom {
   private botDebounceHeld = false;
   private heldBotDebounceEpoch: number | null = null;
   private readonly attemptedInCurrentBurst = new Set<string>();
-  private phase: 'idle' | 'debouncing' | 'evaluating' | 'typing' | 'generating' = 'idle';
+  private phase: 'idle' | 'debouncing' | 'evaluating' | 'generating' = 'idle';
 
   constructor(options: GroupChatRoomOptions) {
     this.getAgents = options.agents;
     this.scheduler = options.scheduler;
-    this.random = options.random;
     this.callbacks = options.callbacks;
     this.historyList = options.initialHistory ? [...options.initialHistory] : [];
     let trailingBots = 0;
@@ -631,6 +569,7 @@ export class GroupChatRoom {
   }
 
   stop(): void {
+    if (this.isBusy) this.callbacks?.onActivity?.({ kind: 'cancel' });
     this.currentEpoch += 1;
     this.botDebounceHeld = false;
     this.attemptedInCurrentBurst.clear();
@@ -640,12 +579,15 @@ export class GroupChatRoom {
   }
 
   onMessage(msg: RoomMessage): void {
+    if (msg.sender.isHuman && (this.phase === 'evaluating' || this.phase === 'generating')) {
+      this.callbacks?.onActivity?.({ kind: 'cancel' });
+    }
     if (msg.sender.isHuman && this.phase === 'generating') {
       this.burstStartIndex = this.historyList.length;
     }
     this.historyList.push(msg);
 
-    // 1. Cancel any pending debounce, routing/bidding, typing jitter, or in-flight generation.
+    // 1. Cancel any pending debounce, routing/bidding, or in-flight generation.
     this.currentEpoch += 1;
     if (msg.sender.isHuman) {
       this.botDebounceHeld = false;
@@ -659,23 +601,20 @@ export class GroupChatRoom {
     } else {
       this.botTurnCount += 1;
       if (this.botTurnCount >= MAX_CONSECUTIVE_BOTS) {
+        this.callbacks?.onActivity?.({ kind: 'limit' });
         this.settleIdle(this.currentEpoch);
         return;
       }
     }
 
     // 3. Schedule floor evaluation after debounce window.
-    const agentIds = this.getAgents().map((agent) => agent.id);
-    if (agentIds.length === 0) {
+    if (this.getAgents().length === 0) {
       this.phase = 'idle';
       return;
     }
 
     const myEpoch = this.currentEpoch;
-    let delay = msg.sender.isHuman ? DEBOUNCE_HUMAN_MS : DEBOUNCE_BOT_MS;
-    if (msg.sender.isHuman && extractMentions(msg, agentIds).length > 0) {
-      delay = DEBOUNCE_MENTION_MS;
-    }
+    const delay = msg.sender.isHuman ? DEBOUNCE_HUMAN_MS : DEBOUNCE_BOT_MS;
 
     this.phase = 'debouncing';
     if (!msg.sender.isHuman && this.botDebounceHeld) {
@@ -734,28 +673,30 @@ export class GroupChatRoom {
     const agentIds = roomAgents.map((agent) => agent.id);
 
     // 1. Deterministic @mention override (skip bidding while unattempted mentions remain).
-    const mentioned = extractMentionsSinceLastBotTurn(this.mentionWindow(), agentIds);
-    if (mentioned.yieldToHuman) {
+    const mentioned = extractMentionsSinceLastBotTurn(this.mentionWindow(), agentIds, this.attemptedInCurrentBurst);
+    const waiting = mentioned.agents;
+    const direct = waiting.length > 0;
+    const threshold = effectiveBidThreshold(this.botTurnCount);
+    let decision: FloorDecision | undefined = direct || mentioned.yieldToHuman
+      ? { kind: 'decision', reason: direct ? 'direct' : 'yield', threshold, selected: waiting, ballots: [] }
+      : await this.selectViaBidding(roomAgents, recentWindow, signal, expectedEpoch);
+    if (!decision || signal.aborted || this.currentEpoch !== expectedEpoch) return;
+
+    // The live adapter returns the decision read back from the committed Echo tick.
+    // Recheck the epoch across the I/O boundary before launching any provider.
+    try {
+      const receipt = this.callbacks?.onDecision?.(decision);
+      if (receipt) decision = await receipt;
+    } catch {
+      if (signal.aborted || this.currentEpoch !== expectedEpoch) return;
+      this.callbacks?.onGenerateFailure?.('desk', 'Could not commit the room decision. No agent was launched.');
       this.settleIdle(expectedEpoch);
       return;
     }
-
-    const unattemptedMentions = mentioned.agents.filter(
-      (id) => !this.attemptedInCurrentBurst.has(id.toLowerCase()),
-    );
-    let selected: readonly string[];
-    let isMentioned = false;
-    if (unattemptedMentions.length > 0) {
-      selected = unattemptedMentions;
-      isMentioned = true;
-    } else {
-      // 2. Floor selection via parallel [PASS] / 0..10 bidding.
-      selected = await this.selectViaBidding(roomAgents, recentWindow, signal, expectedEpoch);
-    }
-
-    if (signal.aborted || this.currentEpoch !== expectedEpoch) {
-      return;
-    }
+    if (signal.aborted || this.currentEpoch !== expectedEpoch) return;
+    const selected = decision.selected;
+    const isMentioned = decision.reason === 'direct';
+    if (decision.reason === 'fallback') this.lastFallback = selected[0];
     if (selected.length === 0) {
       this.settleIdle(expectedEpoch);
       return;
@@ -778,22 +719,35 @@ export class GroupChatRoom {
     window: readonly RoomMessage[],
     signal: AbortSignal,
     expectedEpoch: number,
-  ): Promise<string[]> {
-    const bids = await Promise.all(
-      roomAgents.map(async (agent): Promise<FloorBid> => {
+  ): Promise<FloorDecision | undefined> {
+    this.callbacks?.onActivity?.({ kind: 'poll', ids: roomAgents.map(a => a.id) });
+    const pending = new Set(roomAgents.map((_, index) => index));
+    const bids: FloorBid[] = roomAgents.map(() => ({ pass: true, score: 0 }));
+    const round = new AbortController();
+    await new Promise<void>((resolve) => {
+      const finish = (): void => {
+        timer.cancel();
+        signal.removeEventListener('abort', finish);
+        round.abort();
+        resolve();
+      };
+      const timer = this.scheduler.setTimer(BID_DEADLINE_MS, finish);
+      signal.addEventListener('abort', finish, { once: true });
+      roomAgents.forEach(async (agent, index) => {
+        let bid: FloorBid;
         try {
-          return await agent.bid(window, signal);
+          bid = await agent.bid(window, round.signal);
         } catch (error) {
-          return {
-            pass: true,
-            score: 0,
-            error: error instanceof Error ? error.message : 'Bid request failed.',
-          };
+          bid = { pass: true, score: 0, error: error instanceof Error ? error.message : 'Bid request failed.' };
         }
-      }),
-    );
+        if (round.signal.aborted) return;
+        bids[index] = bid;
+        pending.delete(index);
+        if (!pending.size) finish();
+      });
+    });
 
-    if (signal.aborted || this.currentEpoch !== expectedEpoch) return [];
+    if (signal.aborted || this.currentEpoch !== expectedEpoch) return undefined;
 
     const failures: { readonly id: string; readonly error: string }[] = [];
     for (let index = 0; index < roomAgents.length; index += 1) {
@@ -807,12 +761,27 @@ export class GroupChatRoom {
       this.callbacks?.onBidFailures?.(failures);
     }
 
-    return selectBidder(
+    const winners = selectBidder(
       roomAgents.map((agent) => agent.id),
       bids,
       window,
       this.botTurnCount,
     );
+    const ballots = roomAgents.map(({ id }, index): Ballot => {
+      const bid = bids[index];
+      if (pending.has(index)) return { id, status: 'timeout' };
+      if (!bid || bid.error !== undefined) return { id, status: 'error' };
+      if (bid.pass) return { id, status: 'pass' };
+      return { id, status: 'bid', score: bid.score, penalty: spokeInLastNTurns(id, window) ? RECENCY_PENALTY : 0 };
+    });
+    const threshold = effectiveBidThreshold(this.botTurnCount);
+    if (!winners.length && window.at(-1)?.sender.isHuman && pending.size) {
+      const start = roomAgents.findIndex(agent => agent.id === this.lastFallback) + 1;
+      const candidates = [...roomAgents.slice(start), ...roomAgents.slice(0, start)];
+      const fallback = candidates.find(agent => ballots.some(b => b.id === agent.id && b.status === 'timeout'));
+      if (fallback) return { kind: 'decision', reason: 'fallback', selected: [fallback.id], ballots, threshold };
+    }
+    return { kind: 'decision', reason: winners.length ? 'bid' : 'silence', selected: winners, ballots, threshold };
   }
 
   private async generateAndPost(
@@ -821,23 +790,10 @@ export class GroupChatRoom {
     signal: AbortSignal,
     isMentioned: boolean,
   ): Promise<void> {
-    // 1. Human-like typing jitter (abortable if someone else speaks).
-    this.phase = 'typing';
+    this.phase = 'generating';
     this.typingAgentId = agent.id;
     this.callbacks?.onTypingIndicator?.(agent.id, true);
-    const jitterMs = this.random.intInclusive(TYPING_JITTER_MIN_MS, TYPING_JITTER_MAX_MS);
-    await this.scheduler.sleep(jitterMs, signal);
-
-    if (signal.aborted || this.currentEpoch !== expectedEpoch) {
-      if (this.currentEpoch === expectedEpoch && this.typingAgentId === agent.id) {
-        this.typingAgentId = null;
-        this.callbacks?.onTypingIndicator?.(agent.id, false);
-      }
-      return;
-    }
-
-    // 2. Generate reply (abortable mid-stream).
-    this.phase = 'generating';
+    if (signal.aborted || this.currentEpoch !== expectedEpoch) return;
     const historySnapshot = this.historyList.slice();
     let reply: GeneratedReply | null = null;
     try {
@@ -857,19 +813,19 @@ export class GroupChatRoom {
       }
     }
 
-    // 3. Atomic commit guard: drop reply if room moved on during generation.
+    // Atomic commit guard: drop reply if room moved on during generation.
     if (signal.aborted || this.currentEpoch !== expectedEpoch) {
       return;
     }
 
     this.activeAbort = null;
+    this.callbacks?.onActivity?.({ kind: !reply ? 'failure' : reply.declined ? 'decline' : 'reply', id: agent.id });
     if (reply === null || reply.declined) {
       this.attemptedInCurrentBurst.add(agent.id.toLowerCase());
       if (isMentioned) {
         const agentIds = this.getAgents().map((candidate) => candidate.id);
-        const mentioned = extractMentionsSinceLastBotTurn(this.mentionWindow(), agentIds);
-        const remaining = mentioned.agents.filter((id) => !this.attemptedInCurrentBurst.has(id.toLowerCase()));
-        if (!mentioned.yieldToHuman && remaining.length > 0) {
+        const mentioned = extractMentionsSinceLastBotTurn(this.mentionWindow(), agentIds, this.attemptedInCurrentBurst);
+        if (!mentioned.yieldToHuman && mentioned.agents.length > 0) {
           this.scheduleBotContinuation(expectedEpoch);
           return;
         }

@@ -1,0 +1,59 @@
+//! Desk-specific GPU primitives. They use the same phase, bounds and colors
+//! as the terminal title. No terminal text or texture is sampled here.
+use super::{Scene, ink, invoke};
+use bijou_rune::{Block, BlockRenderer};
+use rune::{El, ElementShader, ShaderSpec, Shape, canvas, el};
+
+thread_local! {
+    static FIELD: ShaderSpec = ShaderSpec::new(include_str!("contours.wgsl"));
+}
+
+pub(super) fn prewarm(tx: &mut rune::Tx) {
+    FIELD.with(|spec| tx.prewarm_shader(spec.clone()));
+}
+
+pub(super) fn widgets(scene: &Scene, pitch: [f32; 2]) -> El {
+    BlockRenderer {
+        pitch,
+        dispatch: invoke,
+        graphics,
+    }
+    .render(&scene.root)
+}
+
+fn graphics(block: &Block, [width, height]: [f32; 2]) -> Option<El> {
+    match block.role.as_str() {
+        "contours" if block.palette.len() == 5 => {
+            let mut shader = FIELD
+                .with(|spec| ElementShader::new(spec))
+                .uniform_vec4([block.value, 0., 0., 0.])
+                .uniform_color(ink(&block.color));
+            for hex in &block.palette {
+                shader = shader.uniform_color(ink(hex));
+            }
+            Some(el().fill(ink(&block.color)).shader(shader))
+        }
+        "brand" => {
+            // Bounds of the Space Grotesk outline produced by wordmark.mjs.
+            let w = 314.506;
+            let h = 96.;
+            let scale = ((width - 12.) / w).min((height - 12.) / h).max(0.01);
+            let mark = Shape::new().fill_svg(include_str!("desk.path"), ink(&block.color));
+            let plate = ink(block.palette.first()?);
+            Some(
+                el().fill(plate)
+                    .radius(6.)
+                    .label(block.label.clone())
+                    .child(
+                        canvas(mark)
+                            .size(w, h)
+                            .scale(scale)
+                            .absolute((width - w) * 0.5, (height - h) * 0.5),
+                    ),
+            )
+        }
+        "mesh" => super::stage::mesh(block, width, height),
+        "stars" => super::stage::stars(block, width, height),
+        _ => None,
+    }
+}

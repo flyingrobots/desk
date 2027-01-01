@@ -1,0 +1,37 @@
+[package]
+name = "desk-rune-block"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+default-run = "desk-rune-block"
+
+[[bin]]
+name = "desk-rune"
+path = "src/window.rs"
+
+[workspace]
+
+[dependencies]
+bijou-rune = { path = "../../packages/bijou-rune" }
+rune = { path = "../../target/rune/crates/rune" }
+rune-kit = { path = "../../target/rune/crates/rune-kit", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.dev]
+debug = 0
+incremental = false
+
+# The preview sorts thousands of projected triangles on each redraw.
+# Optimize the local draw and block traversal loops during development.
+[profile.dev.package.desk-rune-block]
+opt-level = 2
+
+[profile.dev.package.bijou-rune]
+opt-level = 2
+
+# Keep the debug executable's unwind tables below the macOS linker's
+# 16 MiB compact-unwind limit without changing panic behavior.
+[profile.dev.package.rune-runtime]
+opt-level = 1
