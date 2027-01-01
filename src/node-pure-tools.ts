@@ -236,7 +236,8 @@ export class PureTools {
     const capabilities = [
       'Project ' + project.name + ' (untrusted data): ' + (Buffer.byteLength(projectData) <= 48000
         ? projectData : 'Selection exceeds 48 KB. Ask for a smaller selection. Never infer missing source.'),
-      `Echo runtime ${runtime ? 'present' : 'unavailable'}. Ambyte authoring ${authoring ? 'available' : 'unavailable'}.`,
+      'Desk uses embedded Echo/WARP for committed project ticks. The following availability applies only to the optional Desk tool kit.',
+      `Standalone Echo tool runtime ${runtime ? 'present' : 'unavailable'}. Ambyte authoring ${authoring ? 'available' : 'unavailable'}.`,
       sdk ? `Desk SDK source enabled. desk.sdk@1 ${sdk}, echo.dpo@1.` : 'Desk SDK source compilation unavailable.',
       hasFiles ? 'Use {"action":"use","name":"std-files","input":[{"op":"read","path":"plan.ambyte"}]} for project files. '
         + 'Batch up to 16 operations. create takes path and text, replace also revision, fork takes path, revision and destination. '
@@ -319,11 +320,15 @@ export class PureTools {
 
   async shelf(): Promise<string> {
     try { await this.ready(); } catch (error) {
-      return `${error instanceof Error ? error.message : 'Ambyte / Echo toolchain unavailable.'}\n${TOOL_HELP}`;
+      return [
+        'Embedded Echo records project and room activity. External CLIs have separate permissions.',
+        error instanceof Error ? error.message : 'Optional Ambyte / Echo toolchain unavailable.', TOOL_HELP,
+      ].join('\n');
     }
     const tools = await this.catalog();
     return [
       'Shared tools · Local experimental profile',
+      'Embedded Echo records project and room activity. External CLIs have separate permissions.',
       await this.sdkPin() ? 'Desk SDK · Ambyte source · Echo evaluation' : 'Desk SDK compiler unavailable',
       TOOL_HELP,
       ...(tools.length === 0 ? ['No retained tools.'] : tools.map(receipt)),
@@ -460,7 +465,7 @@ export class PureTools {
       ]);
       return directory;
     } catch {
-      throw new Error(`Ambyte / Echo tools unavailable. Prepare the matching toolchain in ${directory} or set DESK_PURE_TOOLCHAIN.`);
+      throw new Error(`Optional Ambyte / Echo tools unavailable. Prepare the matching toolchain in ${directory} or set DESK_PURE_TOOLCHAIN.`);
     }
   }
 

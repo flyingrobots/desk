@@ -1,3 +1,6 @@
+import { enterDesk } from '../blocks/shortcuts.js';
+import { component, tui } from '../blocks/view.js';
+import { welcome } from '../blocks/shell.js';
 import { mix, stringToSurface, type BijouContext, type Surface } from '@flyingrobots/bijou';
 import { layoutRasterText, rasterTextSurface } from '@flyingrobots/bijou-tui';
 import { createWorkspaceSurface } from './bijou-workspace.js';
@@ -137,51 +140,57 @@ function paintIsolines(
   }
 }
 
-export function paintContourField(ctx: BijouContext, surface: Surface, elapsed: number): void {
-  const colors = ramp(ctx);
-  const ground = ctx.surface('primary').bg ?? ctx.surface('primary').hex;
-  const { width, height } = surface;
-  if (width <= 0 || height <= 0) return;
-  const field = sampleField(width, height);
-  const slide = ((elapsed * SLIDE_RATE) % 1 + 1) % 1;
-  const cycle = wrapIndex(Math.floor(elapsed * SLIDE_RATE), CONTOUR_LEVELS);
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const z = (field[(2 * y + 1) * (width + 1) + x] ?? 0) * CONTOUR_LEVELS - slide;
-      const band = Math.floor(z);
-      const hue = colors[wrapIndex(band + 10 - cycle, CONTOUR_LEVELS)] ?? colors[0] ?? ground;
-      const amount = 0.12 + 0.55 * Math.abs(band + 0.5 + slide) / 5.5;
-      const bg = mix({ hex: ground }, { hex: hue }, amount).hex ?? ground;
-      surface.set(x, y, { char: ' ', fg: hue, bg }, { char: true, fg: true, bg: true });
+export const paintContourFieldBlock = component('ContourField', 'section', 'Animate the contour backdrop.',
+  (m, ctx: BijouContext, surface: Surface, elapsed: number): void => {
+    const colors = ramp(ctx);
+    const ground = ctx.surface('primary').bg ?? ctx.surface('primary').hex;
+    const { width, height } = surface;
+    if (width <= 0 || height <= 0) return;
+    const field = sampleField(width, height);
+    const slide = ((elapsed * SLIDE_RATE) % 1 + 1) % 1;
+    const cycle = wrapIndex(Math.floor(elapsed * SLIDE_RATE), CONTOUR_LEVELS);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const z = (field[(2 * y + 1) * (width + 1) + x] ?? 0) * CONTOUR_LEVELS - slide;
+        const band = Math.floor(z);
+        const hue = colors[wrapIndex(band + 10 - cycle, CONTOUR_LEVELS)] ?? colors[0] ?? ground;
+        const amount = 0.12 + 0.55 * Math.abs(band + 0.5 + slide) / 5.5;
+        const bg = mix({ hex: ground }, { hex: hue }, amount).hex ?? ground;
+        surface.set(x, y, { char: ' ', fg: hue, bg }, { char: true, fg: true, bg: true });
+      }
     }
-  }
-  paintIsolines(surface, field, colors, slide, cycle);
-}
-
-function paintWordmark(screen: Surface, accent: string, plate: string): number {
-  const { width, height } = screen;
-  if (width < 28 || height < 12) {
-    const row = Math.max(0, Math.floor(height / 2) - 1);
-    paintCentered(screen, row, 'DESK', accent, plate);
-    return row + 1;
-  }
-  const markRows = Math.min(7, Math.max(5, Math.floor(height / 4)));
-  const layout = layoutRasterText('DESK', DESK_WORDMARK_FONT);
-  const scale = (markRows * 4) / DESK_WORDMARK_FONT.lineHeight;
-  const markCols = Math.min(width - 4, Math.max(16, Math.ceil(layout.width * scale / 2) + 2));
-  const mark = rasterTextSurface('DESK', DESK_WORDMARK_FONT, {
-    columns: markCols,
-    rows: markRows,
-    renderer: { kind: 'braille' },
-    fg: accent,
-    bg: plate,
-    fit: 'contain',
+    paintIsolines(surface, field, colors, slide, cycle);
+    m.describe({ role: 'contours', value: cycle + slide, color: ground, palette: colors });
   });
-  const left = Math.max(0, Math.floor((width - markCols) / 2));
-  const top = Math.max(1, Math.floor(height / 2) - markRows);
-  screen.blit(mark, left, top);
-  return top + markRows;
-}
+export const paintContourField = tui(paintContourFieldBlock);
+
+const wordmark = component('Wordmark', 'item', 'Scale the pinned Space Grotesk title to the viewport.',
+  (m, screen: Surface, accent: string, plate: string): number => {
+    const { width, height } = screen;
+    if (width < 28 || height < 12) {
+      const row = Math.max(0, Math.floor(height / 2) - 1);
+      m.describe({ role: 'text', box: [Math.max(0, width / 2 - 2), row, 4, 1], label: 'DESK', color: accent });
+      paintCentered(screen, row, 'DESK', accent, plate);
+      return row + 1;
+    }
+    const markRows = Math.min(7, Math.max(5, Math.floor(height / 4)));
+    const layout = layoutRasterText('DESK', DESK_WORDMARK_FONT);
+    const scale = (markRows * 4) / DESK_WORDMARK_FONT.lineHeight;
+    const markCols = Math.min(width - 4, Math.max(16, Math.ceil(layout.width * scale / 2) + 2));
+    const mark = rasterTextSurface('DESK', DESK_WORDMARK_FONT, {
+      columns: markCols,
+      rows: markRows,
+      renderer: { kind: 'braille' },
+      fg: accent,
+      bg: plate,
+      fit: 'contain',
+    });
+    const left = Math.max(0, Math.floor((width - markCols) / 2));
+    const top = Math.max(1, Math.floor(height / 2) - markRows);
+    m.describe({ role: 'brand', label: 'DESK', box: [left, top, markCols, markRows], color: accent, palette: [plate] });
+    screen.blit(mark, left, top);
+    return top + markRows;
+  });
 
 function paintCentered(surface: Surface, row: number, text: string, fg: string, bg: string): void {
   if (row < 0 || row >= surface.height || surface.width <= 0) return;
@@ -196,22 +205,25 @@ function paintCentered(surface: Surface, row: number, text: string, fg: string, 
   surface.blit(plate, left, row);
 }
 
-export function drawTitleScreen(ctx: BijouContext, columns: number, rows: number, state: TitleScreenState): Surface {
-  const themed = settingsContext(ctx, false);
-  const screen = createWorkspaceSurface(themed, columns, rows);
-  paintContourField(themed, screen, state.elapsed);
-  const ink = themed.surface('primary').hex;
-  const plate = themed.surface('elevated').bg ?? themed.surface('primary').bg ?? ink;
-  const muted = themed.semantic('muted').hex;
-  const accent = themed.semantic('accent').hex;
-  const nameRow = paintWordmark(screen, accent, plate);
-  const cueRow = Math.min(rows - 2, nameRow + 1);
-  if (state.error !== undefined) {
-    paintCentered(screen, cueRow, state.error.slice(0, Math.max(8, columns - 4)), themed.semantic('error').hex, plate);
-  } else if (state.phase === 'boot') {
-    paintCentered(screen, cueRow, 'Booting', muted, plate);
-  } else {
-    paintCentered(screen, cueRow, 'Press Enter', ink, plate);
-  }
-  return screen;
-}
+export const drawTitleScreenBlock = component('TitleScreen', 'workspace', 'Compose the boot and title views.',
+  (m, ctx: BijouContext, columns: number, rows: number, state: TitleScreenState): Surface => {
+    const themed = settingsContext(ctx, false);
+    const screen = createWorkspaceSurface(themed, columns, rows);
+    paintContourFieldBlock(m, themed, screen, state.elapsed);
+    const ink = themed.surface('primary').hex;
+    const plate = themed.surface('elevated').bg ?? themed.surface('primary').bg ?? ink;
+    const muted = themed.semantic('muted').hex;
+    const accent = themed.semantic('accent').hex;
+    const nameRow = wordmark(m, screen, accent, plate);
+    const cueRow = Math.min(rows - 2, nameRow + 1);
+    welcome(m, columns, cueRow, state.error ?? (state.phase === 'boot' ? 'Booting' : undefined));
+    if (state.error !== undefined) {
+      paintCentered(screen, cueRow, state.error.slice(0, Math.max(8, columns - 4)), themed.semantic('error').hex, plate);
+    } else if (state.phase === 'boot') {
+      paintCentered(screen, cueRow, 'Booting', muted, plate);
+    } else {
+      paintCentered(screen, cueRow, 'Press ' + enterDesk.hint, ink, plate);
+    }
+    return screen;
+  });
+export const drawTitleScreen = tui(drawTitleScreenBlock);

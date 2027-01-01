@@ -43,6 +43,18 @@ _Figure 1. Isolated `pkg-verifier/` WebAssembly UI rendering the `P01` verdict o
 
 _Figure 2. Separate live Scene 04 rehearsal run (`index.html`) showing `observe_director_award_with_verified_parent` refusing the altered `"agy"` envelope pre-commit so `W_director` remains at frontier tick `0` without committing an observation or focus lease._
 
+## Rewind a floor decision
+
+Follow the build instructions below. Open [Wallet Walkthrough](http://127.0.0.1:8787/index.html), then press **R** outside the composer. The debugger seeks from `w0@c19` to the previous winning bid at `w0@c16`. Agy scored 95, lost 20 for recency and fell below 85. Codex won with 88. Reopen a prompt to see what that bidder received. **R** again goes to the preceding decision. **Space**, then **R** still goes to genesis.
+
+Choose **Fork & ask @agy (fixture)** to fork before the award and submit a new direct request in the child. Press **Step** twice, then **Deliver @agy Reply** for a synthetic continuation. The original branch stays intact. Desk never generated a secret alternate answer here.
+
+**Optional sound experiment.** Open the [audio preview](http://127.0.0.1:8787/index.html?preview=rewind), choose **Play WAV…** and press **R** during the clip or when it finishes. This plays up to the last three seconds of scheduled samples backward. It accelerates, then slows as the graph settles. A short tape sound stands in when there is no clip. **Mute rewind** stops the preview and drops the clip. Use Instant pacing or system reduced motion to skip the visual effect.
+
+The preview accepts a local mono or stereo WAV up to 12 seconds and 4 MB. It keeps the decoded clip in browser memory for one rewind. Changing cuts, muting or hiding the page cancels it. This standalone bench has no microphone, upload, live Desk mix or provider connection. The regular debugger remains silent. The [workspace design](../../docs/topics/workspace/warp-runtime.md#floor-inspector-and-rewind) specifies the separate permissions needed to audition real output.
+
+Run `node --test rewind.test.mjs` for the sample and selection checks. With the workbench built and Playwright available, run `node verify-rewind.mjs` for an offline, muted browser check. Set `PLAYWRIGHT_MODULE` to the installed module directory and `CHROME_EXECUTABLE` to the browser path when using system Chrome.
+
 ## Prerequisites, Build, & Run (`Makefile`)
 
 Building and verifying the workbench locally requires the pinned Rust WebAssembly toolchain and an offline Chromium runner, summarized in Table 2.

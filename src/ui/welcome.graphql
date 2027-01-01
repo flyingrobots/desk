@@ -1,0 +1,13 @@
+type DeskWelcome @bijouBlock(id: "desk.welcome", component: "DeskWelcome")
+  @bijouTarget(kind: "bijou-terminal", cols: 64, rows: 14) {
+  brand: String!
+    @bijouText(id: "desk.welcome.brand", x: 2, y: 1)
+    @bijouI18n(key: "desk.welcome.brand", fallback: "Desk")
+    @bijouToken(fg: "semantic.desk.title")
+
+  enter: String!
+    @bijouText(id: "desk.welcome.enter", x: 2, y: 3)
+    @bijouAction(id: "welcome.enter", command: "welcome.enter", key: "enter")
+    @bijouI18n(key: "desk.welcome.enter", fallback: "Enter Desk")
+    @bijouToken(fg: "semantic.desk.button")
+}

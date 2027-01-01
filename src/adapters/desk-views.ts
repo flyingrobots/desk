@@ -1,3 +1,4 @@
+import { enterDesk } from '../blocks/shortcuts.js';
 import {
   createKeyMap, isShellQuitConfirmAccept, isShellQuitConfirmDismiss,
   type CommandPaletteItem, type InputHandler, type KeyMsg, type RuntimeViewLayer,
@@ -35,7 +36,7 @@ const bootKeys = createKeyMap<DeskViewAction>()
 const titleKeys = createKeyMap<DeskViewAction>()
   .bind('ctrl+c', 'Quit Desk', { type: 'quit-confirm' })
   .bind('ctrl+k', 'Commands', { type: 'commands' })
-  .bind('enter', 'Open cosmos', { type: 'enter' })
+  .bind(enterDesk.key, enterDesk.label, { type: 'enter' })
   .bind('escape', 'Quit', { type: 'quit-confirm' });
 
 const cosmosKeys = createKeyMap<DeskViewAction>()

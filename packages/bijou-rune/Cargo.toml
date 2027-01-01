@@ -1,0 +1,14 @@
+[package]
+name = "bijou-rune"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+rune-kit = { path = "../../target/rune/crates/rune-kit", default-features = false }
+rune = { path = "../../target/rune/crates/rune" }
+serde = { version = "1", features = ["derive"] }
+
+[workspace]

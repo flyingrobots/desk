@@ -1,8 +1,11 @@
+import { describeRoom } from './room-ledger.js';
+import { listenerPrompt, parseInterjection, type Listen } from './interjection.js';
 import { studioReply, type StudioAction } from './studio-bridge.js';
 import type { TickArtifactSink } from './echo-draft-engine.js';
 import { StringDecoder } from 'node:string_decoder';
 import type { CaptureInvocation, FrozenContext, InvocationObserver } from './invocation-capture.js';
 import { plainSpeech, splitAgentReply } from './agent-reply.js';
+import { signReply } from './agent-persona.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
@@ -22,13 +25,19 @@ function isObject(value: unknown): value is Record<string, unknown> {
 export function parseAgentProfiles(value: unknown): AgentProfile[] {
   if (!isObject(value) || !Array.isArray(value['agents'])) throw new Error('Expected an agents array.');
   const names = new Set<string>();
-  return value['agents'].map((entry: unknown, index: number) => {
+  const profiles = value['agents'].map((entry: unknown, index: number): AgentProfile => {
     if (!isObject(entry)) throw new Error(`Agent profile ${index + 1} must be an object.`);
     const { id, command, args = [], input = 'stdin', models, transport = 'cli', baseUrl, model, voice, color, shape, mesh } = entry;
     const colorValue: 'accent' | 'success' | undefined = color === 'accent' || color === 'success' ? color : undefined;
     const shapeValue: 'trefoil' | 'cinquefoil' | 'figure8' | undefined =
       shape === 'trefoil' || shape === 'cinquefoil' || shape === 'figure8' ? shape : undefined;
+    const aliases: unknown = entry['pronunciationAliases'];
+    if (aliases !== undefined && (!Array.isArray(aliases) || aliases.length > 12
+      || aliases.some(alias => typeof alias !== 'string' || !/^[\p{L}\p{N}][\p{L}\p{N} '’-]{0,47}$/u.test(alias)))) {
+      throw new Error('Pronunciation aliases must be short spoken names.');
+    }
     const appearance = {
+      ...(Array.isArray(aliases) ? { pronunciationAliases: aliases.map((a: string) => a.trim().replace(/ +/gu, ' ')) } : {}),
       ...(typeof voice === 'string' && voice.trim() !== '' ? { voice: voice.trim() } : {}),
       ...(colorValue !== undefined ? { color: colorValue } : {}),
       ...(shapeValue !== undefined ? { shape: shapeValue } : {}),
@@ -91,6 +100,14 @@ export function parseAgentProfiles(value: unknown): AgentProfile[] {
     names.add(id);
     return { id, command, args, input, ...appearance };
   });
+  const taken = new Set([...names, 'earthling', 'everyone', 'all', 'both']);
+  for (const profile of profiles) {
+    for (const alias of profile.pronunciationAliases ?? []) {
+      if (taken.has(alias.toLowerCase())) throw new Error('Ambiguous pronunciation alias for ' + profile.id);
+      taken.add(alias.toLowerCase());
+    }
+  }
+  return profiles;
 }
 
 function startOpenAiAgent(
@@ -259,7 +276,7 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
     if (output !== '') {
       const text = output;
       output = '';
-      emit({ type: 'agent.output', text, live });
+      emit({ type: 'agent.output', text, live, replyDelta: live });
       live = '';
     }
   }
@@ -324,6 +341,7 @@ function startChatAgent(
   tools: PureTools,
   capture?: CaptureInvocation,
   sessionNonce?: string,
+  roster: readonly string[] = [],
 ): Agents['start'] {
   return (profile, prompt, emit, priorTurn, required = false) => {
     const turn = priorTurn ?? randomUUID();
@@ -344,8 +362,9 @@ function startChatAgent(
       if (!cancelled) emit({ type: 'agent.output', text, replace: true, toolProgress: true });
     }
 
-    async function publish({ output, spoken }: { output: string; spoken: string }): Promise<void> {
+    async function publish({ output, spoken: narration }: { output: string; spoken: string }): Promise<void> {
       if (cancelled) return;
+      const spoken = signReply(agent, narration);
       await recordTurn('Tool reply', output);
       if (cancelled) return;
       await appendChatMessage(path, { turn, role: 'assistant', agent, text: output, spoken });
@@ -386,8 +405,15 @@ function startChatAgent(
       const maxPromptBytes = profile.transport !== 'openai' && profile.input === 'argument'
         ? MAX_ARGUMENT_PROMPT_BYTES
         : undefined;
+      const scope = [
+        'Active speakers: ' + roster.join(', ') + '. Hand off only to an active @id or @earthling.',
+        profile.transport === 'openai' ? 'This profile uses the chat API.'
+          : 'This profile runs a CLI. Its own tools depend on its sandbox and are separate from Desk tools.',
+        'Never infer live room state or other speakers’ intentions from source code or a demo graph.',
+        session.capabilities,
+      ].join('\n');
       const buildPrompt = (reservedBytes = 0) => assemblePromptWithContext(
-        prompt, selected, agent, priorTurn, required, session.capabilities,
+        prompt, selected, agent, priorTurn, required, scope,
         maxPromptBytes === undefined ? undefined : Math.max(0, maxPromptBytes - reservedBytes),
       );
       const initial = buildPrompt();
@@ -417,7 +443,11 @@ function startChatAgent(
         child = startAgent(profile, currentPrompt, (event) => {
           if (cancelled) return;
           if (event.type === 'agent.ended' && event.error) { reportError(new Error(event.error)); return; }
-          if (event.type !== 'agent.ended' || !event.response?.trim()) {
+          if (event.type === 'agent.ended' && !event.response?.trim()) {
+            reportError(new Error('Agent returned an empty reply.'));
+            return;
+          }
+          if (event.type !== 'agent.ended' || !event.response) {
             emit(event);
             return;
           }
@@ -490,7 +520,7 @@ function startChatAgent(
           }
           if (reply === '[PASS]') {
             if (required) {
-              emit({ type: 'agent.ended', error: 'The mentioned agent returned [PASS] instead of a reply.' });
+              reportError(new Error('The mentioned agent returned [PASS] instead of a reply.'));
               return;
             }
             void (async () => {
@@ -503,8 +533,9 @@ function startChatAgent(
           }
           const studio = event.result || event.declined || event.error !== undefined
             ? { display: event.response, actions: [] } : studioReply(event.response);
-          const { display, spoken } = splitAgentReply(studio.display);
-          const rendered = spoken ?? plainSpeech(display);
+          const replyParts = splitAgentReply(studio.display);
+          const display = signReply(agent, replyParts.display);
+          const rendered = signReply(agent, replyParts.spoken ?? plainSpeech(replyParts.display));
           void (async () => {
             let studioActions: readonly StudioAction[] = [];
             let studioError: string | undefined;
@@ -543,7 +574,7 @@ function startChatAgent(
     }
 
     const toolMode = isToolCommand(prompt);
-    void recordTurn(priorTurn ? 'Joined' : 'Started', prompt).then(() => {
+    void recordTurn('Invoked', prompt).then(() => {
       if (!cancelled) return toolMode ? launchTool() : launch();
       return undefined;
     }).catch(reportError);
@@ -581,6 +612,20 @@ async function discoverOpenAiModels(profile: AgentProfile, signal?: AbortSignal)
     return profile;
   }
 }
+
+const interject: Listen = (profile, context, signal) => new Promise(resolve => {
+  if (signal.aborted) return resolve(undefined);
+  const child = startAgent(profile, listenerPrompt(profile.id, context), event => {
+    if (event.type !== 'agent.ended') return;
+    signal.removeEventListener('abort', cancel);
+    resolve(signal.aborted || event.error ? undefined : parseInterjection(event.response ?? ''));
+  }, undefined, true);
+  function cancel(): void {
+    child.dispose();
+    resolve(undefined);
+  }
+  signal.addEventListener('abort', cancel, { once: true });
+});
 
 function bidChatAgent(path: string): NonNullable<Agents['bid']> {
   return async (profile, window, signal): Promise<AgentBidResult> => {
@@ -709,6 +754,17 @@ export async function openAgents(
   };
   const abandonRecordedTurn: NonNullable<Agents['abandonRecordedTurn']> = () => {};
   const toolShelf = () => tools.shelf();
+  const roomSession = randomUUID();
+  const recordRoom: NonNullable<Agents['recordRoom']> = async (fact, turn) => {
+    const room = { session: roomSession, recordedAtMs: Date.now(), ...(turn ? { turn } : {}), fact };
+    const detail = describeRoom(fact).map(row => row.text).join(' · ');
+    const state = await tools.project.change('desk', { action: 'activity', name: 'floor', detail, room }, roomSession);
+    const committed = state.activity.at(-1)?.room;
+    if (!committed || committed.session !== roomSession || committed.fact.kind !== fact.kind) {
+      throw new Error('Missing room ledger receipt.');
+    }
+    return committed.fact;
+  };
   const xdg = process.env['XDG_CONFIG_HOME'];
   const root = xdg && isAbsolute(xdg) ? xdg : join(homedir(), '.config');
   const configured = process.env['DESK_AGENTS_CONFIG'];
@@ -727,8 +783,10 @@ export async function openAgents(
       }
     }
     const agents: Agents = {
-      profiles,
-      start,
+      profiles, recordRoom,
+      interject,
+      recordInterjection: (turn, agent, text) => appendChatMessage(logPath, { turn, agent, role: 'assistant', text }),
+      start: startChatAgent(logPath, tools, capture, options?.sessionNonce, profiles.map(profile => profile.id)),
       bid,
       recordUserTurn,
       abandonRecordedTurn,
@@ -742,6 +800,12 @@ export async function openAgents(
       await syncKittensToWarp(profiles, tools.project, randomUUID(), options?.signal);
       return agents;
     } catch (error) {
+      // A missing file evaluator limits identity persistence and project files.
+      // Keep ordinary chat usable and report the degraded capability in Settings.
+      if (isObject(error) && error['code'] === 'ENOENT' && typeof error['path'] === 'string'
+          && error['path'].endsWith('/files/std-files')) {
+        return { ...agents, kittenSyncWarning: 'Kitten sync unavailable. Install std-files for project files.' };
+      }
       const syncWarning = 'Kitten sync failed. ' + (error instanceof Error ? error.message : 'Project unavailable.');
       return {
         ...agents,
@@ -749,7 +813,7 @@ export async function openAgents(
       };
     }
   } catch (error) {
-    if (configured === undefined && isObject(error) && error['code'] === 'ENOENT') return { profiles: [], start, bid, recordUserTurn, abandonRecordedTurn, project: tools.project, toolShelf };
-    return { profiles: [], start, bid, recordUserTurn, abandonRecordedTurn, project: tools.project, toolShelf, configError: `Agent configuration: ${error instanceof Error ? error.message : 'unavailable'}` };
+    if (configured === undefined && isObject(error) && error['code'] === 'ENOENT') return { profiles: [], start, bid, recordRoom, recordUserTurn, abandonRecordedTurn, project: tools.project, toolShelf };
+    return { profiles: [], start, bid, recordRoom, recordUserTurn, abandonRecordedTurn, project: tools.project, toolShelf, configError: `Agent configuration: ${error instanceof Error ? error.message : 'unavailable'}` };
   }
 }

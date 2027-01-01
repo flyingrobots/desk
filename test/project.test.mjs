@@ -35,7 +35,9 @@ test('project revisions require Ambyte and replayable Echo ticks, with authorshi
   assert.equal(snapshot.files[1].attachment.parent, snapshot.history[0].attachment.commit);
   assert.equal(snapshot.files[0].attachment.parent, snapshot.history[0].attachment.commit);
   const tick = join(root, '1', 'tick.json');
-  await writeFile(tick, (await readFile(tick, 'utf8')).replace('first', 'changed'));
+  const entry = JSON.parse(await readFile(tick, 'utf8'));
+  entry.event.change.attachments[0].content.key = '0'.repeat(64);
+  await writeFile(tick, JSON.stringify(entry));
   await assert.rejects(new Project(root, kit).read(), /mismatch/u);
 });
 

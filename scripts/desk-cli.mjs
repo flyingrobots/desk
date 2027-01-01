@@ -90,6 +90,16 @@ function splitParleyArgs(rawArgs) {
 }
 
 export async function deskMain(args, dir, runDesk, openEngine) {
+  return runCommand(args, dir, runDesk, openEngine, 'terminal');
+}
+
+// A native window owns its input channel. Keep the CLI's TTY requirement
+// and share the open command's history, tick validation and error handling.
+export async function deskWindowMain(dir, runDesk) {
+  return runCommand(['open'], dir, runDesk, undefined, 'window');
+}
+
+async function runCommand(args, dir, runDesk, openEngine, presentation) {
   const { hasDiscovery, deskTokens } = splitParleyArgs(args);
   let parsed;
   let optionError;
@@ -188,7 +198,7 @@ export async function deskMain(args, dir, runDesk, openEngine) {
         }
       }
       if (command === 'open') {
-        if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('desk open requires an interactive terminal.');
+        if (presentation === 'terminal' && (!process.stdin.isTTY || !process.stdout.isTTY)) throw new Error('desk open requires an interactive terminal.');
         interactive = true;
         suppressStderr = true;
         return {

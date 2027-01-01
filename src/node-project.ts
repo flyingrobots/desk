@@ -2,13 +2,16 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import { openEchoDraftEngine, type TickArtifactSink } from './echo-draft-engine.js';
 import type { DraftChanged } from './desk-engine.js';
-import type { Change, Collaboration, ProjectFile, ProjectState, Tick } from './project.js';
+import type { Change, Collaboration, ProjectFile, ProjectState, ProjectTrace, Revision, Tick } from './project.js';
 import { object, TOOL_NAME } from './pure-tool-protocol.js';
 import { evaluateFiles, filePublication, transaction, type FileArtifact, type ReplacementGrant, type Transaction } from './project-files.js';
+import { GitContentStore } from './adapters/git-content-store.js';
+import { CASKey, type ContentStore } from './ports/content-store.js';
+import { prepareAttachments, restoreAttachments } from './project-content.js';
 
 const gate = '77518ff6c4ed26619ac38147008511dcabe7dcec15b2e01680463df899e9e7e7';
 const require = createRequire(import.meta.url);
@@ -42,10 +45,10 @@ async function admit(kit: string | undefined, event: Event, owner: string) {
 
 // One bounded Echo text session per segment. The first event in the next
 // segment includes the preceding commit ID just like every other event.
-function session() {
+function session(mode: 'project' | 'inspection' = 'project') {
   let reading: DraftChanged | undefined;
   let artifact: unknown;
-  const engine = openEchoDraftEngine(require('../target/desk-echo/index.cjs'), 'normal', tick => { artifact = tick; });
+  const engine = openEchoDraftEngine(require('../target/desk-echo/index.cjs'), 'normal', tick => { artifact = tick; }, mode === 'inspection');
   engine.subscribeToDraft(next => { reading = next; });
   return {
     close: () => engine.dispose(),
@@ -92,14 +95,91 @@ function projectEvent(state: ProjectState, event: Event): ProjectFile | undefine
   return file;
 }
 
-export class Project {
-  constructor(private readonly root: string, private readonly kit: string | undefined, private readonly name = 'desk', private readonly emitTick?: TickArtifactSink, private readonly grant?: ReplacementGrant) {}
+/** Follow only the selected branch, with an independent, disposable Echo cursor. */
+export function inspectLineage(state: Pick<ProjectState, 'history' | 'ticks'>, revision: Revision): ProjectTrace {
+  const key = (r: Revision) => JSON.stringify([r.name, r.revision]);
+  const history = new Map(state.history.map(file => [key(file), file]));
+  const chain: ProjectFile[] = [];
+  let next: Revision | undefined = revision;
+  while (next) {
+    const file = history.get(key(next));
+    if (!file || !history.delete(key(next))) throw new Error('Missing or cyclic project lineage.');
+    chain.push(file);
+    next = file.parent ?? (!file.attachment && file.revision > 1
+      ? { name: file.name, revision: file.revision - 1 } : undefined);
+  }
+  const cut = state.ticks.at(-1)?.commitId;
+  const view = session('inspection');
+  const label = (file: ProjectFile) => file.path + ' r' + file.revision;
+  let position = 0;
+  let current: ProjectTrace['current'] | undefined;
+  function apply(command: 'open' | 'parent' | 'child' | 'flip' | 'close') {
+    const index = position + (command === 'parent' ? 1 : command === 'child' ? -1 : 0);
+    const file = chain[index];
+    if (!file) return;
+    const tick = state.ticks[file.tick - 1];
+    if (!cut || !tick?.commitId || tick.posture !== 'committed') throw new Error('Missing project tick.');
+    const { path, revision, author, owner, attachment } = file;
+    const parent = chain[index + 1];
+    const child = chain[index - 1];
+    const bytes = Buffer.from(file.source);
+    const content = CASKey.fromBytes(bytes);
+    const previous = current?.presentation ?? 'bijou';
+    const presentation = command === 'flip' ? (previous === 'bijou' ? 'native' : 'bijou') : previous;
+    const receipt = view.commit(JSON.stringify({
+      kind: 'project.inspect.v1', actor: 'human:local', command, cut, basis: current?.receipt,
+      path, revision, commit: tick.commitId, key: content.encode(), presentation,
+    }));
+    position = index;
+    current = {
+      file: { path, revision, author, owner, tick: file.tick, ...(attachment && { attachment: { ...attachment } }) },
+      tick: { ...tick }, content, bytes: bytes.length, presentation, receipt: receipt.commitId,
+      ...(parent && { parent: label(parent) }), ...(child && { child: label(child) }),
+    };
+  }
+  try { apply('open'); } catch (error) { view.close(); throw error; }
+  return {
+    get current() {
+      if (!current) throw new Error('Inspector closed.');
+      return current;
+    },
+    step(command) {
+      if (!current) throw new Error('Inspector closed.');
+      if (command !== 'parent' && command !== 'child' && command !== 'flip') throw new Error('Unknown inspector action.');
+      apply(command);
+    },
+    close() {
+      if (!current) return;
+      try { apply('close'); } finally { current = undefined; view.close(); }
+    },
+  };
+}
 
-  private pending = Promise.resolve();
+// Two sessions can briefly overlap while closing and reopening the same room.
+// Serialize replay + publication per project directory, including the final
+// speech receipt from a session whose UI has already closed.
+const pendingProjects = new Map<string, Promise<void>>();
+
+export class Project {
+  constructor(
+    private readonly root: string,
+    private readonly kit: string | undefined,
+    private readonly name = 'desk',
+    private readonly emitTick?: TickArtifactSink,
+    private readonly grant?: ReplacementGrant,
+    private readonly content: ContentStore = new GitContentStore(root),
+  ) {}
+
   private cached: ProjectState | undefined;
   private host: ReturnType<typeof session> | undefined;
 
   read() { return this.enqueue(); }
+
+  inspect(revision: Revision): ProjectTrace {
+    const state = this.cached;
+    if (!state) throw new Error('Refresh the project before inspecting.');
+    return inspectLineage(state, revision);
+  }
   async readAttachment(path: string, revision: number): Promise<string> {
     const [row] = await this.transact('human:local', [{ op: 'read', path, revision }]);
     const text = object(row)?.['text'];
@@ -113,17 +193,21 @@ export class Project {
     const input = structuredClone(operations);
     if (!Array.isArray(input)) throw new Error('Expected an array of std.files operations.');
     let output: unknown[] = [];
-    const result = this.pending.then(() => this.replay({ actor, invocation, change: {
+    await this.enqueue({ actor, invocation, change: {
       action: 'files', name: 'std-files', operations: input, delegated: [],
-    } }, rows => { output = rows; }, artifact));
-    this.pending = result.then(() => {}, () => {});
-    await result;
+    } }, rows => { output = rows; }, artifact);
     return output;
   }
 
-  private enqueue(next?: Pick<Event, 'actor' | 'change' | 'invocation'>) {
-    const result = this.pending.then(() => this.replay(next));
-    this.pending = result.then(() => {}, () => {});
+  private enqueue(next?: Pick<Event, 'actor' | 'change' | 'invocation'>, receive?: (rows: unknown[]) => void, artifact?: FileArtifact) {
+    const path = resolve(this.root);
+    const previous = pendingProjects.get(path) ?? Promise.resolve();
+    const result = previous.then(() => this.replay(next, receive, artifact));
+    const release = () => {
+      if (pendingProjects.get(path) === pending) pendingProjects.delete(path);
+    };
+    const pending = result.then(release, release);
+    pendingProjects.set(path, pending);
     return result;
   }
 
@@ -154,12 +238,11 @@ export class Project {
           }
         }
         const { change } = event;
-        const batch = change.action !== 'files' ? undefined : stored
-          ? filePublication(state, change.attachments ?? [], actor)
-          : await evaluateFiles(this.kit, state, change, actor, invocation, artifact);
-        if (batch && change.action === 'files' && !stored) {
-          // Persist the actual Echo readback once, never a second loose source or executable request.
-          change.attachments = batch.rows.filter(row => object(row)?.['op'] !== 'read');
+        const batch = change.action === 'files' && !stored
+          ? await evaluateFiles(this.kit, state, change, actor, invocation, artifact) : undefined;
+        const prepared = batch && prepareAttachments(batch.rows);
+        if (prepared && change.action === 'files') {
+          change.attachments = prepared.attachments;
           change.operations = change.operations.map(value => {
             const call = { ...object(value) };
             delete call['text'];
@@ -167,8 +250,8 @@ export class Project {
           });
         }
         const owner = state.files.find(file => file.name === change.name)?.owner ?? actor;
-        const admission = batch ? hash(JSON.stringify(event)) : stored ? stored.admission : await admit(this.kit, event, owner);
-        if (batch ? stored && stored.admission !== admission : admission !== (change.action === 'activity' ? '' : gate)) {
+        const admission = change.action === 'files' ? hash(JSON.stringify(event)) : stored ? stored.admission : await admit(this.kit, event, owner);
+        if (change.action === 'files' ? stored && stored.admission !== admission : admission !== (change.action === 'activity' ? '' : gate)) {
           throw new Error('Project lawpack mismatch.');
         }
         const file = projectEvent(state, event);
@@ -178,12 +261,19 @@ export class Project {
         }
         const tick = this.host?.commit(JSON.stringify({ event, admission }));
         if (!tick) throw new Error('Echo unavailable.');
-        batch?.publish(tick);
         if (stored) {
           if (!isDeepStrictEqual(tick, stored.tick) || (file && await readFile(join(folder, file.name + '.ambyte'), 'utf8') !== file.source)) {
             throw new Error('Echo project replay mismatch.');
           }
+          if (change.action === 'files') {
+            const rows = await restoreAttachments(change.attachments ?? [], this.content);
+            filePublication(state, rows, actor).publish(tick);
+          }
         } else {
+          // Echo has committed the exact references. Retain their bytes before
+          // making the tick visible. A failed write leaves no published revision.
+          batch?.publish(tick);
+          await prepared?.retain(this.content);
           const stage = await mkdtemp(join(this.root, '.pending-'));
           try {
             await writeFile(join(stage, 'tick.json'), JSON.stringify({ event, admission, tick }), { mode: 0o600 });
@@ -193,8 +283,11 @@ export class Project {
           } finally { await rm(stage, { recursive: true, force: true }); }
         }
         state.ticks.push(tick);
-        const detail = change.action === 'activity' ? change.detail : batch && change.action === 'files' ? 'std.files · ' + change.operations.length + ' operations' : change.action + ' ' + (file?.name ?? change.name) + '.ambyte';
-        state.activity.push({ actor, text: '#' + index + ' ' + detail + ' · ' + tick.commitId.slice(0, 10) });
+        const detail = change.action === 'activity' ? change.detail : change.action === 'files' ? 'std.files · ' + change.operations.length + ' operations' : change.action + ' ' + (file?.name ?? change.name) + '.ambyte';
+        state.activity.push({
+          actor, text: '#' + index + ' ' + detail + ' · ' + tick.commitId.slice(0, 10),
+          ...(change.action === 'activity' && change.room ? { room: change.room } : {}),
+        });
       }
       this.cached = state;
       return structuredClone(state);
