@@ -15,7 +15,7 @@ Read the [chat design](warp-chat.md), [host inventory](warp-host.md) and [playba
 | Draft, review, send | Partial. Default Echo draft edits have receipts. Fallback, submit and legacy engine paths escape them. `src/open-draft-engine.ts:19–49`, `experiments/echo-draft/src/lib.rs:101–104,205–227` | #108–110 |
 | Time, idle send, cancellation, speaker deadlines | Host scheduler and UI frame time, `src/desk-app.ts:923–958`, prototype lines 972–1001 and 1173 | #41, #42, #115 |
 | Voices, profiles, settings, model discovery, setup | Partial. Kitten files enter project history. Host config and settings still direct behavior. `src/kittens.ts:55–85`, `src/desk-app.ts:510–546` | #119–122 |
-| Human turn, transcript, search, look-back, context, handoff | Separate JSONL records, in-memory bursts and project activity hashes, `src/node-chat.ts:83–158`, `src/node-agents.ts` | #21–24, #26, #113–114 |
+| Human turn, transcript, search, look-back, context, handoff | [Transcript and context modeled in the experimental WARP room](../docs/topics/workspace/conversation-history.md). Live integration pending. Separate JSONL records, in-memory bursts and project activity hashes, `src/node-chat.ts:83–158`, `src/node-agents.ts` | #21–24, #26, #113–114 |
 | Bids, mentions, lease, award, interruption | TypeScript room at `src/desk-app.ts:357,718`. The experiment has real Echo rules but no shipping binding | #26, #115, #141 |
 | Provider and tool dispatch, output, errors, streaming | Host CLI and HTTP callbacks, `src/desk-app.ts:273,395`, `src/desk-terminal.ts` | #21, #116, #138 |
 | Project, files, attachments, recovery | Partial. Echo text commits plus local event replay and separately published files, `src/node-project.ts:43–61,130–198` | #3–7, #79, #106–107, #159–162 |
