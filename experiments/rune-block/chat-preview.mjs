@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import * as kernel from '../group-chat-graph-model/pkg/group_chat_kernel.js';
 import { settingsContext } from '../../dist/ui/settings.js';
+import { tick } from '@flyingrobots/bijou-tui';
 import { capture } from '../../dist/blocks/view.js';
 import { chatThread } from '../../dist/ui/chat-thread.js';
 
@@ -17,7 +18,15 @@ function observeRoom() {
   return result.payload.data;
 }
 
-export function chatPreview(ctx) {
+// This short frame sequence only interpolates a committed presentation change.
+function interpolate(model, id, turn, frame) {
+  const poses = new Map(model.poses);
+  poses.set(id, { turn, progress: frame / 25 });
+  const next = { type: 'portrait.frame', id, turn, frame: frame + 1 };
+  return [{ ...model, poses }, frame < 25 ? [tick(28, next)] : []];
+}
+
+export function chatPreview(ctx, shift) {
   const wasm = new URL('../group-chat-graph-model/pkg/group_chat_kernel_bg.wasm', import.meta.url);
   kernel.initSync({ module: readFileSync(wasm) });
   kernel.init_chat('wallet');
@@ -26,6 +35,23 @@ export function chatPreview(ctx) {
     init: () => [{ room: observeRoom(), columns: 100, rows: 34 }, []],
     update(event, model) {
       if (event.type === 'resize') return [{ ...model, columns: event.columns, rows: event.rows }, []];
+      if (event.type === 'portrait.frame') {
+        if (model.poses?.get(event.id)?.turn !== event.turn) return [model, []];
+        return interpolate(model, event.id, event.turn, event.frame);
+      }
+      let id;
+      if (event.type === 'mouse' && event.action === 'press' && event.button === 'left') {
+        const { root } = this.viewBlocks(model);
+        id = root.children[0].children.flatMap(node => node.children).find(node => {
+          if (node.role !== 'portrait') return false;
+          const [x, y, w, h] = node.box;
+          return event.col >= x && event.col < x + w && event.row >= y && event.row < y + h;
+        })?.identity;
+      }
+      if (event.type === 'key' && !event.ctrl && !event.alt && /^[1-9]$/u.test(event.key)) {
+        id = model.room.participants.filter(p => p.role === 'agent')[Number(event.key) - 1]?.participant_id;
+      }
+      if (id) return interpolate(model, id, shift(id, model.room.cut_id), 0);
       if (event.type !== 'key' || event.ctrl || event.alt) return [model, []];
       const delta = event.key === 'left' ? -1 : event.key === 'right' ? 1 : 0;
       const index = model.room.cut_index + delta;
@@ -38,9 +64,9 @@ export function chatPreview(ctx) {
       if (room.cut_index !== index) throw new Error('Chat seek readback mismatch.');
       return [{ ...model, room }, []];
     },
-    viewBlocks({ columns, rows, room }) {
+    viewBlocks({ columns, rows, room, poses }) {
       const { root, mount, bindings } = capture(columns, rows, false);
-      const surface = chatThread(mount, theme, room, columns, rows);
+      const surface = chatThread(mount, theme, room, columns, rows, poses);
       return { root, bindings, surface };
     },
   };

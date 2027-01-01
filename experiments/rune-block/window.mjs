@@ -81,10 +81,10 @@ let reading;
 let tick;
 const display = openEchoDraftEngine(echoBindings, 'normal', value => { tick = value; }, true);
 display.subscribeToDraft(value => { reading = value; });
-function select(page, face) {
+function select(page, face, portraits = reading.text ? JSON.parse(reading.text).portraits : []) {
   const text = JSON.stringify({
     kind: 'desk.presentation.v1', actor: 'human:local', page, basis: reading.commitId,
-    presentation: face,
+    presentation: face, ...(portraits?.length ? { portraits } : {}),
   });
   tick = undefined;
   display.dispatch({ type: 'draft.replace', basis: reading.basis, text });
@@ -221,7 +221,13 @@ if (live) {
   process.exitCode = await deskWindowMain(historyDirectory(), emitTick => runDeskSession(emitTick, mount, true));
 } else if (replayChat) {
   const { chatPreview } = await import('./chat-preview.mjs');
-  await mount(undefined, chatPreview(ctx));
+  await mount(undefined, chatPreview(ctx, (id, cut) => {
+    const entries = JSON.parse(reading.text).portraits ?? [];
+    const poses = new Map(entries.map(p => [p.id, p]));
+    poses.set(id, { id, cut, turn: (poses.get(id)?.turn ?? 0) + 1 });
+    select('workspace', presentation(), [...poses.values()]);
+    return JSON.parse(reading.text).portraits.find(p => p.id === id).turn;
+  }));
 } else {
   await preview(mount);
 }

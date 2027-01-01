@@ -6,7 +6,7 @@
 
 After `just setup`, run `just chat-replay` from the repository root. The first run builds the group-chat WebAssembly demo if missing. Run `bash experiments/group-chat-graph-model/build.sh` again after changing the kernel. The preview reads the wallet scenario, without launching agents, audio or the live room.
 
-Use Left and Right to seek through WARP history and F4 to flip between cells and native controls. Start at cut 19. Press Left four times to see the bids and pass, then Right once to see the lease holder. The transcript shows the latest lines that fit. The live composer, scrollback, expandable activity and presets below remain planned.
+Use Left and Right to seek through WARP history and F4 to flip between cells and native controls. Start at cut 19. Press Left four times to see the bids and pass, then Right once to see the lease holder. Click a portrait or press 1, 2 or 3 to change its shape and color. The nested layers spring into place and settle. Rune honors Reduce Motion. Bijou draws the outlines in Braille. The presentation graph retains the chosen form across seeks and F4. Floor labels follow the selected room cut. This offline scenario has no speech playback, so only explicit input triggers the animation. The transcript shows the latest lines that fit. The live composer, scrollback, expandable activity and presets below remain planned.
 
 ## First minute
 

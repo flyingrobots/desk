@@ -1,5 +1,6 @@
 import { clipToWidth, stringToSurface, wrapToWidth, type BijouContext } from '@flyingrobots/bijou';
 import { button, component, key, label, type Tone } from '../blocks/view.js';
+import { kittenPortrait, portraitColor, type Pose } from './kitten-portrait.js';
 import { createWorkspaceSurface } from './bijou-workspace.js';
 
 /** Public fields of QUERY_CHAT_ROOM. Only pass an authorized observation. */
@@ -9,7 +10,7 @@ interface RoomCut {
   tip_cut_index: number;
   title: string;
   state_root_hex: string;
-  participants: readonly { participant_id: string; display_name: string }[];
+  participants: readonly { participant_id: string; display_name: string; role: string }[];
   transcript: { messages: readonly { message_id: string; author_id: string; text: string; is_agent: boolean }[] };
   floor: {
     phase: string;
@@ -31,33 +32,46 @@ function floorLine({ phase, active_lease, active_round }: RoomCut['floor']) {
 }
 
 export const chatThread = component('ChatThread', 'workspace', 'Read an ordered Echo room cut and inspect the floor.',
-  (mount, ctx: BijouContext, room: RoomCut, columns: number, rows: number) => {
+  (mount, ctx: BijouContext, room: RoomCut, columns: number, rows: number, poses: ReadonlyMap<string, Pose> = new Map()) => {
     const surface = createWorkspaceSurface(ctx, columns, rows);
     const width = Math.min(84, columns - 6);
     const x = Math.floor((columns - width) / 2);
     const primary = ctx.surface('primary');
     mount.describe({ identity: room.cut_id + '/' + room.state_root_hex, box: [0, 0, columns, rows] });
-    function line(y: number, value: string, tone: Tone = 'normal', heading = false, cells = width) {
+    function line(y: number, value: string, tone: Tone = 'normal', heading = false, cells = width, ink?: string) {
       const text = clipToWidth(clean(value), cells);
-      label(mount, [x, y, cells, 1.2], text, tone, heading);
+      if (ink) mount.child('Label').describe({ role: 'heading', box: [x, y, cells, 1.2], label: text, color: ink });
+      else label(mount, [x, y, cells, 1.2], text, tone, heading);
       const color = tone === 'normal' ? primary.hex : tone === 'muted' ? ctx.surface('secondary').hex : ctx.semantic(tone).hex;
       const row = stringToSurface(text, cells, 1);
-      row.fill({ char: ' ', fg: color, bg: primary.bg }, 0, 0, cells, 1, { fg: true, bg: true });
+      row.fill({ char: ' ', fg: ink ?? color, bg: primary.bg }, 0, 0, cells, 1, { fg: true, bg: true });
       surface.blit(row, x, y);
     }
     const names = new Map(room.participants.map(p => [p.participant_id, p.display_name]));
     line(1, room.title, 'accent', true, Math.min(width, columns - x - 26));
-    line(3, [...names.values()].join('   ·   '), 'muted');
+    const agents = room.participants.filter(p => p.role === 'agent');
+    const slot = Math.floor(width / Math.max(1, agents.length));
+    const height = Math.min(8, Math.floor((slot - 12) / 2), Math.floor(rows / 5));
+    const portraits = agents.length > 0 && height >= 4;
+    if (portraits) {
+      agents.forEach(({ participant_id: id, display_name }, i) => {
+        const bid = room.floor.active_round?.slots.find(s => s.agent_id === id)?.state.status;
+        const status = room.floor.active_lease?.holder_agent_id === id ? room.floor.phase
+          : bid === 'pass' ? 'passed' : bid === 'score' ? 'bid' : bid ?? 'listening';
+        kittenPortrait(mount, ctx, surface, x + i * slot, slot, height, id, clean(display_name), clean(status), i, poses.get(id));
+      });
+    } else line(3, [...names.values()].join('   ·   '), 'muted');
+    const first = portraits ? height + 4 : 5;
     const messages = room.transcript.messages;
-    if (!messages.length) line(6, 'No messages yet', 'muted');
+    if (!messages.length) line(first + 1, 'No messages yet', 'muted');
     let bottom = rows - 7;
-    for (let i = messages.length - 1; i >= 0 && bottom >= 6; i--) {
+    for (let i = messages.length - 1; i >= 0 && bottom > first; i--) {
       const message = messages[i]!;
       const body = message.text.split('\n').flatMap(s => s ? wrapToWidth(clean(s), width) : ['']);
-      const visible = body.slice(-(bottom - 5));
+      const visible = body.slice(-(bottom - first));
       const author = names.get(message.author_id) ?? message.author_id;
       line(bottom - visible.length, author + (visible.length < body.length ? ' · continued' : ''),
-        message.is_agent ? 'accent' : 'success', true);
+        message.is_agent ? 'accent' : 'normal', true, width, message.is_agent ? portraitColor(message.author_id) : undefined);
       visible.forEach((s, index) => line(bottom - visible.length + 1 + index, s));
       bottom -= visible.length + 2;
     }

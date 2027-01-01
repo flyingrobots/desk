@@ -219,7 +219,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         pitch,
         cx.is_reduced_motion(),
         || face(false, terminal(screen, pitch)),
-        || face(true, widgets(scene, pitch)),
+        || face(true, widgets(scene, pitch, cx.is_reduced_motion())),
     ))
 }
 
