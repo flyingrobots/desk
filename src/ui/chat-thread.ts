@@ -50,18 +50,19 @@ export const chatThread = component('ChatThread', 'workspace', 'Read an ordered 
     const names = new Map(room.participants.map(p => [p.participant_id, p.display_name]));
     line(1, room.title, 'accent', true, Math.min(width, columns - x - 26));
     const agents = room.participants.filter(p => p.role === 'agent');
-    const slot = Math.floor(width / Math.max(1, agents.length));
-    const height = Math.min(8, Math.floor((slot - 12) / 2), Math.floor(rows / 5));
+    const span = Math.min(144, columns - 4);
+    const slot = Math.floor(span / Math.max(1, agents.length));
+    const height = Math.min(24, Math.floor(slot / 2), Math.floor(rows * 0.4));
     const portraits = agents.length > 0 && height >= 4;
     if (portraits) {
       agents.forEach(({ participant_id: id, display_name }, i) => {
         const bid = room.floor.active_round?.slots.find(s => s.agent_id === id)?.state.status;
         const status = room.floor.active_lease?.holder_agent_id === id ? room.floor.phase
           : bid === 'pass' ? 'passed' : bid === 'score' ? 'bid' : bid ?? 'listening';
-        kittenPortrait(mount, ctx, surface, x + i * slot, slot, height, id, clean(display_name), clean(status), i, poses.get(id));
+        kittenPortrait(mount, ctx, surface, Math.floor((columns - span) / 2) + i * slot, slot, height, id, clean(display_name), clean(status), i, poses.get(id));
       });
     } else line(3, [...names.values()].join('   ·   '), 'muted');
-    const first = portraits ? height + 4 : 5;
+    const first = portraits ? height + 5 : 5;
     const messages = room.transcript.messages;
     if (!messages.length) line(first + 1, 'No messages yet', 'muted');
     let bottom = rows - 7;
