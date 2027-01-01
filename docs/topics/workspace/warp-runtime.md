@@ -59,7 +59,7 @@ stateDiagram-v2
 
 ### Floor inspector and rewind
 
-**Required for the workspace.** In History, rewind to the preceding contested award on this branch. Resolve the immutable cut, round, observed bids, scores, penalties, eligibility, winner and lease. Inspect each Kitten’s authorized [reading and silent actions](kitten-turns.md). Label missing evidence. A bid can explain why a Kitten asked to speak. It cannot reveal an answer that was never generated. Offer **Fork before award** and a fresh direct request. Keep the parent intact and the child offline until explicit activation with current authority.
+**Required for the workspace.** Open the same inspector from [Backstage in Chat](kitten-turns.md#backstage-inside-chat) or History. A pinned line resolves its own award. Rewind seeks the preceding contested award on this branch. Resolve the immutable cut, round, observed bids, scores, penalties, eligibility, winner and lease. Inspect each Kitten’s authorized [reading and silent actions](kitten-turns.md). Label missing evidence. A bid can explain why a Kitten asked to speak. It cannot reveal an answer that was never generated. Offer **Fork before award** and a fresh direct request. Keep the parent intact and the child offline until explicit activation with current authority.
 
 Use the [browser experiment](../../../experiments/group-chat-graph-model/README.md#rewind-a-floor-decision) to audition the transition independently. In Desk, a verified seek supplies both endpoint IDs for the visual effect. Sweep scan lines over the graph, split color edges briefly and settle on the evidence. Respect reduced motion and instant mode. Frames cannot choose an award or advance logical time.
 

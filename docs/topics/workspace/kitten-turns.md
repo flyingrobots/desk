@@ -61,6 +61,36 @@ In History, draw the room between participant lanes. Connect a bid to its award,
 
 **First proof.** In a local headless fixture, run one room with two strands and an explicit delayed read. Hold Agy, publish Codex's first sentence, restart Agy and deliver the result twice. Expect one delivery and no duplicate speech. Advance unrelated room activity, then repeat with a contradictory reassignment. Replay cold with zero workers. Fork before delivery and show that the child cannot cite a future result. Measure this before paying the cost of persistent subprocesses for every seat. Echo's [local strand helper](https://github.com/flyingrobots/echo/blob/845b53191fa487233b6e99f51af0c02551cdb06b/crates/warp-core/src/trusted_runtime_host/retained_strands.rs#L147-L160) uses an advisory profile. Production still needs authenticated admission, recovery and disclosure tests.
 
+## Backstage inside Chat
+
+**Proposed interaction.** Open the existing [Chat drawer](../../../src/ui/chat-drawer.ts) with **Ctrl+L**. A small activity strip stays useful even when nobody is speaking. Click **Backstage** or press **b** in the Chat list for a side drawer inside Chat. A narrow terminal expands the same information below the selected message. Keep the draft, the conversation and the speaker's captions in place.
+
+Illustrative wide terminal at the moment the speaker has the floor and the listener is looking up an earlier decision.
+
+```text
+ Chat                                 │ Backstage                      LIVE
+                                      │
+ You    Who took audio?               │ Codex   Speaking        sentence 1
+ Codex  I can see the offer.          │ Agy     Looking up      agreement
+                                      │ Local   Passed          no work
+                                      │
+                                      │ Floor   Codex won the bid
+                                      │ Voice   1 playing   2 waiting
+                                      │
+ ▾ Chat    b Backstage    i Write     │ Enter Evidence       Esc Close
+```
+
+*Figure 2. The room can be waiting for a model, a tool or a player. Show the last confirmed stage even when there is no reply yet.*
+
+- **Follow live.** Give each Kitten one stable row. Show bid pending, pass, reading, running a named tool, waiting for approval, hand raised, holding the floor or playing speech only when a receipt supports it. A pass and a pending read can coexist. Show “waiting for provider” until the first admitted output. Distinguish text ready, synthesis and playback. Never infer work from an animated face.
+- **Pin a line.** Select a published line with **j/k** or the mouse. Open Backstage on that line to pin the exact observations and floor decision. Explain the result in one sentence, then offer the score breakdown. Show new activity as a count. **End** inside Backstage resumes live following. Pinning does not pause the room or change the execution cursor.
+- **Follow the cause.** Select a Kitten and press **Enter** inside Backstage. Trace a bid to the messages it received, a memory handle to the fetched passage and a handoff to the sentence that used it. Show a source only when permitted. Never imply knowledge of an agent’s inner reasoning. Keep the full [Records panel](README.md#panels-and-records) a separate destination.
+- **Change history deliberately.** A labeled rewind action opens the [floor inspector](warp-runtime.md#floor-inspector-and-rewind) at the selected award. Forking and sending are separate choices. Looking at a line must never rerun a model, tool or audio clip.
+
+The [UI graph](ui-state-machine.md) owns visibility, focus return, follow mode, selection and the inspected cut. Project the same evidence in wide and narrow layouts. A resize changes placement only. Capture **b** only in the Chat list. **Esc** returns from detail to Backstage, then to the original line and scroll position. Keep **Ctrl+X** available. Reject a late page after moving the selection. Filter restricted rows before computing summaries and counts.
+
+Start with a pass that still has a pending fetch. If the panel says “idle” while the fetch is open, or slides away from an old line when a live reply arrives, it has failed its two most important jobs.
+
 ## What Desk does today
 
 In the terminal prototype the [floor](../../../src/group-chat.ts) fans out bids in parallel unless a direct mention selects a speaker. The [adapter](../../../src/node-agents.ts) merges the live window with saved messages for bidding. For a reply it reads the JSONL log again and removes the current human turn before supplying it separately. The [prompt builder](../../../src/node-chat.ts) asks for a bid against up to 15 entries. Reply history instead takes a recent suffix targeting 120,000 serialized characters, with a separate 120,000-byte prompt budget for argument transport. On a probe with 40 short entries the bidder saw 26–40 and the speaker saw 1–40. The reply header can still promise full history when the suffix is incomplete. The normal history items carry role, agent and text, losing their source IDs.

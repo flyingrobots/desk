@@ -1,6 +1,6 @@
 # Desk WARP implementation checklist
 
-229 tasks in 30 features. Each box opens its full instructions. [How to use the cards](#how-to-take-one-task) · [Existing GitHub work](#decisions-and-existing-work) · [Migration coverage](#migration-coverage)
+232 tasks in 30 features. Each box opens its full instructions. [How to use the cards](#how-to-take-one-task) · [Existing GitHub work](#decisions-and-existing-work) · [Migration coverage](#migration-coverage)
 
 ## EV · Evidence and the first real rewrite
 
@@ -70,6 +70,9 @@
 - [ ] [UI-08 · Wire resize and pointer presentation](#ui-08) · 85 min
 - [ ] [UI-09 · Restore debug and workspace destinations](#ui-09) · 65 min
 - [ ] [UI-10 · Route explicit cancellation](#ui-10) · 65 min
+- [ ] [UI-11 · Project Backstage activity for Chat](#ui-11) · 85 min
+- [ ] [UI-12 · Open Backstage inside the Chat drawer](#ui-12) · 85 min
+- [ ] [UI-13 · Trace a Chat line to the floor decision](#ui-13) · 65 min
 
 ## PLAN · Decisions and listening experiments
 
@@ -1530,6 +1533,69 @@ Treat selection, focus, visibility and modality as independent. Test the i → F
 **Tip** · Use the target captured with the event. [Design](../docs/topics/workspace/ui-state-machine.md) · [Source](../src/domain/desk-state-stack.ts)
 
 **Definition of done** · Cancellation screenshot text and effect counts. Record the passing case name and observed result. Confirm the case ran.
+
+### UI-11
+
+**Project Backstage activity for Chat** · 85 min · Est. LoC 55 implementation + 45 test
+
+**Requires** [HIST-04](#hist-04), [BID-05](#bid-05), [RUN-04](#run-04), [SAY-05](#say-05).
+
+**In scope** · Build a read-only room query scoped to an observer and a cut.
+
+**Out of scope** · Drawing the drawer or starting work.
+
+1. Read visible bid, handoff, read, tool, reply and playback records. Keep floor disposition separate from current activity.
+2. Return one row per permitted participant in seat order. Include source references. Filter before computing counts.
+
+**Acceptance criteria** · A passing Kitten can still have a pending read. A queued sentence cannot show as playing.
+
+**Test plan** · Replay pass plus fetch, a missing completion, an expired bid, a delayed player and an unauthorized handoff. Compare the rows before and after restart. Add the case to `test/warp/ui.test.mjs`. Run `npm run build:ui && node --test test/warp/ui.test.mjs`.
+
+**Tip** · Derive activity from receipts. Leave gaps unknown. [Design](../docs/topics/workspace/kitten-turns.md#backstage-inside-chat) · [Source](../src/ui/chat-drawer.ts)
+
+**Definition of done** · Save the ordered, disclosure-checked rows from both runs. Record the passing case and observed result.
+
+### UI-12
+
+**Open Backstage inside the Chat drawer** · 85 min · Est. LoC 55 implementation + 45 test
+
+**Requires** [UI-11](#ui-11), [UI-08](#ui-08), [HIST-08](#hist-08).
+
+**In scope** · Project live and pinned modes inside the existing Chat surface.
+
+**Out of scope** · Changing prompt timing or the Records drawer.
+
+1. Route b only from the focused Chat list and map a click on Backstage to the same intent. Preserve draft, cursor and scroll anchor.
+2. Render the activity alongside the selected line when space permits and inline below it otherwise. Keep a pinned cut until End resumes live updates.
+
+**Acceptance criteria** · A newer speaker never steals pinned focus. Escape restores Chat. Typing b still inserts text in the composer.
+
+**Test plan** · Exercise keyboard and click entry, resize across the split, arrive late with an old page, receive a live message, resume and close. Add the case to `test/warp/ui.test.mjs`. Run `npm run build:ui && node --test test/warp/ui.test.mjs`.
+
+**Tip** · Use the measured workspace width after neighboring panels are laid out. [Design](../docs/topics/workspace/kitten-turns.md#backstage-inside-chat) · [Source](../src/ui/chat-drawer.ts)
+
+**Definition of done** · Compare wide and narrow terminal output and the restored UI readback. Record the passing case and observed result.
+
+### UI-13
+
+**Trace a Chat line to the floor decision** · 65 min · Est. LoC 35 implementation + 30 test
+
+**Requires** [UI-12](#ui-12), [REW-09](#rew-09).
+
+**In scope** · Connect the selected message and Kitten to authorized causal evidence.
+
+**Out of scope** · Implicit seek, playback, fork or provider release.
+
+1. Resolve the selected line’s exact publication and observation edges. Explain a direct request, scored award or missing evidence truthfully.
+2. Allow explicit navigation to the floor inspector. Keep selection, evidence drill-down and rewind as distinct intents.
+
+**Acceptance criteria** · Browsing history leaves the active room head untouched and calls no live adapter.
+
+**Test plan** · Compare two identical replies with different bid parents. Hide one parent and verify no leaked counts or snippets. Press Escape through the layers. Add the case to `test/warp/ui.test.mjs`. Run `npm run build:ui && node --test test/warp/ui.test.mjs`.
+
+**Tip** · Join on receipt identities. Equal text and equal tick numbers can occur on multiple branches. [Design](../docs/topics/workspace/kitten-turns.md#backstage-inside-chat) · [Source](../src/ui/chat-drawer.ts)
+
+**Definition of done** · Show each line resolves its own cause with zero fresh effects. Record the passing case and observed result.
 
 ## Work on decisions and listening experiments
 
@@ -5492,7 +5558,7 @@ These are integration checks. Run under the actual application with approved, is
 
 **Check the final authority inventory** · 65 min · Est. LoC 65 Markdown
 
-**Requires** [END-01](#end-01), [END-02](#end-02), [END-03](#end-03), [END-04](#end-04), [LAW-04](#law-04), [LAW-05](#law-05), [BUS-03](#bus-03), [BUS-04](#bus-04). Recheck every upstream gate. A missing proof is a blocker to enabling its route.
+**Requires** [END-01](#end-01), [END-02](#end-02), [END-03](#end-03), [END-04](#end-04), [LAW-04](#law-04), [LAW-05](#law-05), [BUS-03](#bus-03), [BUS-04](#bus-04), [UI-13](#ui-13). Recheck every upstream gate. A missing proof is a blocker to enabling its route.
 
 **In scope** · Check the final authority inventory in `audit/warp-plan.md`.
 
