@@ -1,6 +1,7 @@
 {
   "name": "desk-exp-group-chat-graph-model",
   "private": true,
+  "type": "module",
   "description": "Echo warp-core WASM group-chat cinematic causal debugger experiment",
   "dependencies": {
     "d3": "^7.9.0",

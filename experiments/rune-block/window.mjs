@@ -92,9 +92,11 @@ function select(page, face) {
     throw new Error('Missing presentation readback.');
   }
 }
-select('boot', live ? 'native' : 'bijou');
+const replayChat = !live && process.env.DESK_CHAT_REPLAY === '1';
+select('boot', live || replayChat ? 'native' : 'bijou');
 
 function pageFor(model) {
+  if (model.room) return 'workspace';
   if (model.commands) return 'commands';
   if (model.quitConfirm || model.returnTitleConfirm) return 'confirmation';
   if (model.screen === 'title') return 'welcome';
@@ -125,8 +127,8 @@ let prior;
 let bindings = new Map();
 let scene;
 const STOP = Symbol();
-async function mount(ports) {
-  const app = createDeskApplication(ctx, { boot: async () => attachInspector(await ports.boot()) });
+async function mount(ports, replay) {
+  const app = replay ?? createDeskApplication(ctx, { boot: async () => attachInspector(await ports.boot()) });
   const mounted = {
     ...app,
     view(model) {
@@ -217,6 +219,9 @@ async function mount(ports) {
 
 if (live) {
   process.exitCode = await deskWindowMain(historyDirectory(), emitTick => runDeskSession(emitTick, mount, true));
+} else if (replayChat) {
+  const { chatPreview } = await import('./chat-preview.mjs');
+  await mount(undefined, chatPreview(ctx));
 } else {
   await preview(mount);
 }

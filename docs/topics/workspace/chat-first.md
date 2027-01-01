@@ -2,6 +2,12 @@
 
 **Delivery plan · proposed behavior.** Start here for the next Desk UI work. The [current workspace](README.md) still opens Cosmos. Extend the [UI graph](ui-state-machine.md) and [conversation history](conversation-history.md) together.
 
+## Try the read-only prototype
+
+After `just setup`, run `just chat-replay` from the repository root. The first run builds the group-chat WebAssembly demo if missing. Run `bash experiments/group-chat-graph-model/build.sh` again after changing the kernel. The preview reads the wallet scenario, without launching agents, audio or the live room.
+
+Use Left and Right to seek through WARP history and F4 to flip between cells and native controls. Start at cut 19. Press Left four times to see the bids and pass, then Right once to see the lease holder. The transcript shows the latest lines that fit. The live composer, scrollback, expandable activity and presets below remain planned.
+
 ## First minute
 
 Enter the room and type immediately. See who is present, who answered and why someone stayed silent. Keep the answer readable even when several agents are working. Open activity only when the outcome needs an explanation.
