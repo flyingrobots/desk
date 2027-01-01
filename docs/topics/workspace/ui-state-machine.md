@@ -109,6 +109,7 @@ The terminal adapter reports a normalized key, paste, pointer or resize event. I
 | Commands, return and quit | **Ctrl+K** opens Commands. Confirmations have exclusive capture. Committing a confirmed transition updates the session and retires the modal together. |
 | Settings, Chat, Records, Studio | **F2**, **Ctrl+L**, **Ctrl+P** and **F8** address independent surfaces. Open state, focus, selection, pending reads and effective settings are distinct facts. |
 | [Backstage inside Chat](kitten-turns.md#backstage-inside-chat) | **b** from the focused Chat list opens live activity or pins a selected message. Preserve the draft and list cursor. A pinned inspection cannot seek the running room. |
+| [Kitten Inspector and DMs](kitten-turns.md#kitten-inspector-and-private-messages) | **Enter** on a Backstage row opens that Kitten. Separate the room and private drafts. Bind every send to the displayed audience and current draft revision. |
 | Debug palette and destinations | **F5** opens a capturing picker. Committing a destination dismisses the picker atomically. Records is a drawer destination. Synth Stage and Studio controls are distinct. |
 | Project and Jim | **F7** opens the project surface. Model it as an explicit target. Jim takes exclusive editing ownership while active. A file save is a project intent bound to a revision. |
 | Tools, agents and speech | A tool shortcut requests an authorized invocation. **Ctrl+X** requests cancellation for the current work ID. The UI can show pending cancellation but cannot declare that a process stopped. |

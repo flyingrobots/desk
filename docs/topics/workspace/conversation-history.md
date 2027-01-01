@@ -45,7 +45,9 @@ Record the revision, actor and policy versions, selected IDs in prompt order, pi
 
 For example, at message 40 the default window covers messages 26–40 when all are visible and fit. A direct mention at message 12 can appear once ahead of that window. A Kitten without access to 12 receives no hint about it. Message 41 cannot change either recorded observation.
 
-The [silent-turn proposal](kitten-turns.md) extends the per-Kitten policy with explicit ejection, recall handles and private work during a floor round. A context directive changes the next eligible reading. It cannot edit a sealed observation.
+The [accepted Kitten turn design](kitten-turns.md) extends the per-Kitten policy with explicit ejection, recall handles and private work during a floor round. A context directive changes the next eligible reading. It cannot edit a sealed observation.
+
+For [private messages](kitten-turns.md#kitten-inspector-and-private-messages), bind each reading and derived memory to the conversation audience as well as the Kitten. A public mention is still public. Exclude private turns from the room's history, prompt assembly and inspector even when the same Kitten participates in both.
 
 ## What crosses the history boundary?
 

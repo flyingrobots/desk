@@ -6,6 +6,8 @@ This is a **local migration proposal**, dated 2026-12-31. The baseline is local 
 
 See the [WARP runtime design](../docs/topics/workspace/warp-runtime.md) for the nine host systems, their state diagrams and cutover checks. See the [boundary contract](../docs/topics/workspace/external-effects.md) for evidence and rewind and the [lawpack plan](../docs/topics/sdk-and-lawpacks/warp-lawpacks.md) for proposed authoring surfaces.
 
+**Accepted for Chat · 2026-12-31.** [Backstage and independent Kitten turns](../docs/topics/workspace/kitten-turns.md) are required for the workspace. Rows 3, 4 and 6 cover the drawer, private strands and one public speaker. Rows 19–21 must restore a consistent cut across the room and strands, including deliveries in transit. Follow the [implementation checklist](warp-tasks.md#braid-01) for scope and evidence. The terminal implementation is pending.
+
 ## What runs today
 
 Read the [chat design](warp-chat.md), [host inventory](warp-host.md) and [playback traces](warp-playback.md) for evidence. The table classifies authority over the user-visible operation. A Rust crate, a separate experiment or a later activity receipt alone cannot establish that authority. References use baseline lines unless marked prototype.

@@ -44,6 +44,8 @@ A draft edit creates a basis before any send trigger. The diagram's top-left arr
 3. **Commit once.** The room checks the submission ID and bound content before applying a new post. An identical retry returns the existing receipt. A changed payload under the same ID is a conflict. A durable accepted turn survives even if all agents pass.
 4. **Acknowledge by receipt.** Close the editing layer on send but keep its content recoverable. Clear only the matching source after verified room acceptance. Preserve newer edits. On refusal restore the rejected text for review. On timeout query the room by submission ID before retrying. Never allocate a second ID merely because an acknowledgment was lost.
 
+**Proposed private route.** [Kitten DMs](kitten-turns.md#kitten-inspector-and-private-messages) bind a separate conversation and recipient at draft creation. Keep this route text-only with explicit send. Switching destinations cancels idle submission. A late voice result, timer or retry cannot move a message to another audience. Confirming a shared excerpt creates a separate public submission.
+
 ## Voice has its own lifecycle
 
 Keep **Ctrl+D** as explicit one-shot dictation. Offer continuous conversation separately, off by default, with a visible mic indicator and a persistent stop control. Only a user action in an active session can open capture. Device readiness, speech detection, partials, endpoints and final words are observations. The host recognizer cannot post directly.

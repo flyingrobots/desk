@@ -1,6 +1,6 @@
 # Desk WARP implementation checklist
 
-232 tasks in 30 features. Each box opens its full instructions. [How to use the cards](#how-to-take-one-task) · [Existing GitHub work](#decisions-and-existing-work) · [Migration coverage](#migration-coverage)
+246 tasks in 32 features. Each box opens its full instructions. [How to use the cards](#how-to-take-one-task) · [Existing GitHub work](#decisions-and-existing-work) · [Migration coverage](#migration-coverage)
 
 ## EV · Evidence and the first real rewrite
 
@@ -165,6 +165,26 @@
 - [ ] [BUS-02 · Link an explicit handoff](#bus-02) · 65 min
 - [ ] [BUS-03 · Consume a one-shot trigger](#bus-03) · 85 min
 - [ ] [BUS-04 · Advance the active queue explicitly](#bus-04) · 65 min
+
+## BRAID · Independent Kitten turns and recall
+
+- [ ] [BRAID-01 · Bind a private strand to each seat](#braid-01) · 105 min
+- [ ] [BRAID-02 · Combine silent preparation and bidding](#braid-02) · 85 min
+- [ ] [BRAID-03 · Eject context and retain a scoped handle](#braid-03) · 85 min
+- [ ] [BRAID-04 · Deliver a recalled passage once](#braid-04) · 85 min
+- [ ] [BRAID-05 · Admit a listener contribution once](#braid-05) · 105 min
+- [ ] [BRAID-06 · Supervise a replaceable Kitten worker](#braid-06) · 105 min
+- [ ] [BRAID-07 · Bookmark a consistent conversation cut](#braid-07) · 105 min
+- [ ] [BRAID-08 · Prove the braid behind a live reply](#braid-08) · 85 min
+
+## DM · Kitten Inspector and private messages
+
+- [ ] [DM-01 · Open the Kitten Inspector from Chat](#dm-01) · 85 min
+- [ ] [DM-02 · Scope a private conversation to two participants](#dm-02) · 105 min
+- [ ] [DM-03 · Keep the private composer on its target](#dm-03) · 85 min
+- [ ] [DM-04 · Deliver a silent private reply](#dm-04) · 105 min
+- [ ] [DM-05 · Review one excerpt before sharing](#dm-05) · 85 min
+- [ ] [DM-06 · Verify private isolation across restart and fork](#dm-06) · 85 min
 
 ## SAY · Speech synthesis, captions and playback
 
@@ -355,6 +375,8 @@ Use a checkpoint at 75 minutes. If the next change requires a separate contract 
 
 ### Decisions and existing work
 
+**Accepted design.** [Backstage](../docs/topics/workspace/kitten-turns.md#backstage-inside-chat) and [independent Kitten turns](#braid-01) are part of the workspace. [UI-11](#ui-11) through [UI-13](#ui-13) cover the drawer. [BRAID-08](#braid-08) proves it against a delayed lookup. The [Inspector and private conversation cards](#dm-01) specify a follow-on design. Keep that route disabled until [DM-06](#dm-06) demonstrates isolation.
+
 The issue references below come from a read-only snapshot of 121 open Desk issues on 2026-12-31. They indicate overlap, including prerequisites, without claiming GitHub ownership changes. Re-read current issue scope, test plan, exclusions and dependency metadata before execution. The design branches from local Desk history. A merged prerequisite may still be missing from that checkout.
 
 | Work | How to use the existing issue |
@@ -381,25 +403,25 @@ Each row links to the first task in the relevant feature groups. The individual 
 | --- | --- |
 | 1 | [IO-01](#io-01) Durable storage and host bridge · [SES-01](#ses-01) Session lifecycle |
 | 2 | [CLK-01](#clk-01) Time, randomness and deadlines |
-| 3 | [UI-01](#ui-01) Workspace focus, input and navigation |
-| 4 | [ROOM-01](#room-01) Bind the promoted WARP room · [HIST-01](#hist-01) Conversation, import and context · [BID-01](#bid-01) Floor arbitration, bidding and leases |
-| 5 | [POST-01](#post-01) Composer, typing and prompt submission |
-| 6 | [HIST-01](#hist-01) Conversation, import and context · [BID-01](#bid-01) Floor arbitration, bidding and leases · [RUN-01](#run-01) Provider dispatch and tool continuations · [BUS-01](#bus-01) Structured room events and shortcuts |
+| 3 | [UI-01](#ui-01) Workspace focus, input and navigation | · [DM-01](#dm-01) Kitten Inspector
+| 4 | [ROOM-01](#room-01) Bind the promoted WARP room · [HIST-01](#hist-01) Conversation, import and context · [BID-01](#bid-01) Floor arbitration, bidding and leases | · [BRAID-01](#braid-01) Private strands
+| 5 | [POST-01](#post-01) Composer, typing and prompt submission | · [DM-03](#dm-03) Private composer
+| 6 | [HIST-01](#hist-01) Conversation, import and context · [BID-01](#bid-01) Floor arbitration, bidding and leases · [RUN-01](#run-01) Provider dispatch and tool continuations · [BUS-01](#bus-01) Structured room events and shortcuts | · [BRAID-02](#braid-02) Silent turns · [DM-04](#dm-04) Private replies
 | 7 | [STR-01](#str-01) Streaming and final publication · [BUS-01](#bus-01) Structured room events and shortcuts |
 | 8 | [SAY-01](#say-01) Speech synthesis, captions and playback |
 | 9 | [BUS-01](#bus-01) Structured room events and shortcuts · [INT-01](#int-01) Interjections and overlapping conversation |
 | 10 | [MIC-01](#mic-01) Voice input and transcription |
 | 11 | [KEY-01](#key-01) Typing and Kitten instruments |
-| 12 | [HIST-01](#hist-01) Conversation, import and context · [FILE-01](#file-01) Project, Jim, Drive and Records boundaries |
+| 12 | [HIST-01](#hist-01) Conversation, import and context · [FILE-01](#file-01) Project, Jim, Drive and Records boundaries | · [DM-02](#dm-02) Private history
 | 13 | [VIS-01](#vis-01) Visual reactions and truthful status |
 | 14 | [PLAN-01](#plan-01) Decisions and listening experiments · [CFG-01](#cfg-01) Settings, profiles and capability discovery |
 | 15 | [PLAN-01](#plan-01) Decisions and listening experiments · [MUS-01](#mus-01) Song graph, revisions and interchange · [PLAY-01](#play-01) Transport, ambient and witnessed audio · [ED-01](#ed-01) Track editor and Kitten collaboration · [CUT-01](#cut-01) Composition history and remix · [JAM-01](#jam-01) Native transport and Jam controls |
 | 16 | [FILE-01](#file-01) Project, Jim, Drive and Records boundaries · [END-01](#end-01) Application cutover and release checks |
 | 17 | [EV-01](#ev-01) Evidence and the first real rewrite · [IO-01](#io-01) Durable storage and host bridge |
 | 18 | [FX-01](#fx-01) Live effect release and reconciliation |
-| 19 | [IO-01](#io-01) Durable storage and host bridge · [REW-01](#rew-01) Replay, permissions, rewind and live continuation |
-| 20 | [CUT-01](#cut-01) Composition history and remix · [REW-01](#rew-01) Replay, permissions, rewind and live continuation |
-| 21 | [REW-01](#rew-01) Replay, permissions, rewind and live continuation |
+| 19 | [IO-01](#io-01) Durable storage and host bridge · [REW-01](#rew-01) Replay, permissions, rewind and live continuation | · [BRAID-07](#braid-07) Consistent cuts · [DM-06](#dm-06) Audience isolation
+| 20 | [CUT-01](#cut-01) Composition history and remix · [REW-01](#rew-01) Replay, permissions, rewind and live continuation | · [BRAID-07](#braid-07) Consistent cuts · [DM-06](#dm-06) Audience isolation
+| 21 | [REW-01](#rew-01) Replay, permissions, rewind and live continuation | · [BRAID-07](#braid-07) Consistent cuts · [DM-06](#dm-06) Audience isolation
 | 22 | [LAW-01](#law-01) Ambyte lawpacks and verified operations · [ABI-01](#abi-01) Candidate lawpack conformance slices |
 | 23 | [LAW-01](#law-01) Ambyte lawpacks and verified operations · [ABI-01](#abi-01) Candidate lawpack conformance slices |
 
@@ -1538,18 +1560,18 @@ Treat selection, focus, visibility and modality as independent. Test the i → F
 
 **Project Backstage activity for Chat** · 85 min · Est. LoC 55 implementation + 45 test
 
-**Requires** [HIST-04](#hist-04), [BID-05](#bid-05), [RUN-04](#run-04), [SAY-05](#say-05).
+**Requires** [BRAID-05](#braid-05), [BRAID-07](#braid-07), [SAY-05](#say-05).
 
 **In scope** · Build a read-only room query scoped to an observer and a cut.
 
 **Out of scope** · Drawing the drawer or starting work.
 
 1. Read visible bid, handoff, read, tool, reply and playback records. Keep floor disposition separate from current activity.
-2. Return one row per permitted participant in seat order. Include source references. Filter before computing counts.
+2. Return one row per permitted participant in seat order. Derive timings from admitted samples and label unavailable token usage unknown. Include source references. Filter before computing counts.
 
 **Acceptance criteria** · A passing Kitten can still have a pending read. A queued sentence cannot show as playing.
 
-**Test plan** · Replay pass plus fetch, a missing completion, an expired bid, a delayed player and an unauthorized handoff. Compare the rows before and after restart. Add the case to `test/warp/ui.test.mjs`. Run `npm run build:ui && node --test test/warp/ui.test.mjs`.
+**Test plan** · Replay pass plus fetch, a missing completion, an expired bid, a delayed player, missing usage and an unauthorized handoff. Compare timings against the recorded clock samples. Compare the rows before and after restart. Add the case to `test/warp/ui.test.mjs`. Run `npm run build:ui && node --test test/warp/ui.test.mjs`.
 
 **Tip** · Derive activity from receipts. Leave gaps unknown. [Design](../docs/topics/workspace/kitten-turns.md#backstage-inside-chat) · [Source](../src/ui/chat-drawer.ts)
 
@@ -2643,7 +2665,7 @@ Use #116’s authenticated invocation boundary where available. Keep the host’
 
 **Out of scope** · Network and process code.
 
-1. Seal one exact context, profile revision, model, tool catalog and budget against a bid slot or generation receipt.
+1. Seal one exact context, profile revision, model, tool catalog and budget against a private slot, generation receipt or scoped continuation.
 2. Reject mismatched actors, stale awards and attempts to upgrade a slot into a reply.
 
 **Acceptance criteria** · Only the correct role and basis create an invocation intent.
@@ -2707,7 +2729,7 @@ Use #116’s authenticated invocation boundary where available. Keep the host’
 **Out of scope** · Starting the winning reply.
 
 1. Launch each eligible slot through its provider port with the committed deadline.
-2. Return typed scores or pass observations and cancel outstanding attempts on expiry.
+2. Return typed scores or pass observations. Cancel unfinished bidding attempts at expiry. Preserve separately authorized reads.
 
 **Acceptance criteria** · All eligible bids can overlap. Late results cannot change the award.
 
@@ -2978,8 +3000,8 @@ The event bus carries receipt references. It never decides transitions. Compare 
 
 **Out of scope** · Executing any requested operation.
 
-1. Decode bounded JSONL reply, tool, handoff, context and pass variants at complete line boundaries.
-2. Reject malformed lines and keep display, spoken text and scheduled requests distinct.
+1. Decode bounded JSONL reply, tool, handoff, context, bid and pass variants at complete line boundaries.
+2. Reject malformed lines. Keep display, speech and optional subtitles together per sentence. Keep tool commands and context edits out of all three.
 
 **Acceptance criteria** · Only supported directives reach admission and no metadata enters speech.
 
@@ -2987,7 +3009,7 @@ The event bus carries receipt references. It never decides transitions. Compare 
 
 **Tip** · Use the typed display and spoken payloads in [#21](https://github.com/flyingrobots/desk/issues/21). A control-only event cannot enter speech. [Design](../docs/topics/workspace/warp-runtime.md#agent-invocation-and-streaming) · [Source](../src/agent-reply.ts)
 
-**Definition of done** · Five directive fixtures and failure cases. Record the passing case name and observed result. Confirm the case ran.
+**Definition of done** · Six directive fixtures and failure cases. Record the passing case name and observed result. Confirm the case ran.
 
 ### BUS-02
 
@@ -3051,6 +3073,308 @@ The event bus carries receipt references. It never decides transitions. Compare 
 **Tip** · Use #42 for the goal and check shortcut conflicts before binding. [Design](../docs/topics/workspace/warp-runtime.md#agent-invocation-and-streaming) · [Source](../src/agent-reply.ts)
 
 **Definition of done** · Before and after queue and stop receipt. Record the passing case name and observed result. Confirm the case ran.
+
+## Work on independent Kitten turns and recall
+
+**Start here** · [Design](../docs/topics/workspace/kitten-turns.md#the-conversation-as-a-braid) · Migration rows 4, 6, 19–21
+
+### BRAID-01
+
+**Bind a private strand to each seat** · 105 min · Est. LoC 70 implementation + 55 test
+
+**Requires** [ROOM-03](#room-03), [ROOM-05](#room-05).
+
+**In scope** · Create one verified child per participant and branch. Start in `rust/chat-kernel/src/bootstrap.rs`.
+
+**Out of scope** · Live workers or provider calls.
+
+1. Bind the seat, branch, authorized fork basis and fresh writer head. Record a sealed member reference in the braid.
+2. Deduplicate the binding by identity. Recover the same member and cursor when reopening the room.
+
+**Acceptance criteria** · Two seats have separate heads. Restart creates no additional members.
+
+**Test plan** · Open twice, reopen cold, then try the same label under another actor and a forged fork basis. Add the case to `rust/chat-kernel/tests/warp_braid.rs`. Run `cargo test --locked --manifest-path rust/chat-kernel/Cargo.toml --test warp_braid`.
+
+**Tip** · Start with the pinned strand contract. A process ID cannot identify a participant. [Design](../docs/topics/workspace/kitten-turns.md#the-conversation-as-a-braid)
+
+**Definition of done** · Record both heads, membership cursor and rejection evidence. Record the case and observed result.
+
+### BRAID-02
+
+**Combine silent preparation and bidding** · 85 min · Est. LoC 55 implementation + 45 test
+
+**Requires** [BRAID-01](#braid-01), [BID-02](#bid-02), [RUN-04](#run-04), [BUS-01](#bus-01).
+
+**In scope** · Bind a private slot to each eligible seat at a conversational input. Start in `rust/chat-kernel/src/rules/bidding.rs`.
+
+**Out of scope** · Unconditional second listener passes.
+
+1. Reuse the same authorized observation for preparation and a bid. A direct mention bypasses the contest while others may work.
+2. Admit private operations separately. Close only the bid right at the deadline. Never start a new room round for an internal result.
+
+**Acceptance criteria** · One slot per seat. A late bid loses and a pending permitted read survives. No silent slot can publish.
+
+**Test plan** · Drive a mention, a contested round, a duplicate bid and a pass with an outstanding read. Compare awards under permuted arrival. Add the case to `rust/chat-kernel/tests/warp_braid.rs`. Run `cargo test --locked --manifest-path rust/chat-kernel/Cargo.toml --test warp_braid`.
+
+**Tip** · Cap the round once. Never wait for listeners to finish a tool. [Design](../docs/topics/workspace/kitten-turns.md#the-conversation-as-a-braid)
+
+**Definition of done** · Record slot counts and one winner or an explicit all-pass result. Record the case and observed result.
+
+### BRAID-03
+
+**Eject context and retain a scoped handle** · 85 min · Est. LoC 55 implementation + 45 test
+
+**Requires** [BRAID-01](#braid-01), [HIST-04](#hist-04), [BUS-01](#bus-01).
+
+**In scope** · Change one Kitten’s next reading through a validated context directive. Start in `rust/chat-kernel/src/room_view.rs`.
+
+**Out of scope** · Deleting messages or altering a sealed prompt.
+
+1. Bind ordered source IDs, observer, audience and revision to a short handle. Protect the current question and unresolved dependencies.
+2. Exclude ejected bodies from later windows even when recent. Retain bounded labels and authorized pins.
+
+**Acceptance criteria** · Only the requester loses the selected bodies. The room transcript stays intact.
+
+**Test plan** · Eject a recent passage, retry, reopen and compare both observers. Try to eject the active question. Add the case to `rust/chat-kernel/tests/warp_braid.rs`. Run `cargo test --locked --manifest-path rust/chat-kernel/Cargo.toml --test warp_braid`.
+
+**Tip** · Check budget after deduplicating pins and recent items. [Design](../docs/topics/workspace/kitten-turns.md#the-conversation-as-a-braid)
+
+**Definition of done** · Save before and after selections plus the unchanged earlier prompt digest. Record the case and observed result.
+
+### BRAID-04
+
+**Deliver a recalled passage once** · 85 min · Est. LoC 55 implementation + 45 test
+
+**Requires** [BRAID-03](#braid-03), [HIST-07](#hist-07).
+
+**In scope** · Fulfil a handle or a bounded causal query on the next eligible reading. Start in `rust/chat-kernel/src/room_view.rs`.
+
+**Out of scope** · Shared memory and similarity ranking.
+
+1. Check actor, branch, audience, budget and grant before resolving the ordered passage. Return a cursor for a partial result.
+2. Consume delivery only with the committed reading. Recheck authority before dispatch. Preserve an explicit pin until expiry.
+
+**Acceptance criteria** · A pass can preserve a fetch. A denied handle reveals no source label or count.
+
+**Test plan** · Reopen mid-fetch, revoke before release and test two opposite agreements from the continuity fixture. Add the case to `rust/chat-kernel/tests/warp_braid.rs`. Run `cargo test --locked --manifest-path rust/chat-kernel/Cargo.toml --test warp_braid`.
+
+**Tip** · A missing acceptance must leave ownership unknown. [Design](../docs/topics/workspace/kitten-turns.md#the-conversation-as-a-braid)
+
+**Definition of done** · Compare selected IDs and consumption across duplicate and denied delivery. Record the case and observed result.
+
+### BRAID-05
+
+**Admit a listener contribution once** · 105 min · Est. LoC 70 implementation + 55 test
+
+**Requires** [BRAID-02](#braid-02), [BRAID-04](#braid-04), [RUN-07](#run-07), [BUS-02](#bus-02).
+
+**In scope** · Deliver an authorized result across strands while another Kitten speaks. Start in `rust/chat-kernel/src/rules/messages.rs`.
+
+**Out of scope** · Editing a live provider prompt or granting speech.
+
+1. Resolve the exact parent receipt and verify the payload, audience, grants, source dependencies and current epoch.
+2. Deduplicate by crossing ID. Route accepted evidence to the next reading or separately authorized continuation. Fence superseded work.
+
+**Acceptance criteria** · A valid result may cross after an unrelated update. A contrary reassignment blocks the stale claim.
+
+**Test plan** · Race a lookup against reassignment, replay the result twice and pair a valid parent with an altered payload. Add the case to `rust/chat-kernel/tests/warp_braid.rs`. Run `cargo test --locked --manifest-path rust/chat-kernel/Cargo.toml --test warp_braid`.
+
+**Tip** · Follow the experimental award guard. A real receipt alone cannot validate the asserted fact. [Design](../docs/topics/workspace/kitten-turns.md#the-conversation-as-a-braid)
+
+**Definition of done** · Record one authorized delivery and each refusal with no extra speech. Record the case and observed result.
+
+### BRAID-06
+
+**Supervise a replaceable Kitten worker** · 105 min · Est. LoC 70 implementation + 55 test
+
+**Requires** [BRAID-01](#braid-01), [RUN-05](#run-05), [FX-06](#fx-06).
+
+**In scope** · Bind one active child to a graph-owned seat and generation. Start in `src/node-agents.ts`.
+
+**Out of scope** · Persisting a model session as memory.
+
+1. Claim a witnessed worker launch and bind a bounded inbox. Permit one in-flight inference per seat.
+2. Admit exit, fence old output and reconcile pending effects before restoring the cursor under a fresh generation.
+
+**Acceptance criteria** · A stalled child cannot hold the scheduler. Replacement cannot repeat a released tool.
+
+**Test plan** · Use an isolated local child. Pause one seat, advance the other, terminate the paused child, restart and deliver the old result. Use `test/warp/braid.test.mjs`. Run `npm run build:ui && node --test test/warp/braid.test.mjs`.
+
+**Tip** · Keep model I/O outside the scheduler tick. Use the existing adapter release port. [Design](../docs/topics/workspace/kitten-turns.md#the-conversation-as-a-braid)
+
+**Definition of done** · Show two generations, one surviving strand and zero repeated attempts. Record the case and observed result.
+
+### BRAID-07
+
+**Bookmark a consistent conversation cut** · 105 min · Est. LoC 70 implementation + 55 test
+
+**Requires** [BRAID-01](#braid-01), [REW-01](#rew-01), [HIST-04](#hist-04).
+
+**In scope** · Store a room receipt, membership cursor, participant frontiers and in-flight deliveries. Start in `rust/chat-kernel/src/history.rs`.
+
+**Out of scope** · Live activation or fetching missing data.
+
+1. Bind the cut to the authorized observation. Require causal closure for all included receipts.
+2. Restore each participant at its recorded frontier. Keep later results out of the earlier reading and hide restricted metadata.
+
+**Acceptance criteria** · Identical public transcripts can have distinct pending lookups. A missing parent blocks inspection of the dependent fact.
+
+**Test plan** · Capture R42 at A19 and A20, reopen both, omit a cited parent, then try a foreign branch. Add the case to `rust/chat-kernel/tests/warp_braid.rs`. Run `cargo test --locked --manifest-path rust/chat-kernel/Cargo.toml --test warp_braid`.
+
+**Tip** · Use the correction diagram. The visible room tick alone is ambiguous. [Design](../docs/topics/workspace/kitten-turns.md#the-conversation-as-a-braid)
+
+**Definition of done** · Save both cuts and compare their authorized pending deliveries. Record the case and observed result.
+
+### BRAID-08
+
+**Prove the braid behind a live reply** · 85 min · Est. LoC 55 implementation + 45 test
+
+**Requires** [BRAID-05](#braid-05), [BRAID-06](#braid-06), [BRAID-07](#braid-07), [STR-08](#str-08), [REW-04](#rew-04), [UI-13](#ui-13).
+
+**In scope** · Drive the two-Kitten correction scenario from the actual Chat entry point. Start in `test/warp/braid.test.mjs`.
+
+**Out of scope** · A real provider or device.
+
+1. Hold one lookup while the other seat publishes. Pin the line in Backstage. Restart the listener and submit its result twice.
+2. Reopen offline and fork before delivery. Compare speaker, input observation and pending work with a headless run.
+
+**Acceptance criteria** · One result crosses. Live arrivals leave the pinned reading intact. Offline runs release nothing.
+
+**Test plan** · Repeat with a contradictory human correction. Record calls, prompt bytes and time to first admitted sentence using a controlled clock. Use `test/warp/braid.test.mjs`. Run `npm run build:ui && node --test test/warp/braid.test.mjs`.
+
+**Tip** · Use the same fixture with the drawer hidden. UI refresh must have no scheduling effect. [Design](../docs/topics/workspace/kitten-turns.md#the-conversation-as-a-braid)
+
+**Definition of done** · Record matching receipts and forbidden-port counters for both runs. Record the case and observed result.
+
+## Work on Kitten Inspector and private messages
+
+**Start here** · [Design](../docs/topics/workspace/kitten-turns.md#kitten-inspector-and-private-messages) · Migration rows 3, 5, 6, 12, 19–21
+
+### DM-01
+
+**Open the Kitten Inspector from Chat** · 85 min · Est. LoC 55 implementation + 45 test
+
+**Requires** [UI-12](#ui-12), [UI-13](#ui-13).
+
+**In scope** · Inspect one permitted Kitten at the active or pinned cut. Start in `src/ui/chat-drawer.ts`.
+
+**Out of scope** · Sending a DM or changing the selected floor.
+
+1. Map Enter on the selected row and a name click to the same graph intent. Bind the participant ID, audience and cut.
+2. Show permitted activity, context, floor and timing details. Restore the original anchor on Escape.
+
+**Acceptance criteria** · The pinned line keeps its source data while live activity advances. Missing measurements read unknown.
+
+**Test plan** · Open from live and pinned rows, resize, change seats and deliver an old detail page. Use `test/warp/dm.test.mjs`. Run `npm run build:ui && node --test test/warp/dm.test.mjs`.
+
+**Tip** · Check attribution by identity even when two profiles share a label. [Design](../docs/topics/workspace/kitten-turns.md#kitten-inspector-and-private-messages)
+
+**Definition of done** · Compare both input paths and verify the draft and anchor survive. Record the case and observed result.
+
+### DM-02
+
+**Scope a private conversation to two participants** · 105 min · Est. LoC 70 implementation + 55 test
+
+**Requires** [BRAID-01](#braid-01), [HIST-01](#hist-01), [HIST-02](#hist-02), [EV-07](#ev-07).
+
+**In scope** · Reuse message admission with a distinct private conversation ID. Start in `rust/chat-kernel/src/rules/messages.rs`.
+
+**Out of scope** · Broadcasting, room mentions or ambient listening.
+
+1. Bind project, branch, human and Kitten. Validate membership before resolving or appending a message.
+2. Commit a private message once with an explicit parent. Partition inbox, history, search and unread projections by audience.
+
+**Acceptance criteria** · The recipient alone gets a delivery. Public sequence, floor, counters and summaries do not change.
+
+**Test plan** · Post identical text in public and private. Reopen as each participant and a third seat. Compare IDs and counts. Add the case to `rust/chat-kernel/tests/warp_dm.rs`. Run `cargo test --locked --manifest-path rust/chat-kernel/Cargo.toml --test warp_dm`.
+
+**Tip** · A private thread is separate from a Kitten’s own working memory. [Design](../docs/topics/workspace/kitten-turns.md#kitten-inspector-and-private-messages)
+
+**Definition of done** · Record the two authorized views and an unchanged public projection. Record the case and observed result.
+
+### DM-03
+
+**Keep the private composer on its target** · 85 min · Est. LoC 55 implementation + 45 test
+
+**Requires** [DM-01](#dm-01), [DM-02](#dm-02), [POST-06](#post-06).
+
+**In scope** · Bind draft, send, return focus and reviewed quote to a private target. Start in `src/desk-app.ts`.
+
+**Out of scope** · Voice input and idle submission in DMs.
+
+1. Show recipient and provider beside the composer. Keep a separate draft per destination. A selected line is included only after quote review and access checks.
+2. Cancel idle timers on a switch. Require explicit Enter with the same draft, audience and branch. Preserve unsent text on refusal.
+
+**Acceptance criteria** · A stale timer, voice result or repeated Enter cannot send to a different audience. Public mentions still address the room.
+
+**Test plan** · Switch at the typing deadline, paste an @mention, change the target and replay the previous confirmation. Use `test/warp/dm.test.mjs`. Run `npm run build:ui && node --test test/warp/dm.test.mjs`.
+
+**Tip** · Disable send if the private recipient cannot be established. [Design](../docs/topics/workspace/kitten-turns.md#kitten-inspector-and-private-messages)
+
+**Definition of done** · Show one private receipt and the original public draft restored. Record the case and observed result.
+
+### DM-04
+
+**Deliver a silent private reply** · 105 min · Est. LoC 70 implementation + 55 test
+
+**Requires** [DM-02](#dm-02), [BRAID-04](#braid-04), [BRAID-06](#braid-06), [RUN-01](#run-01), [STR-03](#str-03).
+
+**In scope** · Authorize a text reply scoped to the private thread and its isolated provider context. Start in `src/node-agents.ts`.
+
+**Out of scope** · Speech, tool execution, public handoff or interruption.
+
+1. Bind a private ticket and fresh provider context to the recipient. Include only permitted private turns and approved quotes. Refuse unsupported isolation.
+2. Admit the response to the original thread once. Separate caches, memory handles and summaries from public calls by the same Kitten.
+
+**Acceptance criteria** · The public speaker continues. The next room prompt contains no private text or derived claim.
+
+**Test plan** · Hold the recipient busy, release it, switch views during streaming and check the next public bid and reply. Test an unavailable provider. Use `test/warp/dm.test.mjs`. Run `npm run build:ui && node --test test/warp/dm.test.mjs`.
+
+**Tip** · A private ticket never authorizes room publication. [Design](../docs/topics/workspace/kitten-turns.md#kitten-inspector-and-private-messages)
+
+**Definition of done** · Record isolated prompt IDs, one private reply and zero floor or playback actions. Record the case and observed result.
+
+### DM-05
+
+**Review one excerpt before sharing** · 85 min · Est. LoC 55 implementation + 45 test
+
+**Requires** [DM-03](#dm-03), [DM-04](#dm-04), [POST-05](#post-05).
+
+**In scope** · Expose an explicit human-authored share from a private reply. Start in `src/ui/chat-drawer.ts`.
+
+**Out of scope** · Automatic forwarding or copying a whole thread.
+
+1. Preview the exact approved text, attribution and room. Bind a one-use confirmation to source, destination, branch and revision.
+2. Recheck disclosure. Submit through the normal human room entry and keep the private source link restricted.
+
+**Acceptance criteria** · Cancel, edit, retarget or revoke yields no post under the old confirmation. Identical retry gives one receipt.
+
+**Test plan** · Share one of two passages, retry twice and inspect the public transcript, prompt and provenance. Use `test/warp/dm.test.mjs`. Run `npm run build:ui && node --test test/warp/dm.test.mjs`.
+
+**Tip** · Keep the private original intact. Mark an edited passage as edited. [Design](../docs/topics/workspace/kitten-turns.md#kitten-inspector-and-private-messages)
+
+**Definition of done** · Show one reviewed public post and no neighboring text or private link. Record the case and observed result.
+
+### DM-06
+
+**Verify private isolation across restart and fork** · 85 min · Est. LoC 55 implementation + 45 test
+
+**Requires** [DM-05](#dm-05), [BRAID-08](#braid-08).
+
+**In scope** · Check conversation isolation from entry through replay. Start in `test/warp/dm.test.mjs`.
+
+**Out of scope** · Claims about external provider retention.
+
+1. Use unique synthetic phrases for an unshared line and an approved excerpt. Send during a room reply and reopen before completion.
+2. Check room-only prompts, summaries, diagnostics, export, speech and Backstage. Fork before the DM and replay without workers.
+
+**Acceptance criteria** · Only the confirmed excerpt appears publicly. The child sees no future DM. Reproduction starts no external work.
+
+**Test plan** · Repeat with a revoked grant and pending send. Verify no public badge, count or private source ID leaks. Use `test/warp/dm.test.mjs`. Run `npm run build:ui && node --test test/warp/dm.test.mjs`.
+
+**Tip** · Inspect both the sender’s private view and a room-only observer. Check derived records too. [Design](../docs/topics/workspace/kitten-turns.md#kitten-inspector-and-private-messages)
+
+**Definition of done** · Retain the access matrix, receipt comparison and forbidden-port counters. Record the case and observed result.
 
 ## Work on speech synthesis, captions and playback
 
@@ -5558,14 +5882,14 @@ These are integration checks. Run under the actual application with approved, is
 
 **Check the final authority inventory** · 65 min · Est. LoC 65 Markdown
 
-**Requires** [END-01](#end-01), [END-02](#end-02), [END-03](#end-03), [END-04](#end-04), [LAW-04](#law-04), [LAW-05](#law-05), [BUS-03](#bus-03), [BUS-04](#bus-04), [UI-13](#ui-13). Recheck every upstream gate. A missing proof is a blocker to enabling its route.
+**Requires** [END-01](#end-01), [END-02](#end-02), [END-03](#end-03), [END-04](#end-04), [LAW-04](#law-04), [LAW-05](#law-05), [BUS-03](#bus-03), [BUS-04](#bus-04), [BRAID-08](#braid-08). Recheck every upstream gate. A missing proof is a blocker to enabling its route.
 
 **In scope** · Check the final authority inventory in `audit/warp-plan.md`.
 
 **Out of scope** · Declaring unverified features ready or changing remote tickets.
 
 1. Compare each of the 23 proposed rows with its implementation evidence and current linked issues.
-2. List every remaining host writer, disabled route, open decision and unsupported adapter at the reviewed SHA.
+2. List every remaining host writer, disabled route, open decision and unsupported adapter at the reviewed SHA. If private conversations are enabled, require [DM-06](#dm-06) as well.
 
 **Acceptance criteria** · Every row names a demonstrated route or a concrete blocker. No unsupported route is presented as complete.
 

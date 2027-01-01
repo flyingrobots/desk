@@ -35,7 +35,7 @@ Use the session command and attempt schema throughout. Names here describe propo
 | Live effect and result | Only a committed slot requests a bid. Send the bounded context, allowed response shape and cutoff. Capture response, timeout or cancellation against the slot. Award and transfer are graph rewrites. |
 | Replay and rewind | Restore eligible seats and grants, replay bid values and recompute the winner. A changed context requires new bid evidence. An old award cannot start a live call. |
 
-Extend the [room kernel](../../../audit/warp-chat.md) with a versioned floor policy. A round links its triggering message, room epoch, eligible seat snapshot, ordered direct requests, bid slots and deadline. A single current floor edge points to a lease with holder, generation and cause. Bid slots authorize only a bid.
+Extend the [room kernel](../../../audit/warp-chat.md) with a versioned floor policy. A round links its triggering message, room epoch, eligible seat snapshot, ordered direct requests, bid slots and deadline. A single current floor edge points to a lease with holder, generation and cause. A bid slot permits a bid or pass. The same model call may also propose private work under the Kitten’s participation grant. Admit these separately so an expired bid cannot reopen a round and a pass cannot erase a pending read.
 
 ```mermaid
 stateDiagram-v2
@@ -77,7 +77,7 @@ For literal reverse playback, retain at most three seconds of permitted, rendere
 | Live effect and result | A claimed slot or award releases a pinned model, prompt, parameters, budget and permitted tools to one destination. Each tool call, continuation or cancel has a separate ID, arguments, receipt and outcome. |
 | Replay and rewind | Rebuild provisional and final text from matched frames. Restore the grants that governed each tool decision. An altered prompt, tool argument or occurrence cannot borrow the old result. |
 
-Each invocation points to one authorization (a private participation slot, a floor lease or an authorized continuation), a [context observation](conversation-history.md), actor revision, provider capability, tool grants and attempt. Bind CLI and HTTP adapters to the same request evidence. Refuse dispatch on a mismatched room cut or expired authorization. The [silent-turn proposal](kitten-turns.md) lets eligible listeners work under a separate budget. Only a speaking lease can publish a reply.
+Each invocation points to one authorization (a private participation slot, a floor lease or an authorized continuation), a [context observation](conversation-history.md), actor revision, provider capability, tool grants and attempt. Bind CLI and HTTP adapters to the same request evidence. Refuse dispatch on a mismatched room cut or expired authorization. The [accepted Kitten turn design](kitten-turns.md) lets eligible listeners work under a separate budget. Only a speaking lease can publish a reply.
 
 ```mermaid
 stateDiagram-v2

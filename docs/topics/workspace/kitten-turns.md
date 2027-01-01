@@ -1,6 +1,12 @@
 # How Kittens can work between speaking turns
 
-**Proposal for review.** How can every Kitten keep up without making the room wait for every model twice? Give each eligible participant a private turn on each new conversational input. Let it finish that turn with a bid, a pass or a request for evidence. Only the holder of the floor can publish a reply. A pass gives up speech for that round and preserves admitted work.
+**Accepted design · 2026-12-31 · Implementation pending**
+
+Backstage belongs inside Chat. Every eligible Kitten gets a private turn on each new conversational input. A Kitten can manage context, request authorized work and end its turn with a bid or pass. Only the current floor holder can publish a reply. A pass gives up speech for that round and preserves admitted work.
+
+Combine preparation and bidding in one call. Let pending work finish while another Kitten speaks. A second inference for every listener would add latency and cost. Keep extra listener calls off by default and evaluate them only when new evidence arrives.
+
+Track delivery in the [braid tasks](../../../audit/warp-tasks.md#braid-01) and [Backstage tasks](../../../audit/warp-tasks.md#ui-11). The [Kitten Inspector and private messages](#kitten-inspector-and-private-messages) are a follow-on proposal. Validate the example wire fields and performance assumptions in integration tests.
 
 ## The conversation as a braid
 
@@ -63,7 +69,7 @@ In History, draw the room between participant lanes. Connect a bid to its award,
 
 ## Backstage inside Chat
 
-**Proposed interaction.** Open the existing [Chat drawer](../../../src/ui/chat-drawer.ts) with **Ctrl+L**. A small activity strip stays useful even when nobody is speaking. Click **Backstage** or press **b** in the Chat list for a side drawer inside Chat. A narrow terminal expands the same information below the selected message. Keep the draft, the conversation and the speaker's captions in place.
+**Interaction.** Open the existing [Chat drawer](../../../src/ui/chat-drawer.ts) with **Ctrl+L**. Keep a one-line summary visible while Backstage is collapsed, for example `Codex speaking · Agy passed, fetching a message`. Click **Backstage** or press **b** in the Chat list to open the side drawer. On a narrow terminal expand it below the selected message. Preserve the draft, the conversation and the speaker’s captions.
 
 Illustrative wide terminal at the moment the speaker has the floor and the listener is looking up an earlier decision.
 
@@ -85,11 +91,72 @@ Illustrative wide terminal at the moment the speaker has the floor and the liste
 - **Follow live.** Give each Kitten one stable row. Show bid pending, pass, reading, running a named tool, waiting for approval, hand raised, holding the floor or playing speech only when a receipt supports it. A pass and a pending read can coexist. Show “waiting for provider” until the first admitted output. Distinguish text ready, synthesis and playback. Never infer work from an animated face.
 - **Pin a line.** Select a published line with **j/k** or the mouse. Open Backstage on that line to pin the exact observations and floor decision. Explain the result in one sentence, then offer the score breakdown. Show new activity as a count. **End** inside Backstage resumes live following. Pinning does not pause the room or change the execution cursor.
 - **Follow the cause.** Select a Kitten and press **Enter** inside Backstage. Trace a bid to the messages it received, a memory handle to the fetched passage and a handoff to the sentence that used it. Show a source only when permitted. Never imply knowledge of an agent’s inner reasoning. Keep the full [Records panel](README.md#panels-and-records) a separate destination.
+- **Explain a delay.** Show time to first provider output, synthesis and playback start from admitted clock samples for the same attempt. Show queue depth and provider-reported token usage when available. Label missing measurements unknown. Keep estimates separate. A pinned message keeps its original readings as the live totals change.
 - **Change history deliberately.** A labeled rewind action opens the [floor inspector](warp-runtime.md#floor-inspector-and-rewind) at the selected award. Forking and sending are separate choices. Looking at a line must never rerun a model, tool or audio clip.
 
 The [UI graph](ui-state-machine.md) owns visibility, focus return, follow mode, selection and the inspected cut. Project the same evidence in wide and narrow layouts. A resize changes placement only. Capture **b** only in the Chat list. **Esc** returns from detail to Backstage, then to the original line and scroll position. Keep **Ctrl+X** available. Reject a late page after moving the selection. Filter restricted rows before computing summaries and counts.
 
 Start with a pass that still has a pending fetch. If the panel says “idle” while the fetch is open, or slides away from an old line when a live reply arrives, it has failed its two most important jobs.
+
+## Kitten Inspector and private messages
+
+**Design extension · Proposed controls and defaults.** Select a Kitten by name in Chat or press **Enter** on its Backstage row. Keep the room visible. The inspector follows that Kitten across activity, context, floor decisions and performance. When pinned to a message it shows what was available at that moment. Return with **Esc** to the same message, draft and scroll position.
+
+*Illustrative inspector while Codex speaks. The source label and statistics are visible to this viewer.*
+
+```text
+ Room · Codex speaking            │ Agy                     LIVE
+                                  │ Passed · Looking up m17
+ Codex   I saw the offer.         │
+                                  │ Context   12 held · 4 ejected
+                                  │ Floor     Passed this round
+                                  │ Activity  Reading agreement
+                                  │ Timing    Fetch pending
+                                  │
+                                  │ [Ask about this line]
+                                  │ [Message privately]
+```
+
+**Ask about this line** lets you quietly ask Agy “Does that match the agreement?” while Codex keeps talking. Preview the exact quote and check that both participants can see it. Agy can reference the chosen source without receiving a dump of the room. A plain **Message privately** starts without a quote. From a pinned past cut, return to live explicitly before sending. For a different history, fork first.
+
+```mermaid
+flowchart TD
+    S["Select Agy in Backstage"] --> I["Kitten Inspector"]
+    I -->|Message privately| D["Private draft for Agy"]
+    I -->|Ask about this line| Q["Review one quoted line"]
+    Q --> D
+    D -->|Explicit send| T["Conversation with Agy"]
+    T -->|Scoped request| P["Isolated model invocation"]
+    P -->|Admit reply| A["Private reply"]
+    A -->|Continue| D
+    A -->|Share excerpt| V["Review exact text and room"]
+    V -->|Cancel| A
+    V -->|Confirm and check grants| R["New public post"]
+    R --> F["Normal floor round"]
+```
+
+*Figure 3. A private exchange can continue for any number of turns. Sharing creates a new public post after a separate review.*
+
+### Keep the audience visible
+
+- Keep **Room** and **Private · Agy** one switch apart. Show the recipient next to the input and Send button even in a narrow terminal. An ordinary room `@agy` still addresses Agy publicly. Each conversation owns its draft, cursor, scroll anchor and local unread marker.
+- Start text-only. Explicit **Enter** sends inside the private composer. Switching audiences invalidates any pending [idle send](prompt-submission.md) and never migrates text, dictation or a send event. A private reply stays silent. Offer the sender a local unread dot without publishing a preview, a typing indicator or a change in room counts.
+- Show which provider will receive the DM before sending. Private describes the Desk audience. The authorized provider still processes the selected input. If a provider cannot isolate conversations or access is lost, leave the draft in place and explain why delivery is unavailable.
+- **Share excerpt** opens an editable preview of one selected passage, the author and the destination room. Confirmation binds the exact approved text, source, audience, branch and revision. Recheck disclosure at release. Any change invalidates confirmation. Publish once as the human sharing an excerpt. Preserve the original messages in both histories. Keep the private source reference restricted.
+
+### WARP boundaries
+
+| Owner | Rewrite and evidence | Guard |
+| --- | --- | --- |
+| Workspace | Open the inspector at a live or pinned cut. Bind focus, recipient, draft revision, selected quote, send ID and return target. | Reject stale clicks, focus changes and late timers. Never fall back to the room. |
+| Private conversation | Reuse the message rules with a separate conversation identity scoped to project, branch, human and Kitten. Append the human message once, then admit the reply against its parent. | Require both participant identities and current grants. No public bid, interruption, tool release, audio request or room handoff. |
+| Kitten strand | Partition inbox, recall handles, summaries and prompt observations by audience. Deliver only authorized private history and the reviewed quote. | Exclude private sources and derived claims from public invocations, including the same Kitten’s next bid. Keep provider sessions and caches separate. |
+| Invocation | Commit a private reply ticket before provider I/O. Capture authorized destination, input reference, attempt, ordered results and cancellation. | A private ticket can write only to that thread. Queue behind a busy Kitten without preempting the speaker. Never reuse a room lease. |
+| Room | Consume a one-use share confirmation and append the reviewed post under the normal human submission rules. | Reject a changed destination, revoked source or duplicate release. Expose only the approved text and attribution. |
+
+Apply the [effects and rewind contract](external-effects.md). Private history stays outside public Backstage, search, transcript, export, diagnostics and replay projections. Filter before counting. Restore the private cursor and historical grants only for authorized inspection. Forks inherit no later messages or live tickets. Restart reconciles a pending attempt before retry. Keep DM content out of the public room’s evidence even when both are open.
+
+**Proof.** During a live reply, ask a second Kitten about one selected line. Include a unique private phrase. Switch back as a stale timer arrives, then restart. Confirm one private delivery, unchanged public floor and no occurrence in public prompts, speech, summaries, logs or a room-only replay. Share a different excerpt twice with one confirmation and expect one new public post. Cancel or revoke before release and expect zero. See the [inspector and DM cards](../../../audit/warp-tasks.md#dm-01).
 
 ## What Desk does today
 
@@ -136,7 +203,7 @@ A listening Kitten can use its whole turn to make the next reading useful.
 {"type":"pass"}
 ```
 
-Here `p7` came from an earlier receipt. The new ejection returns a different handle. A ready listener could instead end with a bid. The room commits the private changes independently of the bid outcome. Never use a context edit to change a sealed prompt in flight.
+Here `p7` came from an earlier receipt. The new ejection returns a different handle. A ready listener could instead end with a bid. Each Kitten’s strand commits its private changes independently of the room’s bid outcome. Never use a context edit to change a sealed prompt in flight.
 
 A speaker can request a tool, receive its admitted result in a continuation, then publish a sentence and prepare the next turn.
 
