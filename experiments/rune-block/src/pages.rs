@@ -7,6 +7,7 @@ use rune::{El, ElementShader, ShaderSpec, Shape, canvas, el};
 thread_local! {
     static DIAL: ShaderSpec = ShaderSpec::new(include_str!("dial.wgsl"));
     static PORTRAIT: ShaderSpec = ShaderSpec::new(include_str!("portrait.wgsl"));
+    static PRINT: ShaderSpec = ShaderSpec::new(include_str!("gallery.wgsl"));
     static FIELD: ShaderSpec = ShaderSpec::new(include_str!("contours.wgsl"));
 }
 
@@ -83,6 +84,18 @@ fn graphics<const MOTION: bool>(block: &Block, [width, height]: [f32; 2]) -> Opt
                     .shader(shader)
                     .on_press(move |state: &mut super::State| invoke(state, &command)),
             )
+        }
+        "title-art" if block.palette.len() == 8 => {
+            let mut shader = PRINT.with(|spec| ElementShader::new(spec)).uniform_vec4([
+                *block.samples.first()?,
+                if MOTION { block.value } else { 0. },
+                0.,
+                0.,
+            ]);
+            for hex in &block.palette {
+                shader = shader.uniform_color(ink(hex));
+            }
+            Some(el().shader(shader))
         }
         "contours" if block.palette.len() == 5 => {
             let mut shader = FIELD
