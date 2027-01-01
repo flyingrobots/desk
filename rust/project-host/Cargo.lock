@@ -209,6 +209,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "desk-host-confinement"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+]
+
+[[package]]
 name = "desk-project-host"
 version = "0.1.0"
 dependencies = [
@@ -228,6 +235,7 @@ name = "desk-project-warp"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "desk-host-confinement",
  "echo-edict-canonical",
  "echo-wasm-abi",
  "warp-core",

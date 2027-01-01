@@ -9,19 +9,22 @@ use warp_core::{
     matches_eint_op, observed_eint_vars_for_op, runtime_ingress_eint_read_footprint,
 };
 
+use super::Guard;
+use super::batch_rewrite::commit_projection_batch_rule;
 use super::{CMD_ATTACH_AGENT_REVISION, CMD_PROJECT_READ_ONLY_FILE};
 use crate::error::KernelError;
 use crate::schema::{
-    EDGE_HAS_META, EDGE_HAS_PAYLOAD, EDGE_PREV_REVISION, TY_AGENT_ATTACHMENT, TY_ATOM_CBOR,
-    TY_ATTACHMENT_META, TY_ATTACHMENT_PAYLOAD, TY_PROJECTED_FILE, content_addressed_edge_id, ty_id,
+    EDGE_HAS_META, EDGE_HAS_PAYLOAD, EDGE_PREV_REVISION, TY_ATOM_CBOR, TY_ATTACHMENT_META,
+    TY_ATTACHMENT_PAYLOAD, content_addressed_edge_id, ty_id,
 };
 
 /// EINT operation ID for [`CMD_ATTACH_AGENT_REVISION`].
-pub(super) const OP_ATTACH_AGENT_REVISION: u32 = 0x5052_0001;
+pub const OP_ATTACH_AGENT_REVISION: u32 = 0x5052_0001;
 /// EINT operation ID for [`CMD_PROJECT_READ_ONLY_FILE`].
-pub(super) const OP_PROJECT_READ_ONLY_FILE: u32 = 0x5052_0002;
+pub const OP_PROJECT_READ_ONLY_FILE: u32 = 0x5052_0002;
 
 /// Canonical CBOR command payload carried inside an EINT envelope for both project rewrite rules.
+#[derive(PartialEq, Eq)]
 pub(super) struct CommitRevisionVars {
     pub(super) root_node_id: NodeId,
     pub(super) revision_node_id: NodeId,
@@ -88,7 +91,7 @@ impl CommitRevisionVars {
         encode_canonical_cbor_v1(&value).map_err(|err| KernelError::Atom(err.into()))
     }
 
-    fn decode_cbor(bytes: &[u8]) -> Option<Self> {
+    pub(super) fn decode_cbor(bytes: &[u8]) -> Option<Self> {
         let CanonicalValueV1::Map(entries) = decode_canonical_cbor_v1(bytes).ok()? else {
             return None;
         };
@@ -124,7 +127,7 @@ impl CommitRevisionVars {
     }
 }
 
-fn rule_id_for_name(name: &str) -> Hash {
+pub(super) fn rule_id_for_name(name: &str) -> Hash {
     *blake3::hash(name.as_bytes()).as_bytes()
 }
 
@@ -152,6 +155,7 @@ pub(super) fn register_project_rules(engine: &mut Engine) -> Result<(), KernelEr
             conflict_policy: ConflictPolicy::Abort,
             join_fn: None,
         },
+        commit_projection_batch_rule(),
     ];
     for rule in rules {
         engine
@@ -165,11 +169,17 @@ pub(super) fn register_project_rules(engine: &mut Engine) -> Result<(), KernelEr
 }
 
 fn matches_attach_agent_revision(view: GraphView<'_>, scope: &NodeId) -> bool {
-    matches_eint_op(view, scope, OP_ATTACH_AGENT_REVISION)
+    matches_revision(view, scope, OP_ATTACH_AGENT_REVISION)
 }
 
 fn matches_project_read_only_file(view: GraphView<'_>, scope: &NodeId) -> bool {
-    matches_eint_op(view, scope, OP_PROJECT_READ_ONLY_FILE)
+    matches_revision(view, scope, OP_PROJECT_READ_ONLY_FILE)
+}
+
+fn matches_revision(view: GraphView<'_>, scope: &NodeId, op: u32) -> bool {
+    matches_eint_op(view, scope, op)
+        && eint_vars_for_op(view, scope, op)
+            .is_some_and(|bytes| Guard::Plan(view, None).validate(op, bytes).is_some())
 }
 
 fn footprint_attach_agent_revision(view: GraphView<'_>, scope: &NodeId) -> Footprint {
@@ -204,6 +214,7 @@ fn footprint_commit_revision(view: GraphView<'_>, scope: &NodeId, op_id: u32) ->
     let Some(vars) = CommitRevisionVars::decode_cbor(vars_bytes) else {
         return fp;
     };
+    let _ = Guard::Plan(view, Some(&mut fp)).revision(&vars, op_id);
     let warp_id = view.warp_id();
 
     fp.n_read.insert_with_warp(warp_id, vars.root_node_id);
@@ -220,6 +231,7 @@ fn footprint_commit_revision(view: GraphView<'_>, scope: &NodeId, op_id: u32) ->
             warp_id,
             local_id: node_id,
         };
+        fp.n_read.insert(key);
         fp.n_write.insert(key);
         fp.a_write.insert(AttachmentKey::node_alpha(key));
     }
@@ -274,18 +286,8 @@ fn execute_commit_revision(
     let Some(vars) = CommitRevisionVars::decode_cbor(vars_bytes) else {
         return;
     };
-    if view.node(&vars.root_node_id).is_none() {
+    if Guard::Execute(view).revision(&vars, op_id).is_none() {
         return;
-    }
-    if let Some(parent) = vars.parent_node_id {
-        let Some(parent_record) = view.node(&parent) else {
-            return;
-        };
-        if parent_record.ty != ty_id(TY_AGENT_ATTACHMENT)
-            && parent_record.ty != ty_id(TY_PROJECTED_FILE)
-        {
-            return;
-        }
     }
 
     let warp_id = view.warp_id();
@@ -346,7 +348,7 @@ fn execute_commit_revision(
     );
 }
 
-fn emit_node_with_atom(
+pub(super) fn emit_node_with_atom(
     delta: &mut TickDelta,
     warp_id: WarpId,
     node_id: NodeId,
@@ -371,7 +373,7 @@ fn emit_node_with_atom(
     });
 }
 
-fn emit_content_edge(
+pub(super) fn emit_content_edge(
     delta: &mut TickDelta,
     warp_id: WarpId,
     from: NodeId,

@@ -41,7 +41,7 @@ const EDGE_SCAN_READ_BYTES: u64 = 64;
 /// to a target node excluded from `allowed_node_ids` or `allowed_node_types`. Consequently, a
 /// caller granted a partial-project `ReadScope` cannot enumerate children from `ProjectRoot` when
 /// any sibling of that edge type is out of scope; direct node reads on admitted revision/payload
-/// nodes remain available, and hierarchical directory/index sharding is deferred to Task C.
+/// nodes remain available, and hierarchical directory/index sharding remains outside this lawpack.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReadScope {
     /// Explicit set of node IDs this caller is permitted to observe (no implicit root exemption).
