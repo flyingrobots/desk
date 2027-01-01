@@ -1266,3 +1266,46 @@ test('Ctrl+X cancels active narration and drops queued sentences and late output
   assert.deepEqual(spoken, ['First.']);
   assert.equal(runtime.model.flash, undefined);
 });
+
+test('Natural mode pauses one speaker for one listener and resumes without replay', async t => {
+  const ctx = initDefaultContext();
+  const events = [];
+  const profiles = ['codex', 'agy', 'grok'].map(id => ({ id, command: id, args: [], input: 'stdin' }));
+  let send;
+  let end;
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles,
+    start(_, prompt, emit) { send = emit; return { turnId: 'talk', dispose() {} }; },
+    async interject(profile, context) {
+      events.push([profile.id, context.speaker, context.text]);
+      return { kind: 'INTERRUPT', text: 'Check the units.' };
+    },
+  }, undefined, {
+    engines: ['test'], canInstallKokoro: false,
+    async speak(source, text, engine, signal, level, caption) {
+      events.push(source);
+      if (source !== 'desk-codex') { caption(text); return; }
+      caption(text, () => {
+        events.push('pause');
+        return () => events.push('resume');
+      });
+      await new Promise(resolve => { end = resolve; });
+    },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(110, 48);
+  await runtime.press('\x1bOQ');
+  for (let i = 0; i < 12; i++) await runtime.press('\x1b[B');
+  await runtime.press('\x1b[C');
+  assert.equal(runtime.model.settings.dynamics, 'Natural');
+  await runtime.press('\x1b');
+  for (const key of 'i@codex hello\r') await runtime.press(key);
+  await runtime.pulse(0.01);
+  send({ type: 'agent.ended', response: 'It takes five seconds.' });
+  await new Promise(resolve => setImmediate(resolve));
+  await runtime.settle();
+  assert.deepEqual(events, ['desk-codex', ['agy', 'codex', 'It takes five seconds.'],
+    ['grok', 'codex', 'It takes five seconds.'], 'pause', 'desk-agy', 'resume']);
+  end();
+  await runtime.settle();
+});

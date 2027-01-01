@@ -1,3 +1,4 @@
+import type { Listen } from './interjection.js';
 import type { StudioAction } from './studio-bridge.js';
 import type { ProjectPort } from './project.js';
 import { parseFloorBid, type FloorBid, type RoomMessage } from './group-chat.js';
@@ -38,6 +39,8 @@ export interface Agents {
     priorTurn?: string,
     required?: boolean,
   ): { dispose(): void; turnId?: string };
+  interject?: Listen;
+  recordInterjection?(turn: string, speaker: string, text: string): Promise<void>;
   bid?(
     profile: AgentProfile,
     window: readonly RoomMessage[],

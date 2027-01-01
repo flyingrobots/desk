@@ -1,3 +1,4 @@
+import { listenerPrompt, parseInterjection, type Listen } from './interjection.js';
 import { studioReply, type StudioAction } from './studio-bridge.js';
 import type { TickArtifactSink } from './echo-draft-engine.js';
 import { StringDecoder } from 'node:string_decoder';
@@ -585,6 +586,20 @@ async function discoverOpenAiModels(profile: AgentProfile, signal?: AbortSignal)
   }
 }
 
+const interject: Listen = (profile, context, signal) => new Promise(resolve => {
+  if (signal.aborted) return resolve(undefined);
+  const child = startAgent(profile, listenerPrompt(profile.id, context), event => {
+    if (event.type !== 'agent.ended') return;
+    signal.removeEventListener('abort', cancel);
+    resolve(signal.aborted || event.error ? undefined : parseInterjection(event.response ?? ''));
+  }, undefined, true);
+  function cancel(): void {
+    child.dispose();
+    resolve(undefined);
+  }
+  signal.addEventListener('abort', cancel, { once: true });
+});
+
 function bidChatAgent(path: string): NonNullable<Agents['bid']> {
   return async (profile, window, signal): Promise<AgentBidResult> => {
     if (signal?.aborted) return { pass: true, score: 0 };
@@ -731,6 +746,8 @@ export async function openAgents(
     }
     const agents: Agents = {
       profiles,
+      interject,
+      recordInterjection: (turn, agent, text) => appendChatMessage(logPath, { turn, agent, role: 'assistant', text }),
       start,
       bid,
       recordUserTurn,

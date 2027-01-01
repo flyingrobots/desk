@@ -1,3 +1,4 @@
+import { dynamics, tendencies, type Dynamics, type Tendency } from '../interjection.js';
 import {
   cloneContextWithTheme, preferenceListSurface, preparePreferenceSections, resolvePreferenceRowLayout,
   stringToSurface, type BijouContext, type PreferenceSection, type Surface,
@@ -13,6 +14,8 @@ import { instruments, type TypingSettings } from '../typing.js';
 import { recognizers, type Recognizer } from '../dictation.js';
 
 export interface SettingsPanel {
+  readonly dynamics?: Dynamics;
+  readonly tendencies?: ReadonlyMap<string, Tendency>;
   readonly recognizer?: Recognizer;
   readonly typing?: TypingSettings;
   readonly open: boolean;
@@ -103,7 +106,13 @@ function settingsSections(panel: SettingsPanel): PreferenceSection[] {
       ...(panel.agentConfigError === undefined && panel.agentNames.length > 0 ? {} : {
         description: panel.agentConfigError ?? 'Add profiles to desk/agents.json in your config directory.',
       }),
-    }, ...modelRows],
+    }, ...modelRows, ...(panel.dynamics ? [{
+      id: 'dynamics', label: 'Conversation dynamics', kind: 'choice' as const, valueLabel: panel.dynamics,
+      description: 'Live modes send speech excerpts to listening agents and may incur extra requests.',
+    }, ...panel.agentNames.map(name => ({
+      id: 'listener:' + name, label: '@' + name + ' interjections', kind: 'choice' as const,
+      valueLabel: panel.tendencies?.get(name) ?? 'Normal',
+    }))] : [])],
   }, {
     id: 'display',
     title: 'Display',
@@ -178,7 +187,13 @@ export function settingsKey(panel: SettingsPanel, key: KeyMsg): SettingsPanel {
     const choice = cycleChoice(models, panel.modelChoices?.get(agent) ?? first, direction);
     return { ...panel, modelChoices: new Map(panel.modelChoices).set(agent, choice) };
   }
+  if (id?.startsWith('listener:')) {
+    const agent = id.slice('listener:'.length);
+    const value = cycleChoice(tendencies, panel.tendencies?.get(agent) ?? 'Normal', direction);
+    return { ...panel, tendencies: new Map(panel.tendencies).set(agent, value) };
+  }
   switch (id) {
+    case 'dynamics': return { ...panel, dynamics: cycleChoice(dynamics, panel.dynamics ?? 'Polite', direction) };
     case 'recognizer': return panel.recognizer ? {
       ...panel, recognizer: cycleChoice(recognizers, panel.recognizer, direction),
     } : panel;

@@ -1,3 +1,4 @@
+import { ConversationSpeech } from './interjection.js';
 import { ProjectEditor, type OpenEditor, type EditorEvent } from './ui/project-editor.js';
 import type { Collaboration, ProjectState } from './project.js';
 import { avatarButtons, drawProject, initialProject, paintButtons, projectRows, type ProjectPanel } from './ui/project-drawer.js';
@@ -56,6 +57,7 @@ import { cycleView, dismissView, focusView, initialViewFocus, type ViewFocus } f
 const SPEECH_START_IMPULSE = 12;
 
 type SpeechEvent =
+  | { type: 'speech.aside'; id: number; line?: { speaker: string; text: string } }
   | { type: 'speech.caption'; id: number; text: string }
   | { type: 'speech.level'; id: number; level: number | null; progress?: number | undefined }
   | { type: 'speech.done'; id: number; error?: string }
@@ -102,6 +104,7 @@ interface Model {
   settings: SettingsPanel;
   project: ProjectPanel;
   fps?: number | undefined;
+  aside?: { id: number; speaker: string; text: string } | undefined;
   agentRun?: AgentRun | undefined;
   typingAgent?: string | undefined;
   agentOffset: number;
@@ -183,18 +186,50 @@ export function createCosmosRuntime(
     speechLifetime = new AbortController();
   }
 
-  function startNarration(model: Model, speaker: string): SentenceQueue | undefined {
+  let nextInterjection = 0;
+  function startNarration(model: Model, speaker: string, tool = false): SentenceQueue | undefined {
     const engine = model.settings.speechEngine;
     const service = speechService;
     if (model.mic || audioSuspended || !engine || !service) return undefined;
     const id = ++nextSpeechId;
     const signal = speechLifetime.signal;
     const voice = agents?.profiles.find(profile => profile.id === speaker)?.voice;
-    return new SentenceQueue(id, signal, (text, fraction) => service.speak(
-      'desk-' + speaker, text, engine, signal,
-      (level, progress) => roomEmit?.({ type: 'speech.level', id, level, progress: progress === undefined ? undefined : fraction(progress) }),
-      text => roomEmit?.({ type: 'speech.caption', id, text }), voice,
-    ));
+    const mode = model.settings.dynamics;
+    const turn = currentBurstTurnId;
+    const live = !tool && agents?.interject && mode && mode !== 'Polite' ? new ConversationSpeech({
+      mode, speaker, signal, listen: agents.interject,
+      topic: activeBurstMessages.map(entry => entry.text).join(' ').slice(-600),
+      listeners: agents.profiles.map(profile => ({
+        profile: configuredAgent(profile, model.settings),
+        tendency: model.settings.tendencies?.get(profile.id) ?? 'Normal',
+      })),
+      eligible: () => !signal.aborted && currentSettings.dynamics === mode && roomScheduler.now() >= nextInterjection,
+      async contribute(profile, line) {
+        nextInterjection = roomScheduler.now() + (mode === 'Natural' ? 12000 : 4000);
+        try {
+          await service.speak('desk-' + profile.id, line.text, engine, signal,
+            level => roomEmit?.({ type: 'speech.level', id, level }),
+            () => {
+              if (!signal.aborted) roomEmit?.({ type: 'speech.aside', id, line: { speaker: profile.id, text: line.text } });
+            }, profile.voice);
+          if (turn && !signal.aborted) {
+            const text = '[Interjected during ' + speaker + '’s reply] ' + line.text;
+            void agents.recordInterjection?.(turn, profile.id, text).catch(() => undefined);
+          }
+        } finally {
+          roomEmit?.({ type: 'speech.aside', id });
+        }
+      },
+    }) : undefined;
+    return new SentenceQueue(id, signal, (text, fraction) => {
+      const play = (part: string, caption: Parameters<Speech['speak']>[5]) => service.speak(
+        'desk-' + speaker, part, engine, signal,
+        (level, progress) => roomEmit?.({ type: 'speech.level', id, level, progress: progress === undefined ? undefined : fraction(progress) }),
+        caption, voice,
+      );
+      const caption = (words: string): void => roomEmit?.({ type: 'speech.caption', id, text: words });
+      return live ? live.speak(text, play, caption) : play(text, caption);
+    });
   }
   let activeToolAgent: ReturnType<Agents['start']> | undefined;
   const buttonAgents = agents?.profiles.length ? agents.profiles.slice(0, 3).map((p) => p.id) : undefined;
@@ -791,7 +826,7 @@ export function createCosmosRuntime(
     const engineName = model.settings.speechEngine;
     const stream = toolRun ? undefined : narration;
     if (!toolRun) narration = undefined;
-    const queue = flash && (stream ?? startNarration(model, speakerId));
+    const queue = flash && (stream ?? startNarration(model, speakerId, toolRun));
     const speechId = queue?.id;
     const commands: Cmd<Message>[] = [];
     const speechCmdLaunched = queue !== undefined && !queue.signal.aborted;
@@ -1018,6 +1053,7 @@ export function createCosmosRuntime(
           speechEngines: speech.engines, speechEngine: speech.engines[0],
           speechSetup: speech.canInstallKokoro,
         }),
+        ...(agents?.interject && agents.profiles.length > 1 ? { dynamics: 'Polite' as const } : {}),
         agentNames: agents?.profiles.map(({ id }) => id) ?? [], agentConfigError: agents?.configError,
         modelChoices: new Map(agents?.profiles.flatMap((p) => (p.model ? [[p.id, p.model]] : []))),
         agentModels: new Map(agents?.profiles.flatMap(({ id, models }) => (models === undefined ? [] : [[id, models]]))),
@@ -1245,6 +1281,10 @@ export function createCosmosRuntime(
           history: resizeHistory(model.history, msg.rows),
           chat: resizeHistory(model.chat, chatDrawerSize(msg.rows, 1).list),
         }, []];
+      }
+      if (msg.type === 'speech.aside') {
+        if (model.flash?.speechId !== msg.id) return [model, []];
+        return [{ ...model, aside: msg.line ? { id: msg.id, ...msg.line } : undefined }, []];
       }
       if (msg.type === 'speech.caption' || msg.type === 'speech.level' || msg.type === 'speech.done') {
         const flash = model.flash;
@@ -1822,6 +1862,7 @@ export function createCosmosRuntime(
           ? drawAgentOutput(activeContext, layout.workspace, rows, model.agentRun, model.agentOffset,
             model.agentNotice ?? audio, model.agentTurn, model.reactionAge)
           : createWorkspaceSurface(activeContext, layout.workspace, rows);
+      const aside = model.aside?.id === model.flash?.speechId ? model.aside : undefined;
       if (model.view === 'workspace') {
         paintStarfield(activeContext, workspace, model.starTime, bunnySeed);
         drawMeshFlyby(activeContext, workspace, model.starTime, flybys, bunnySeed);
@@ -1836,7 +1877,7 @@ export function createCosmosRuntime(
           preparing: preparing ? agent?.id : undefined,
           typing: model.typingAgent,
           working: agent?.running && agent.tool !== undefined ? agent.id : undefined,
-          speaking: model.speechLevel === undefined ? undefined : agent?.id,
+          speaking: model.speechLevel === undefined ? undefined : aside?.speaker ?? agent?.id,
           level: model.speechLevel === null ? 0.58 + 0.34 * Math.sin(model.starTime * 13) : model.speechLevel ?? 0,
         };
         const knotPose = {
@@ -1868,7 +1909,10 @@ export function createCosmosRuntime(
         const composerRows = model.composerProgress > 0 ? 3 : 0;
         const flash = model.flash;
         const endRow = Math.max(replyTop, chatSize.visible > 0 ? chatSize.top : rows - (replyTop > 0 ? composerRows + 1 : 0));
-        if (flash.speechId === undefined || flash.caption === undefined) {
+        if (aside) {
+          drawPromptFlash(activeContext, workspace, '[AI] ' + aside.speaker + '\n' + aside.text, 0,
+            replyTop, endRow, 0, undefined, agentColor(aside.speaker), true);
+        } else if (flash.speechId === undefined || flash.caption === undefined) {
           drawPromptFlash(activeContext, workspace, flash.text, flash.age, replyTop, endRow,
             flash.progress ?? (flash.reply ? flash.age / Math.max(1, (flash.duration ?? PROMPT_FLASH_SECONDS) - 1) : undefined),
             flash.duration, flash.reply ? agentColor(model.agentRun?.id) : undefined, flash.reply === true);
@@ -1904,7 +1948,7 @@ export function createCosmosRuntime(
         } else {
           renderChat(activeContext, initialHistoryPanel, 0, 0);
         }
-        const activeSpeaker = model.typingAgent !== undefined
+        const activeSpeaker = aside ? aside.speaker : model.typingAgent !== undefined
           ? `${model.typingAgent} typing…`
           : (model.agentRun?.running || model.flash?.speechId !== undefined ? model.agentRun?.id : undefined);
         const activity = model.agentRun?.running ? model.agentRun.toolProgress ?? audio : audio;
