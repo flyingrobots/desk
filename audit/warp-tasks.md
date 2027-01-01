@@ -1,6 +1,6 @@
 # Desk WARP implementation checklist
 
-225 tasks in 30 features. Each box opens its full instructions. [How to use the cards](#how-to-take-one-task) · [Existing GitHub work](#decisions-and-existing-work) · [Migration coverage](#migration-coverage)
+229 tasks in 30 features. Each box opens its full instructions. [How to use the cards](#how-to-take-one-task) · [Existing GitHub work](#decisions-and-existing-work) · [Migration coverage](#migration-coverage)
 
 ## EV · Evidence and the first real rewrite
 
@@ -290,6 +290,10 @@
 - [ ] [REW-06 · Quiesce before interactive rewind](#rew-06) · 85 min
 - [ ] [REW-07 · Activate a selected child](#rew-07) · 105 min
 - [ ] [REW-08 · Display evidence gaps in the inspector](#rew-08) · 65 min
+- [ ] [REW-09 · Inspect the previous contested award](#rew-09) · 85 min
+- [ ] [REW-10 · Ask an alternate speaker on a child](#rew-10) · 85 min
+- [ ] [REW-11 · Retain an authorized output tail](#rew-11) · 105 min
+- [ ] [REW-12 · Audition a rewind under a fresh grant](#rew-12) · 105 min
 
 ## LAW · Ambyte lawpacks and verified operations
 
@@ -5034,6 +5038,90 @@ Use non-live ports for every seek, reproduction and offline fork. Test grants on
 
 **Definition of done** · Inspector text for each gap. Record the passing case name and observed result. Confirm the case ran.
 
+### REW-09
+
+**Inspect the previous contested award** · 85 min · Est. LoC 55 implementation + 45 test
+
+**Requires** [REW-08](#rew-08), [BID-06](#bid-06), [HIST-04](#hist-04).
+
+**In scope** · Start in `src/ui/history-panel.ts`. Add a History command and a room projection for a previous award.
+
+**Out of scope** · Live playback or dispatch.
+
+1. From the selected branch and cut, request the nearest earlier resolved contest. Check the returned cut, receipt and root.
+2. Pin the winner, ordered scores, penalties, threshold, eligible alternate seats and permitted observations. Keep the composer shortcut free.
+
+**Acceptance criteria** · The winning row and the evidence explain the result. Missing evidence and the first award disable further navigation honestly.
+
+**Test plan** · Use the Wallet fixture. Move from cut 19 to 16, then to the first contest. Hide one bidder’s observation and check the label and counts for leaks. Add the case to `test/warp/rew.test.mjs`. Run `npm run build:ui && node --test test/warp/rew.test.mjs`.
+
+**Tip** · Agy’s 95 lost 20. Codex’s 88 cleared 85. [Design](../docs/topics/workspace/warp-runtime.md#floor-inspector-and-rewind) · [Source](../src/ui/history-panel.ts)
+
+**Definition of done** · Show the same award IDs headless and on screen. Record the passing case and observed result.
+
+### REW-10
+
+**Ask an alternate speaker on a child** · 85 min · Est. LoC 55 implementation + 45 test
+
+**Requires** [REW-09](#rew-09), [REW-04](#rew-04), [REW-07](#rew-07), [BID-01](#bid-01).
+
+**In scope** · Start in `src/ui/history-panel.ts`. Add a deliberate fork action to the inspected award.
+
+**Out of scope** · Generating a reply during inspection.
+
+1. Resolve the pre-award cut on the selected branch. Submit one offline fork intent and expose the resulting child ID.
+2. Prepare a new direct request on the child. Require a separate activation and send. Recheck the target seat and grants.
+
+**Acceptance criteria** · Parent evidence stays unchanged. The new answer is labeled as a new request and uses the child’s context.
+
+**Test plan** · Fork before Wallet cut 16. Deny activation, then activate a separate fixture with fresh authority. Assert no earlier provider calls and one newly addressed speaker. Add the case to `test/warp/rew.test.mjs`. Run `npm run build:ui && node --test test/warp/rew.test.mjs`.
+
+**Tip** · The browser fixture shows the interaction. Production needs a separate activation gate. [Design](../docs/topics/workspace/warp-runtime.md#floor-inspector-and-rewind) · [Source](../src/ui/history-panel.ts)
+
+**Definition of done** · Record parent roots before and after, child request ID and adapter counts. Record the passing case and observed result.
+
+### REW-11
+
+**Retain an authorized output tail** · 105 min · Est. LoC 70 implementation + 55 test
+
+**Requires** [PLAY-06](#play-06), [SAY-04](#say-04), [FX-05](#fx-05).
+
+**In scope** · Start in `src/node-speech.ts`. Add a bounded volatile tap at an authorized Desk output port.
+
+**Out of scope** · Combining separate process mixes or recording a microphone.
+
+1. Accept only permitted rendered frames from a named output generation. Record the channel layout, rate, branch, cut span and exclusive end frame.
+2. Keep a three-second ring. Exclude preview output. Clear on stop, mute, suspension, revocation, generation or branch change.
+
+**Acceptance criteria** · Only the latest contiguous authorized span is eligible. Unsupported players report unavailable. No PCM reaches persistent history.
+
+**Test plan** · Use an eight-frame stereo ring with ten numbered frames. Check wraparound, mixed generations, denied spans and every clearing event. Add the case to `test/warp/rew.test.mjs`. Run `npm run build:ui && node --test test/warp/rew.test.mjs`.
+
+**Tip** · Use synthetic nonmusical ramps and account in frames per channel. [Design](../docs/topics/workspace/warp-runtime.md#floor-inspector-and-rewind) · [Source](../src/node-speech.ts)
+
+**Definition of done** · Document the maximum allocation, returned span and empty state after revocation. Record the passing case and observed result.
+
+### REW-12
+
+**Audition a rewind under a fresh grant** · 105 min · Est. LoC 70 implementation + 55 test
+
+**Requires** [REW-09](#rew-09), [REW-11](#rew-11), [FX-08](#fx-08), [VIS-03](#vis-03).
+
+**In scope** · Start in `src/desk-app.ts`. Play a permitted reverse span and project the visual transition.
+
+**Out of scope** · Automatic device opens during replay or fallback synthesis.
+
+1. Bind a live audition to the selected tail and destination. Check current grants at release, then reverse frame order per channel with a bounded speed ramp and fades.
+2. Drive the transition from the verified endpoints. Honor mute, reduced motion and superseding seeks. Fence delayed callbacks.
+
+**Acceptance criteria** · Mute still permits inspection. Reduced motion skips distortion. Normal seek and replay issue zero audio attempts.
+
+**Test plan** · Compare reversed stereo samples, revoke before release, supersede during play and replay the trace with failing device factories. Add the case to `test/warp/rew.test.mjs`. Run `npm run build:ui && node --test test/warp/rew.test.mjs`.
+
+**Tip** · Use the browser test as a sample oracle. Keep the terminal effect under the session graph. [Design](../docs/topics/workspace/warp-runtime.md#floor-inspector-and-rewind) · [Source](../src/desk-app.ts)
+
+**Definition of done** · Show exact sample order, one live release, a stopped attempt and zero replay effects. Record the passing case and observed result.
+
 ## Work on Ambyte lawpacks and verified operations
 
 Planning coordinates are provisional. Start with a single pure operation. Use pinned authoring and verification artifacts. No assumption of supported streaming or nested effectful pipelines.
@@ -5362,7 +5450,7 @@ These are integration checks. Run under the actual application with approved, is
 
 **Verify quiet replay for every device** · 85 min · Est. LoC 55 implementation + 45 test
 
-**Requires** [MIC-12](#mic-12), [SAY-07](#say-07), [JAM-07](#jam-07), [KEY-04](#key-04), [VIS-04](#vis-04), [FX-07](#fx-07), [PLAY-05](#play-05).
+**Requires** [MIC-12](#mic-12), [SAY-07](#say-07), [JAM-07](#jam-07), [KEY-04](#key-04), [VIS-04](#vis-04), [FX-07](#fx-07), [PLAY-05](#play-05), [REW-10](#rew-10), [REW-12](#rew-12).
 
 **In scope** · Verify quiet replay for every device in `test/warp/end.test.mjs`.
 

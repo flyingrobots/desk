@@ -547,6 +547,15 @@
       display: block;
     }
 
+    #rewind-strip {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 3;
+      pointer-events: none;
+    }
+
     .choreography-hud {
       position: absolute;
       top: 0.55rem;
@@ -965,6 +974,9 @@
           <button id="btn-prev" data-testid="btn-prev" class="btn" type="button" disabled title="Previous cut (h or Left Arrow)">
             ← Back <kbd>h</kbd>
           </button>
+          <button id="btn-rewind" class="btn" type="button" disabled title="Inspect the previous winning bid on this branch" aria-keyshortcuts="r">
+            ◀◀ Rewind bids <kbd>r</kbd>
+          </button>
           <button id="btn-next" data-testid="btn-next" class="btn btn-primary" type="button" disabled title="Next cut or next scheduled event (l or Right Arrow)">
             Step → <kbd>l</kbd>
           </button>
@@ -1186,6 +1198,18 @@
           </div>
 
           <svg id="graph-svg" data-testid="graph-svg" aria-label="D3 graph visualization"></svg>
+          <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+            <defs>
+              <filter id="rewind-shear" x="-15%" width="130%">
+                <feTurbulence type="fractalNoise" baseFrequency="0.0001 0.045" numOctaves="1" seed="17" result="grain"/>
+                <feColorMatrix in="grain" type="matrix" result="bands"
+                  values="1 0 0 0 0  0 0 0 0 .5  0 0 0 0 .5  0 0 0 0 1"/>
+                <feDisplacementMap id="rewind-displacement" in="SourceGraphic" in2="bands" scale="0"
+                  xChannelSelector="R" yChannelSelector="G"/>
+              </filter>
+            </defs>
+          </svg>
+          <canvas id="rewind-strip" aria-hidden="true" hidden></canvas>
 
           <svg
             id="stage-pointer-overlay"
@@ -1227,6 +1251,14 @@
           </div>
         </div>
 
+        <div id="rewind-preview" class="pane-subheader" role="group" aria-label="Rewind audio preview" hidden>
+          <div class="toolbar-group">
+            <button class="btn" id="preview-audio" type="button" disabled title="Play a local mono or stereo WAV up to 12 seconds. Rewind reverses up to 3 seconds. No upload.">Play WAV…</button>
+            <input id="rewind-wav" type="file" accept=".wav,audio/wav" hidden>
+            <button class="btn" id="rewind-mute" type="button" disabled aria-pressed="false">Mute rewind</button>
+          </div>
+          <span class="brand-subtitle" role="status" id="rewind-status">R reverses a local clip or plays a tape cue</span>
+        </div>
         <div class="graph-caption-bar">
           <span id="graph-structure-badge" data-testid="graph-structure-badge" class="badge">WARP State Graph · Cyclic next/prev navigational links legal</span>
           <span id="graph-summary-note" class="mono">Pan/zoom enters Free Camera · Press g to resume Follow Activity</span>

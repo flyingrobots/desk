@@ -57,6 +57,18 @@ stateDiagram-v2
 
 **Proof.** Permute bid arrivals, tie two listeners and race the winning hand against human input. Headless and terminal runs must agree on the award for the same admitted evidence. A losing slot cannot launch a reply.
 
+### Floor inspector and rewind
+
+**Required for the workspace.** In History, rewind to the preceding contested award on this branch. Resolve the immutable cut, round, observed bids, scores, penalties, eligibility, winner and lease. Inspect each Kitten’s authorized [reading and silent actions](kitten-turns.md). Label missing evidence. A bid can explain why a Kitten asked to speak. It cannot reveal an answer that was never generated. Offer **Fork before award** and a fresh direct request. Keep the parent intact and the child offline until explicit activation with current authority.
+
+Use the [browser experiment](../../../experiments/group-chat-graph-model/README.md#rewind-a-floor-decision) to audition the transition independently. In Desk, a verified seek supplies both endpoint IDs for the visual effect. Sweep scan lines over the graph, split color edges briefly and settle on the evidence. Respect reduced motion and instant mode. Frames cannot choose an award or advance logical time.
+
+For literal reverse playback, retain at most three seconds of permitted, rendered Desk output in a volatile buffer at the final mix. Tag spans with session, worldline, generation, cut range, sample rate, channel layout and exclusive end frame. Keep raw microphone input, protected material and the preview itself out of the buffer. A separate player process needs to join the mix before its output can be included. Never record device loopback.
+
+- **Input.** A live request to hear the transition names an authorized span and output. A seek by itself is silent. Check current disclosure, mute, playback state and grant before copying the eligible tail and again before release.
+- **Effect.** Commit a new, bounded audition intent under the live session. Apply the [release contract](external-effects.md). Reverse frame order within each channel, fade the edges and ramp the speed up and down. Record the exact span, profile, attempt, start, progress and outcome. Keep the samples out of history. Missing audio stays unavailable.
+- **Stop and replay.** A superseding seek, stop, branch change, revocation, mute or suspension fences the attempt and clears the buffer. Never transfer a player handle into the inspected cut or child. Offline replay reconstructs the decision, dispositions and visual projection with no fresh sound or provider work.
+
 ## Agent invocation and streaming
 
 | Boundary | Values and authority |
@@ -65,7 +77,7 @@ stateDiagram-v2
 | Live effect and result | A claimed slot or award releases a pinned model, prompt, parameters, budget and permitted tools to one destination. Each tool call, continuation or cancel has a separate ID, arguments, receipt and outcome. |
 | Replay and rewind | Rebuild provisional and final text from matched frames. Restore the grants that governed each tool decision. An altered prompt, tool argument or occurrence cannot borrow the old result. |
 
-Each invocation points to one authorization (bid slot or floor lease), a [context observation](conversation-history.md), actor revision, provider capability, tool grants and attempt. Bind CLI and HTTP adapters to the same request evidence. Refuse dispatch on a mismatched room cut or expired authorization.
+Each invocation points to one authorization (a private participation slot, a floor lease or an authorized continuation), a [context observation](conversation-history.md), actor revision, provider capability, tool grants and attempt. Bind CLI and HTTP adapters to the same request evidence. Refuse dispatch on a mismatched room cut or expired authorization. The [silent-turn proposal](kitten-turns.md) lets eligible listeners work under a separate budget. Only a speaking lease can publish a reply.
 
 ```mermaid
 stateDiagram-v2

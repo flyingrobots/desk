@@ -45,6 +45,8 @@ Record the revision, actor and policy versions, selected IDs in prompt order, pi
 
 For example, at message 40 the default window covers messages 26–40 when all are visible and fit. A direct mention at message 12 can appear once ahead of that window. A Kitten without access to 12 receives no hint about it. Message 41 cannot change either recorded observation.
 
+The [silent-turn proposal](kitten-turns.md) extends the per-Kitten policy with explicit ejection, recall handles and private work during a floor round. A context directive changes the next eligible reading. It cannot edit a sealed observation.
+
 ## What crosses the history boundary?
 
 Apply the [external effects contract](external-effects.md). A room append and a query over a retained cut are internal operations. A real import, disclosure or provider delivery crosses a boundary.
