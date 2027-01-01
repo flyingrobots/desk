@@ -224,7 +224,7 @@ export function assemblePromptWithContext(
     }
   }
   const partnerReplied = partnerEntry !== undefined;
-  const partner = partnerEntry?.agent ?? (agent === 'codex' ? 'agy' : 'codex');
+  const partner = partnerEntry?.agent;
   const echoContext = getEchoContext();
   const setting = agentPersona(agent, partnerReplied) + `${echoContext}\n\n`;
   const task = partnerReplied

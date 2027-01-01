@@ -1,3 +1,5 @@
+import { workspaceShortcuts } from '../blocks/shortcuts.js';
+import { button, click, component, key, label, tui } from '../blocks/view.js';
 import { dynamics, tendencies, type Dynamics, type Tendency } from '../interjection.js';
 import {
   cloneContextWithTheme, preferenceListSurface, preparePreferenceSections, resolvePreferenceRowLayout,
@@ -257,41 +259,71 @@ export function selectSettingsRow(panel: SettingsPanel, width: number, rows: num
   return y < 2 || index === -1 ? panel : { ...panel, selected: index };
 }
 
-export function drawSettings(ctx: BijouContext, panel: SettingsPanel, width: number, rows: number, focused: boolean): Surface {
-  const surface = createWorkspaceSurface(ctx, width, rows);
-  if (width <= 0 || rows <= 0) return surface;
-  const overlay = ctx.surface('overlay');
-  const accent = ctx.semantic(focused ? 'accent' : 'muted');
-  surface.fill({ char: ' ', fg: overlay.hex, bg: overlay.bg });
-  const contentWidth = Math.max(1, width - 3);
-  const header = stringToSurface('Settings  ←/→ Adjust', contentWidth, 1);
-  header.fill({ char: ' ', fg: accent.hex, bg: overlay.bg }, 0, 0, contentWidth, 1, { fg: true, bg: true });
-  surface.blit(header, 1, 0);
-  const height = Math.max(1, rows - 2);
-  const { sections, selected, offset } = settingsLayout(panel, contentWidth, height);
-  const body = preferenceListSurface(sections, {
-    width: contentWidth,
-    ctx,
-    theme: {
-      sectionTitleToken: ctx.ui('sectionHeader'),
-      descriptionToken: ctx.semantic('muted'),
-      choiceToken: ctx.semantic('accent'),
-      selectedRowBgToken: ctx.surface('muted'),
-    },
-    ...(focused && selected !== undefined ? { selectedRowId: selected.id } : {}),
-  });
-  // Bijou leaves some glyph colors unset. Resolve those cells against the
-  // drawer surface so the terminal's default colors don't show through.
-  for (let y = offset; y < Math.min(offset + height, body.height); y += 1) {
-    for (let x = 0; x < body.width; x += 1) {
-      const cell = body.get(x, y);
-      if (cell.empty) continue;
-      const fg = cell.fg === undefined && cell.fgRGB === undefined;
-      const bg = cell.bg === undefined && cell.bgRGB === undefined;
-      if (fg || bg) body.set(x, y, { char: cell.char, fg: overlay.hex, bg: overlay.bg }, { fg, bg });
+export const drawSettingsBlock = component('Settings', 'panel', 'Browse and edit the current Desk preferences.',
+  (m, ctx: BijouContext, panel: SettingsPanel, width: number, rows: number, focused: boolean, visible: number = width): Surface => {
+    const surface = createWorkspaceSurface(ctx, width, rows);
+    if (width <= 0 || rows <= 0) return surface;
+    const overlay = ctx.surface('overlay');
+    const accent = ctx.semantic(focused ? 'accent' : 'muted');
+    surface.fill({ char: ' ', fg: overlay.hex, bg: overlay.bg });
+    const contentWidth = Math.max(1, width - 3);
+    const header = stringToSurface('Settings  ←/→ Adjust', contentWidth, 1);
+    header.fill({ char: ' ', fg: accent.hex, bg: overlay.bg }, 0, 0, contentWidth, 1, { fg: true, bg: true });
+    surface.blit(header, 1, 0);
+    const height = Math.max(1, rows - 2);
+    const { sections, rows: positions, selected, offset } = settingsLayout(panel, contentWidth, height);
+    if (m.node) {
+      m.describe({ role: 'panel', active: focused, box: [visible - width, 0, width, rows] });
+      label(m, [1, 0.3, width - 12, 1.6], 'Settings', 'accent', true);
+      button(m, [width - 10, 0.4, 9, 1.5], focused ? 'Close' : 'Focus', 'settings.focus', key(workspaceShortcuts.settings.key));
+      const list = m.child('PreferenceList');
+      list.describe({ box: [0, 2, width, height] });
+      let index = 0;
+      for (const section of sections) {
+        const top = (positions[index]?.from ?? 0) - offset - 2;
+        if (top >= 0 && top < height) label(list, [1, top, contentWidth, 1.5], section.title, 'accent');
+        for (const item of section.rows) {
+          const position = positions[index++];
+          if (!position || position.to <= offset || position.from - offset >= height) continue;
+          const y = position.from - offset;
+          const row = list.child('Preference');
+          row.describe({ box: [1, y, width - 2, position.to - position.from + 0.9], identity: item.id });
+          const value = item.valueLabel ?? (item.checked === undefined ? '' : item.checked ? 'On' : 'Off');
+          const text = item.label + (value ? '   ·   ' + value : '');
+          const selectedRow = focused && selected?.id === item.id;
+          const action = 'preference.' + item.id;
+          const select = click(1, Math.max(2, y + 2));
+          const adjustable = item.kind !== 'info' && item.enabled !== false;
+          button(row, [0, 0, width - 2, 1.55], text, action,
+            adjustable && selectedRow ? key('enter') : select, selectedRow);
+          if (item.description) label(row, [0.5, 1.6, width - 3, position.to - position.from - 0.8], item.description, 'muted');
+        }
+      }
     }
-  }
-  surface.blit(body, 1, 2, 0, offset, contentWidth, height);
-  surface.fill({ char: '│', fg: accent.hex, bg: overlay.bg }, width - 1, 0, 1, rows);
-  return surface;
-}
+    const body = preferenceListSurface(sections, {
+      width: contentWidth,
+      ctx,
+      theme: {
+        sectionTitleToken: ctx.ui('sectionHeader'),
+        descriptionToken: ctx.semantic('muted'),
+        choiceToken: ctx.semantic('accent'),
+        selectedRowBgToken: ctx.surface('muted'),
+      },
+      ...(focused && selected !== undefined ? { selectedRowId: selected.id } : {}),
+    });
+    // Bijou leaves some glyph colors unset. Resolve those cells against the
+    // drawer surface so the terminal's default colors don't show through.
+    for (let y = offset; y < Math.min(offset + height, body.height); y += 1) {
+      for (let x = 0; x < body.width; x += 1) {
+        const cell = body.get(x, y);
+        if (cell.empty) continue;
+        const fg = cell.fg === undefined && cell.fgRGB === undefined;
+        const bg = cell.bg === undefined && cell.bgRGB === undefined;
+        if (fg || bg) body.set(x, y, { char: cell.char, fg: overlay.hex, bg: overlay.bg }, { fg, bg });
+      }
+    }
+    surface.blit(body, 1, 2, 0, offset, contentWidth, height);
+    surface.fill({ char: '│', fg: accent.hex, bg: overlay.bg }, width - 1, 0, 1, rows);
+    return surface;
+  });
+export const drawSettings = tui(drawSettingsBlock);

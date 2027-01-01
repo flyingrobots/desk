@@ -7,6 +7,7 @@ import { createEventBus, run } from '@flyingrobots/bijou-tui';
 import { createDeskApplication } from './desk-application.js';
 import { readParleyHistory } from './parley-history.js';
 import { openFlybyMeshes } from './node-flybys.js';
+import { warmRoom } from './node-warmup.js';
 import { openSpeech } from './node-speech.js';
 import { openAmbient } from './node-ambient.js';
 import { createChatHistoryReader } from './node-chat.js';
@@ -62,20 +63,39 @@ export async function runDesk(emitTick: TickArtifactSink): Promise<void> {
       },
     },
   };
+  const interactive = base.mode === 'interactive';
+  if (interactive) base.io.write('\x1b[>1u\x1b[>4;1m');
+  try {
+    await runDeskSession(emitTick, (ports) =>
+      run(createDeskApplication(ctx, ports), { ctx, mouse: true, mouseMode: 'drag' }),
+      interactive, receive => pasteBus.on(event => { if (event.type === 'terminal.paste') receive(event.text); }));
+  } finally {
+    pasteBus.dispose();
+    if (interactive) base.io.write('\x1b[?2004l\x1b[<1u\x1b[>4;0m');
+  }
+}
+
+/** Shared interactive session. The presenter owns input and display only. */
+export async function runDeskSession(
+  emitTick: TickArtifactSink,
+  runApp: (ports: BootPort) => Promise<void>,
+  interactive: boolean,
+  readPaste?: DeskSession['readPaste'],
+): Promise<void> {
   let engine: ReturnType<typeof openDraftEngine> | undefined;
   let ambient: AmbientPort | undefined;
   let typing: Awaited<ReturnType<typeof openTyping>>;
-  const interactive = base.mode === 'interactive';
   const dictation = interactive && process.platform === 'darwin' ? openDictation() : undefined;
-  if (interactive) base.io.write('\x1b[>1u\x1b[>4;1m');
   await runDeskLifecycle(
-    (ports) => run(createDeskApplication(ctx, ports), { ctx, mouse: true, mouseMode: 'drag' }),
+    runApp,
     async (signal) => {
       engine = openDraftEngine(emitTick);
-      const [agents, speech, openedAmbient] = await Promise.all([
+      const [configured, speech, openedAmbient] = await Promise.all([
         openAgents(undefined, emitTick, { signal }), openSpeech(), openAmbient(),
       ]);
       ambient = openedAmbient;
+      // Start on the title screen. Neither first paint nor entry waits for inference.
+      const agents = interactive ? warmRoom(configured, speech, signal) : configured;
       const flybys = signal.aborted
         ? []
         : await openFlybyMeshes(agents.profiles.flatMap(p => p.mesh ? [p.mesh] : []));
@@ -91,7 +111,7 @@ export async function runDesk(emitTick: TickArtifactSink): Promise<void> {
         speech,
         bunnySeed: randomInt(2 ** 32),
         readChat: createChatHistoryReader(),
-        readPaste: (receive) => pasteBus.on((event) => { if (event.type === 'terminal.paste') receive(event.text); }),
+        ...(readPaste ? { readPaste } : {}),
         ambient,
         openJim,
       };
@@ -100,9 +120,7 @@ export async function runDesk(emitTick: TickArtifactSink): Promise<void> {
       typing?.stop();
       dictation?.cancel();
       ambient?.stop();
-      pasteBus.dispose();
       engine?.dispose();
-      if (interactive) base.io.write('\x1b[?2004l\x1b[<1u\x1b[>4;0m');
     },
   );
 }

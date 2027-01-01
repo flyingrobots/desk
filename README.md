@@ -2,9 +2,11 @@
 
 # Desk
 
-Desk is an experimental terminal workspace where you and several AI agents work on a project in one shared conversation. Bring CLI agents, local models, or both. Around here we call them Kittens.
+Desk is an experimental workspace where you and several AI agents work on a project in one shared conversation. Bring CLI agents, local models, or both. Around here we call them Kittens.
 
-**Desk is a room, not a multiplexer.**
+Desk opens in a native Rune window. Press `V` to turn the cells over and see the same session in Bijou. Use `F4` while typing. You can also run Desk entirely in a terminal.
+
+![Desk title in Bijou and Rune, with Studio and chat below](experiments/rune-block/preview.jpg)
 
 Say you ask for a bass line. Halfway through the answer, you add “Wait, leave the first four bars empty.” What happens if the agent ignores the interruption and finishes anyway?
 
@@ -24,14 +26,19 @@ That’s a concurrency protocol hiding in a conversation. It decides who can pos
 
 Desk is still in *“Works on my machine™”* territory. Build from source with Git, Node.js and npm, and rustup. Cargo fetches the pinned Studio and Echo repositories automatically (you’ll need access to both), and npm installs the published `parley-vous` package.
 
-From the root of a Desk checkout:
+Install the Rust tools from the root of a Desk checkout.
 
 ```sh
 rustup toolchain install 1.100.1 --target wasm32-unknown-unknown
-cargo +1.100.1 install wasm-bindgen-cli --version 0.2.130 --locked
-npm ci
-npm run build
+rustup run 1.100.1 cargo install wasm-bindgen-cli --version 0.2.130 --locked
 ```
+
+_Install the pinned compiler, Wasm target and Node binding generator._
+
+Choose one setup path. Both use `npm ci`, which replaces `node_modules`.
+
+- **[Just](docs/topics/development/README.md#use-just)** — Install Just 1.60 or later (`brew install just` on macOS). Run `just setup` to fetch missing Rune sources and build the window, audio players and both Wasm engines. Run `just` to list commands or `just preview` to try Desk offline.
+- **npm** — Run `npm ci` and `npm run build`. For the native window, [set up the pinned Rune sources](experiments/rune-block/README.md#run-locally) once. `npm start` builds the window on first launch if needed. The standalone terminal works without the Rune checkout.
 
 **Before starting**, check your active profile file if it exists: Desk reads `DESK_AGENTS_CONFIG` when set, otherwise `$XDG_CONFIG_HOME/desk/agents.json` when `XDG_CONFIG_HOME` is an absolute path, and `~/.config/desk/agents.json` otherwise. Keep only profiles and endpoints you trust with shared chat history in that file:
 
@@ -39,11 +46,17 @@ npm run build
 - Bidding can send up to the last 15 room messages (including persisted `chat.jsonl` turns) to every configured profile — both on unmentioned prompts and during follow-up bidding after an `@mention`ed reply completes (unless that reply ends with `@earthling` on its own final line).
 - Replying turns include recent `chat.jsonl` history (up to 120,000 characters, or the full newest entry if it exceeds that limit on `stdin` and `openai` profiles) and advertise `DESK_CHAT_SEARCH`, which lets a replying agent run up to 2 searches (up to 50 matches each) across the entire `chat.jsonl` log from line 1 to EOF. The history is shared by every project that uses the same log path—one global file by default; set a distinct `DESK_CHAT_LOG` per project to keep histories separate.
 
-Start without profiles to try the editor offline; if you already have a profile file, point `DESK_AGENTS_CONFIG` at a temporary file containing `{"agents":[]}` instead of modifying it.
+Choose a launch command from the repository root.
 
-```sh
-npm start
-```
+| Command | Initial view | Session |
+| --- | --- | --- |
+| `just run` | Native Rune window, last build | Live room with configured agents and media |
+| `just dev` | Native Rune window, rebuild before launch | Live room with configured agents and media |
+| `npm start` | Native Rune window, build if missing | Live room with configured agents and media |
+| `just tui` or `npm run tui` | Standalone Bijou terminal | Live room using the same session code |
+| `just preview` or `npm run preview` | Bijou cells inside the Rune window | Disposable offline sample with audio and agent calls disabled |
+
+In the window, switching views preserves the draft, chat and active room. Starting another process opens a separate session.
 
 ## Try the editor
 

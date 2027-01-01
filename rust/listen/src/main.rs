@@ -13,14 +13,47 @@ use std::{
 use transcribe_rs::{
     SpeechModel, TranscribeOptions,
     onnx::{Quantization, parakeet::ParakeetModel},
-    whisper_cpp::WhisperEngine,
+    whisper_cpp::{WhisperEngine, WhisperInferenceParams},
 };
+
+struct RoomWhisper {
+    engine: WhisperEngine,
+    names: Option<String>,
+}
+
+impl SpeechModel for RoomWhisper {
+    fn capabilities(&self) -> transcribe_rs::ModelCapabilities {
+        self.engine.capabilities()
+    }
+
+    fn transcribe_raw(
+        &mut self,
+        samples: &[f32],
+        options: &TranscribeOptions,
+    ) -> Result<transcribe_rs::TranscriptionResult, transcribe_rs::TranscribeError> {
+        self.engine.transcribe_with(
+            samples,
+            &WhisperInferenceParams {
+                language: options.language.clone(),
+                translate: options.translate,
+                initial_prompt: self.names.clone(),
+                ..Default::default()
+            },
+        )
+    }
+}
 
 fn load(path: &Path) -> Result<Box<dyn SpeechModel>, transcribe_rs::TranscribeError> {
     if path.is_dir() {
         Ok(Box::new(ParakeetModel::load(path, &Quantization::Int8)?))
     } else {
-        Ok(Box::new(WhisperEngine::load(path)?))
+        let names = std::env::var("DESK_LISTEN_NAMES")
+            .ok()
+            .filter(|s| !s.is_empty() && s.len() <= 384 && !s.contains(char::is_control));
+        Ok(Box::new(RoomWhisper {
+            engine: WhisperEngine::load(path)?,
+            names,
+        }))
     }
 }
 

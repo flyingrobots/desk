@@ -27,3 +27,22 @@ test('a ready model with a blocked microphone reports the input failure and rele
   await closed;
   assert.equal(events.length, 2);
 });
+
+test('only Whisper receives the active participant prompt', async () => {
+  for (const name of ['Whisper', 'Parakeet']) {
+    let request;
+    const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'pipe', 'ignore'] });
+    const closed = once(child, 'close');
+    const port = openDictation((engine, prompt) => {
+      request = [engine, prompt];
+      return child;
+    });
+    try {
+      port.start(name, () => {}, true, ['codex', 'grok', 'local']);
+      assert.deepEqual(request, [name, name === 'Whisper' ? 'codex, grok, local' : '']);
+    } finally {
+      port.cancel();
+      await closed;
+    }
+  }
+});

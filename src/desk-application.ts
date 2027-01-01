@@ -1,9 +1,9 @@
 import type { BijouContext, LayoutNode, Surface } from '@flyingrobots/bijou';
 import {
-  activeRuntimeView, compositeSurface, createRuntimeRetainedLayouts, createRuntimeViewStack,
-  isKeyMsg, isMouseMsg, isPulseMsg, isResizeMsg, popRuntimeView, pushRuntimeView, quit, renderShellQuitOverlay,
+  activeRuntimeView, createRuntimeRetainedLayouts, createRuntimeViewStack,
+  isKeyMsg, isMouseMsg, isPulseMsg, isResizeMsg, popRuntimeView, pushRuntimeView, quit,
   replaceTopRuntimeView, routeRuntimeInput,
-  type App, type Cmd, type CommandPaletteState, type KeyMsg, type Overlay, type RuntimeViewStack, type ViewOutput,
+  type App, type Cmd, type CommandPaletteState, type KeyMsg, type RuntimeViewStack,
 } from '@flyingrobots/bijou-tui';
 import { createCosmosRuntime } from './desk-app.js';
 import { initialBootStack, placeScreen } from './domain/desk-state-stack.js';
@@ -13,10 +13,11 @@ import {
   bootView, commandsView, cosmosView, quitConfirmView, returnConfirmView, titleView,
   type DeskViewAction, type DeskViewModel,
 } from './adapters/desk-views.js';
-import { deskCommandsOverlay, openDeskCommands, updateDeskCommands } from './ui/desk-commands.js';
-import { renderDeskReturnOverlay } from './ui/desk-return-confirm.js';
+import { openDeskCommands, updateDeskCommands } from './ui/desk-commands.js';
+import { overlays } from './blocks/shell.js';
+import { capture, component, terminal, type Bindings, type ViewNode } from './blocks/view.js';
 import { settingsContext } from './ui/settings.js';
-import { drawTitleScreen, TITLE_FRAME_SECONDS } from './ui/title-screen.js';
+import { drawTitleScreenBlock, TITLE_FRAME_SECONDS } from './ui/title-screen.js';
 
 type CosmosRuntime = ReturnType<typeof createCosmosRuntime>;
 type CosmosModel = ReturnType<CosmosRuntime['init']>[0];
@@ -85,10 +86,6 @@ function bootError(error: unknown): string {
   return error instanceof Error ? error.message : 'Desk could not boot.';
 }
 
-function isSurface(view: ViewOutput): view is Surface {
-  return typeof view === 'object' && view !== null && 'blit' in view && typeof view.blit === 'function';
-}
-
 function routeViewKeys(views: DeskViews, msg: KeyMsg): DeskViewAction | undefined {
   return routeRuntimeInput<LayoutNode, DeskViewModel, DeskViewAction>(
     views,
@@ -106,7 +103,9 @@ function routeViewKeys(views: DeskViews, msg: KeyMsg): DeskViewAction | undefine
 export function createDeskApplication(
   ctx: BijouContext,
   ports: BootPort,
-): App<DeskApplicationModel, DeskMessage> {
+): App<DeskApplicationModel, DeskMessage> & {
+  viewBlocks(model: DeskApplicationModel): { surface: Surface; root: ViewNode; bindings: Bindings };
+} {
   let cosmos: CosmosRuntime | undefined;
   let savedCosmos: CosmosScreenModel | undefined;
   let session: DeskSession | undefined;
@@ -287,20 +286,16 @@ export function createDeskApplication(
     }
   }
 
-  function paintOverlays(model: DeskApplicationModel, screen: Surface): Surface {
-    const themed = settingsContext(ctx, model.screen === 'cosmos' ? model.settings.light : false);
-    const overlays: Overlay[] = [];
-    if (model.commands !== undefined) {
-      overlays.push(deskCommandsOverlay(themed, model.columns, model.rows, model.commands));
-    }
-    if (model.quitConfirm === true) {
-      overlays.push(renderShellQuitOverlay(model.columns, model.rows, undefined, themed));
-    }
-    if (model.returnTitleConfirm === true) {
-      overlays.push(renderDeskReturnOverlay(model.columns, model.rows, themed));
-    }
-    return overlays.length === 0 ? screen : compositeSurface(screen, overlays, { dim: true });
-  }
+  const render = component('Application', 'app', 'Mount the active Desk screen and its overlays.',
+    (mount, model: DeskApplicationModel) => {
+      const theme = settingsContext(ctx, model.screen === 'cosmos' && model.settings.light);
+      const screen = model.screen === 'cosmos' && cosmos
+        ? cosmos.renderBlocks(mount, model)
+        : drawTitleScreenBlock(mount, ctx, model.columns, model.rows, model.screen === 'cosmos'
+          ? { phase: 'title', elapsed: 0 }
+          : { phase: model.screen, elapsed: model.elapsed, ...(model.error !== undefined ? { error: model.error } : {}) });
+      return overlays(mount, theme, screen, model);
+    });
 
   return {
     init: () => [{
@@ -412,18 +407,10 @@ export function createDeskApplication(
       }
       return [model, []];
     },
-    view: (model) => {
-      if (model.screen === 'cosmos') {
-        const screen = cosmos === undefined
-          ? drawTitleScreen(ctx, model.columns, model.rows, { phase: 'title', elapsed: 0 })
-          : cosmos.view(model);
-        return isSurface(screen) ? paintOverlays(model, screen) : screen;
-      }
-      return paintOverlays(model, drawTitleScreen(ctx, model.columns, model.rows, {
-        phase: model.screen,
-        elapsed: model.elapsed,
-        ...(model.screen === 'boot' && model.error !== undefined ? { error: model.error } : {}),
-      }));
+    view: model => render(terminal, model),
+    viewBlocks(model) {
+      const { mount, root, bindings } = capture(model.columns, model.rows, model.screen === 'cosmos' && model.settings.light);
+      return { surface: render(mount, model), root, bindings };
     },
   };
 }

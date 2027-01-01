@@ -39,6 +39,7 @@ Every entry in `~/.config/desk/agents.json` (or `DESK_AGENTS_CONFIG`) accepts bo
 | `model` | HTTP | Optional | Model name to request |
 | `models` | HTTP | Optional | Explicit model list. Desk skips discovery when this list is supplied |
 | `baseUrl` | `openai` | `'http://127.0.0.1:1234/v1'` | OpenAI-compatible server URL (auto-discovers `/models`) |
+| `pronunciationAliases` | All | `[]` | Up to 12 alternate spoken names, unique across the room |
 | `voice` | All | `'af_heart'` (`agy`), `'am_michael'` (others) | Kokoro TTS voice identifier |
 | `color` | All | `'success'` (`agy`), `'accent'` (others) | UI accent token (`'accent'` or `'success'`) |
 | `shape` | All | `'trefoil'` (`codex`), `'cinquefoil'` (`agy`), `'figure8'` (others) | Workspace torus knot geometry |
@@ -83,6 +84,8 @@ In automatic mode, 500 ms of quiet after sustained sound ends the recording and 
 
 Choose **F2 → Display → Dictate · Ctrl+D** to switch between Parakeet (default) and Whisper for the session. The listener loads the selected model on first use and can reuse it for three minutes after recognition.
 
+Whisper receives the active names as a recognition hint. The current Parakeet adapter uses the recognized words directly. With either engine, Desk checks the opening address against the active profiles before submitting it. For example, “Groc what do you think?” reaches `grok` when that profile is present. To recognize “Grow K” too, add `"pronunciationAliases": ["Grow K"]` to the Grok profile. Ordinary references such as “how do you spell Groc?” stay unchanged.
+
 ### Install the optional listener
 
 Use the source checkout on an Apple Silicon Mac with CMake, the Rust toolchain and the regular Desk dependencies installed. From the repository root run `cargo build --manifest-path rust/listen/Cargo.toml --locked --release` and `npm run build:ui`. Download the files for the engine you intend to use.
@@ -98,11 +101,19 @@ For a manual Parakeet check, run `node scripts/check-dictation.mjs` on the micro
 
 Desk coordinates group chat through the [floor controller](../../../src/group-chat.ts). When agents are configured, each submitted message starts floor evaluation on the next scheduler tick. A new human message increments the room epoch and cancels pending bids, generation or speech. Stale replies cannot take the floor.
 
-When no agent is explicitly mentioned since the last bot turn, all configured agents bid in parallel (`[PASS]` or `[BID 0-10]`) against the last 15 room messages. Desk subtracts a 2-point recency penalty if an agent spoke in the last 2 turns, compares the adjusted score against an escalating threshold (`7 + consecutiveBotTurns × 1.5`), and gives the floor to the highest scoring candidate. Bidding closes when everyone responds or after one second. If nobody qualifies and some bids are still pending, Desk picks the first pending agent in profile order for a human message. The selected speaker starts generating immediately. After a completed reply’s flash and speech finish, Desk waits 400 ms before evaluating follow-up bot turns and stops after at most 3 consecutive bot turns until you speak again. Address specific agents with `@codex`, `@agy`, a leading `codex,`, explicit multi-mentions (`@codex @claude`), or `@both` (shorthand for `@codex @agy` when those profiles are configured) to skip bidding and dispatch them in order, or end a bot reply with `@earthling` on its own final line to yield the floor immediately.
+Address a speaker directly with `@grok` or “Grok what do you think?” Invite two in order with `@grok @local` or “Grok and Local, compare notes.” `@both` uses the first two active profiles in configuration order. `@all` addresses the roster. The room allows up to three consecutive bot replies. A speaker can yield with `@earthling` on its own final line. Any remaining human invitations go first.
 
-Desk saves the original prompt and completed reply in `$XDG_STATE_HOME/desk/chat.jsonl` (default `~/.local/state/desk/chat.jsonl`). Use `DESK_CHAT_LOG` to select a different file. Desk includes character-bounded recent history (up to 120,000 characters) from this log in the next agent request, even when you switch agents or restart Desk, and agents can retrieve older messages on demand with `DESK_CHAT_SEARCH`.
+Otherwise, agents bid in parallel on the last 15 messages. Desk subtracts 2 points if a bidder spoke in the last two turns. The highest adjusted score at or above `7 + consecutiveBotTurns × 1.5` wins. Bidding closes after one second or when everyone answers. If nobody qualifies on a human turn, Desk rotates among the agents still waiting on a bid. With no pending bids, everyone stays silent. After speech and captions finish, Desk waits 400 ms before evaluating follow-ups.
 
-Desk shows text as it arrives and starts local speech at the first complete sentence. Agents that buffer their output appear only when they release it. Desk prefers Kokoro when it is installed and otherwise uses the available system voice. Kokoro gives Codex and `agy` separate voices with a light echo. Use **F2 → Display → Read agent replies** to switch engines or turn speech off for the session. Kokoro starts warming up when Desk opens. It synthesizes the reply in sentence-sized chunks, and Desk plays each chunk while the next is prepared. Subtitles advance during speech and fade after playback. **Download Kokoro** installs and prepares the standalone local engine when `uv` and an audio player are available.
+The **Room ledger** shows the latest bids, timeouts, passes, speaker decisions, replies and playback outcomes. It sits to the left of the captions in a wide window and near the top in a narrow one. A chat reply can exist even if speech was interrupted or failed.
+
+Desk saves the routed prompt and completed reply in `$XDG_STATE_HOME/desk/chat.jsonl` (default `~/.local/state/desk/chat.jsonl`). Use `DESK_CHAT_LOG` to select a different file. Desk includes character-bounded recent history (up to 120,000 characters) from this log in the next agent request, even when you switch agents or restart Desk, and agents can retrieve older messages on demand with `DESK_CHAT_SEARCH`.
+
+To investigate a turn, match the `turn` in the chat log to `event.change.room.turn` in the project’s numbered `tick.json` files. The default root is `~/.local/state/desk/pure-tools/projects/desk/`. Each room fact carries a session ID and a host timestamp in milliseconds. Match `tick.commitId` to the Parley-vous receipt in `.parley-vous/receipts/`. Older sessions lack the new bidding and audio facts. Embedded Echo records project activity even when the optional Ambyte tool kit is missing. A CLI profile may also have separate tools and permissions.
+
+On interactive launch with configured agents, Desk silently synthesizes a short sample in the same Kokoro worker used for replies. It sends a single one-token “Hi” probe per distinct loopback server and selected model on OpenAI-compatible profiles. These background requests use no room history, create no chat messages and never invoke CLI agents. They can load models into memory. The ledger reports readiness or failure and elapsed time. Offline previews skip both probes.
+
+Desk shows text as it arrives and starts local speech at the first complete sentence. Agents that buffer their output appear only when they release it. Desk prefers Kokoro when it is installed and otherwise uses the available system voice. Kokoro gives Codex and `agy` separate voices with a light echo. Use **F2 → Display → Read agent replies** to switch engines or turn speech off for the session. Kokoro synthesizes the reply in sentence-sized chunks, and Desk plays each chunk while the next is prepared. Subtitles advance during speech and fade after playback. **Download Kokoro** installs and prepares the standalone local engine when `uv` and an audio player are available.
 
 ## Project profile history
 

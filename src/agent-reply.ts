@@ -52,12 +52,13 @@ export class SentenceQueue {
       try {
         await this.speak(text, progress => (start + progress * part.length) / Math.max(1, this.length));
       } catch {
-        this.failed = true;
+        if (!this.signal.aborted) this.failed = true;
       }
     });
   }
 
   finish(display: string, spoken?: string): Promise<void> {
+    if (this.signal.aborted) return Promise.resolve();
     if (!this.queued) return this.speak(plainSpeech(spoken ?? display), progress => progress);
     this.append(display, true);
     return this.tail.then(() => {

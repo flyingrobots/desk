@@ -10,21 +10,23 @@ if (!wuiRoot || !bijouRoot) {
 }
 
 const deskRoot = fileURLToPath(new URL('..', import.meta.url));
-const sourceName = 'src/ui/workspace.graphql';
-const output = resolve(deskRoot, 'target/wui');
-execFileSync('npm', [
-  'run', 'wui-compile', '--',
-  '--sdl', resolve(deskRoot, sourceName),
-  '--source-name', sourceName,
-  '--bijou-root', resolve(bijouRoot),
-  '--out', output,
-], { cwd: resolve(wuiRoot), stdio: 'inherit' });
+for (const name of ['workspace', 'inspector', 'welcome', 'launchpad']) {
+  const sourceName = `src/ui/${name}.graphql`;
+  const output = resolve(deskRoot, 'target/wui');
+  execFileSync('npm', [
+    'run', 'wui-compile', '--',
+    '--sdl', resolve(deskRoot, sourceName),
+    '--source-name', sourceName,
+    '--bijou-root', resolve(bijouRoot),
+    '--out', output,
+  ], { cwd: resolve(wuiRoot), stdio: 'inherit' });
 
-const scene = readFileSync(resolve(output, 'workspace.ui-scene-ir.json'), 'utf8').trim();
-writeFileSync(resolve(deskRoot, 'src/ui/workspace.scene.ts'), [
-  '// Generated from workspace.graphql by npm run compile:ui.',
-  "import type { UiSceneIr } from '@flyingrobots/bijou';",
-  '',
-  `export const workspaceScene = ${scene} satisfies UiSceneIr;`,
-  '',
-].join('\n'));
+  const scene = readFileSync(resolve(output, `${name}.ui-scene-ir.json`), 'utf8').trim();
+  writeFileSync(resolve(deskRoot, `src/ui/${name}.scene.ts`), [
+    `// Generated from ${name}.graphql by npm run compile:ui.`,
+    "import type { UiSceneIr } from '@flyingrobots/bijou';",
+    '',
+    `export const ${name}Scene = ${scene} satisfies UiSceneIr;`,
+    '',
+  ].join('\n'));
+}

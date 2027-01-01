@@ -1,3 +1,4 @@
+import type { RoomFact } from './room-ledger.js';
 import type { Listen } from './interjection.js';
 import type { StudioAction } from './studio-bridge.js';
 import type { ProjectPort } from './project.js';
@@ -14,6 +15,7 @@ export interface AgentProfile {
   readonly input: 'stdin' | 'argument';
   readonly transport?: 'cli' | 'openai' | undefined;
   readonly baseUrl?: string | undefined;
+  readonly pronunciationAliases?: readonly string[];
   readonly voice?: string | undefined;
   readonly color?: 'accent' | 'success' | undefined;
   readonly shape?: 'trefoil' | 'cinquefoil' | 'figure8' | undefined;
@@ -30,6 +32,7 @@ export interface Agents {
   readonly profiles: readonly AgentProfile[];
   readonly defaultAgent?: string;
   readonly configError?: string | undefined;
+  readonly kittenSyncWarning?: string;
   readonly project?: ProjectPort;
   readonly toolShelf?: () => Promise<string>;
   start(
@@ -46,6 +49,8 @@ export interface Agents {
     window: readonly RoomMessage[],
     signal?: AbortSignal,
   ): Promise<AgentBidResult>;
+  subscribeWarmup?(receive: (fact: RoomFact) => void): () => void;
+  recordRoom?(fact: RoomFact, turn?: string): Promise<RoomFact>;
   recordUserTurn?(prompt: string, agent?: string, turnId?: string): Promise<string>;
   abandonRecordedTurn?(turnId?: string): void;
 }
@@ -61,16 +66,13 @@ export interface AgentRun {
 
 export const AGENT_OUTPUT_LIMIT = 24_000;
 
-export function routePrompt(text: string, selected: string | undefined): { id: string | undefined; prompt: string } {
+// Only the explicit prefix can select a tool runner. Conversational addresses
+// and pronunciation aliases are interpreted separately by the floor.
+export function routePrompt(text: string, selected: string | undefined, profiles: readonly AgentProfile[] = []): { id: string | undefined; prompt: string } {
+  const named = /^\s*([a-z0-9][a-z0-9_-]*)[:,]\s*/iu.exec(text);
   const prefix = /^\s*@([a-z0-9][a-z0-9_-]*)(?=\s|$)/iu.exec(text)
-    ?? /^\s*(codex|agy)[:,]\s*/iu.exec(text);
+    ?? (named && profiles.some(p => p.id === named[1]?.toLowerCase()) ? named : null);
   return prefix === null
     ? { id: selected, prompt: text }
     : { id: prefix[1]?.toLowerCase(), prompt: text.slice(prefix[0].length).trimStart() };
-}
-
-export function mentionedSpeaker(text: string): 'codex' | 'agy' | 'earthling' | undefined {
-  const match = /(?:^|[^\p{L}\p{N}_@])@(codex|agy|earthling)(?![\p{L}\p{N}_-])/iu.exec(text);
-  const name = match?.[1]?.toLowerCase();
-  return name === 'codex' || name === 'agy' || name === 'earthling' ? name : undefined;
 }

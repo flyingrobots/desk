@@ -67,8 +67,8 @@ export async function openSpeech(): Promise<Speech> {
   return {
     canInstallKokoro: uv !== undefined && player !== undefined && !engines.includes('Kokoro'),
     engines,
-    async warm(engine, signal) {
-      if (engine === 'Kokoro') await kokoroSession?.warm(signal);
+    async warm(engine, signal, voice) {
+      if (engine === 'Kokoro') await kokoroSession?.warm(signal, voice);
     },
     async speak(source, text, engine, signal, level, caption, configuredVoice) {
       const chunks = speechChunks(text);

@@ -14,15 +14,18 @@ const response = z.union([
 
 const executable = fileURLToPath(new URL('../rust/listen/target/release/desk-listen', import.meta.url));
 
-function launch(name: Recognizer) {
+function launch(name: Recognizer, hints: string) {
   const model = name === 'Parakeet' ? 'parakeet' : 'ggml-base.en.bin';
   const path = fileURLToPath(new URL('../target/dictation/' + model, import.meta.url));
-  return spawn(executable, [path], { stdio: ['pipe', 'pipe', 'ignore'] });
+  return spawn(executable, [path], {
+    stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, DESK_LISTEN_NAMES: hints },
+  });
 }
 
 export function openDictation(spawnListener = launch): Dictation {
   let worker: ReturnType<typeof launch> | undefined;
   let loaded: Recognizer | undefined;
+  let vocabulary = '';
   let listener: ((event: DictationEvent) => void) | undefined;
   let deadline: NodeJS.Timeout | undefined;
   let opening = false;
@@ -47,8 +50,9 @@ export function openDictation(spawnListener = launch): Dictation {
     receive?.({ error });
   }
 
-  function startWorker(name: Recognizer) {
-    const child = spawnListener(name);
+  function startWorker(name: Recognizer, hints: string) {
+    const child = spawnListener(name, hints);
+    vocabulary = hints;
     worker = child;
     loaded = name;
     const lost = () => {
@@ -89,11 +93,12 @@ export function openDictation(spawnListener = launch): Dictation {
   }
 
   return {
-    start(name, receive, automatic) {
+    start(name, receive, automatic, names = []) {
+      const hints = name === 'Whisper' ? names.slice(0, 16).join(', ').slice(0, 384) : '';
       autoSend = automatic;
-      if (listener || loaded !== name) cancel();
+      if (listener || loaded !== name || vocabulary !== hints) cancel();
       clearTimeout(deadline);
-      if (!worker) startWorker(name);
+      if (!worker) startWorker(name, hints);
       listener = receive;
       limit(30_000, name + ' model loading timed out.');
       worker?.stdin.write('?');
