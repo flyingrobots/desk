@@ -12,6 +12,8 @@ Today [the draft pilot](../../../experiments/echo-draft/src/lib.rs#L101-L104) di
 
 ## Submission boundary
 
+**Confirmed defaults in prototype `3541163`.** Send typed chat after **2 seconds** without an edit. Send voice after **500 ms** of silence and a final transcript. **Enter** sends immediately. Each edit restarts the typing timer. Voice never waits for the typing timer.
+
 ```mermaid
 flowchart TD
     T["Enter or typed idle"] --> D["Accepted draft revision"]
@@ -37,7 +39,7 @@ A draft edit creates a basis before any send trigger. The diagram's top-left arr
 | [Session](session-lifecycle.md) | Capture grant, attempt and utterance IDs, endpoint policy, clock observations, playback fence, submission intent and delivery status. |
 | [Room](../../../audit/warp-chat.md) | Registered participant, accepted message, turn lineage, mentions, floor epoch, bids, leases and interruption dispositions. |
 
-1. **Freeze one source.** Enter and the 500 ms typing deadline compete to consume the same draft revision. The first valid rewrite creates a submission ID and immutable content reference. A later event for that revision returns the existing disposition. Equal words deliberately sent on a later revision form a new turn.
+1. **Freeze one source.** Enter and the two-second typing deadline compete to consume the same draft revision. The first valid rewrite creates a submission ID and immutable content reference. A later event for that revision returns the existing disposition. Equal words deliberately sent on a later revision form a new turn.
 2. **Bind the request.** Persist session, room, actor, source kind, draft revision or utterance ID, accepted text reference, digest, policy version and submission ID. The adapter maps this intent into the room envelope. Voice and typed messages use identical mention and floor rules. Dictated slash commands require explicit review before tool routing.
 3. **Commit once.** The room checks the submission ID and bound content before applying a new post. An identical retry returns the existing receipt. A changed payload under the same ID is a conflict. A durable accepted turn survives even if all agents pass.
 4. **Acknowledge by receipt.** Close the editing layer on send but keep its content recoverable. Clear only the matching source after verified room acceptance. Preserve newer edits. On refusal restore the rejected text for review. On timeout query the room by submission ID before retrying. Never allocate a second ID merely because an acknowledgment was lost.

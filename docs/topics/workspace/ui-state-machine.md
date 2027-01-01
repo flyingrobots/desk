@@ -69,7 +69,7 @@ stateDiagram-v2
 
 **Focus restoration.** Opening a new panel records the current target. If that target disappears, walk back through surviving predecessors, then use Main. Cycling to an existing panel updates the focused ID without adding another ring entry. Closing an unfocused panel removes its references without moving focus. Commit retirement and retargeting in one rewrite.
 
-**Idle submission.** For the prototype's 500 ms mode, opening a modal or moving focus away from the composer cancels its pending idle deadline. Restoring focus alone never sends. Require a fresh edit or explicit Enter. A manual submit and a due deadline compete for the same draft revision and can produce only one submission ID.
+**Idle submission.** With the two-second typing delay in prototype `3541163`, opening a modal or moving focus away from the composer cancels its pending idle deadline. Restoring focus alone never sends. Require a fresh edit or explicit Enter. A manual submit and a due deadline compete for the same draft revision and can produce only one submission ID.
 
 ## 3. Route an event once
 
@@ -148,7 +148,7 @@ For the same accepted trace and rule version, compare selected view, ordered sur
 
 ## 6. Cutover from the current host
 
-The current implementation splits authority among the [screen stack](../../../src/domain/desk-state-stack.ts), [shell router](../../../src/desk-application.ts#L318-L345), [focus helpers](../../../src/ui/view-focus.ts) and [workspace reducer](../../../src/desk-app.ts#L1459-L1628). The [debug palette](../../../src/ui/debug-palette.ts) defines the existing destinations. Today Project is outside the focus union and the tilde shortcut runs before editor handling. Explicit Project focus, exclusive debug capture and editor-first printable keys are proposed changes. Dictation and idle-send behavior reference prototype `e956650`, outside this design branch.
+The current implementation splits authority among the [screen stack](../../../src/domain/desk-state-stack.ts), [shell router](../../../src/desk-application.ts#L318-L345), [focus helpers](../../../src/ui/view-focus.ts) and [workspace reducer](../../../src/desk-app.ts#L1459-L1628). The [debug palette](../../../src/ui/debug-palette.ts) defines the existing destinations. Today Project is outside the focus union and the tilde shortcut runs before editor handling. Explicit Project focus, exclusive debug capture and editor-first printable keys are proposed changes. Dictation and idle-send behavior reference prototype `3541163`, outside this design branch.
 
 **First slice.** After session entry exists, migrate Main, composer, Settings, Commands and return confirmation together. Exercise the opening example through the real terminal application with a real WARP store and counting adapters. Use the existing [launch tests](../../../test/launch-flow.test.mjs) as compatibility evidence. Compare a shadow projection while the host still owns a route. At cutover disable its host writer. Refuse unavailable graph routes rather than silently switching authority.
 
