@@ -28,15 +28,20 @@ pub(super) fn widgets(scene: &Scene, pitch: [f32; 2], reduced: bool) -> El {
 
 fn graphics<const MOTION: bool>(block: &Block, [width, height]: [f32; 2]) -> Option<El> {
     match block.role.as_str() {
-        "portrait" if block.palette.len() == 8 => {
-            let [from, progress] = block.samples.as_slice() else {
+        "portrait" if block.points.len() == 10 => {
+            let [from, _, dx, dy, half] = block.samples.as_slice() else {
                 return None;
             };
             let mut shader = PORTRAIT
                 .with(|spec| ElementShader::new(spec))
-                .uniform_vec4([block.value, *from, if MOTION { *progress } else { 1. }, 0.]);
-            for hex in &block.palette {
-                shader = shader.uniform_color(ink(hex));
+                .uniform_vec4([block.value, *from, if MOTION { *half } else { 236. }, 0.]);
+            for (i, &[x, y, morph, rgb, settled]) in block.points.iter().enumerate() {
+                let layer = if MOTION {
+                    [x, y, morph, rgb]
+                } else {
+                    [i as f32 * dx, i as f32 * dy, 1., settled]
+                };
+                shader = shader.uniform_vec4(layer);
             }
             let command = block.command.clone()?;
             Some(

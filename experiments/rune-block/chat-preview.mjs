@@ -19,11 +19,13 @@ function observeRoom() {
 }
 
 // This short frame sequence only interpolates a committed presentation change.
-function interpolate(model, id, turn, frame) {
+function interpolate(model, id, turn, started) {
   const poses = new Map(model.poses);
-  poses.set(id, { turn, progress: frame / 25 });
-  const next = { type: 'portrait.frame', id, turn, frame: frame + 1 };
-  return [{ ...model, poses }, frame < 25 ? [tick(28, next)] : []];
+  const now = performance.now();
+  const progress = started === undefined ? 0 : Math.min(1, (now - started) / 1225);
+  poses.set(id, { turn, progress });
+  const next = { type: 'portrait.frame', id, turn, started: started ?? now };
+  return [{ ...model, poses }, progress < 1 ? [tick(20, next)] : []];
 }
 
 export function chatPreview(ctx, shift) {
@@ -37,7 +39,7 @@ export function chatPreview(ctx, shift) {
       if (event.type === 'resize') return [{ ...model, columns: event.columns, rows: event.rows }, []];
       if (event.type === 'portrait.frame') {
         if (model.poses?.get(event.id)?.turn !== event.turn) return [model, []];
-        return interpolate(model, event.id, event.turn, event.frame);
+        return interpolate(model, event.id, event.turn, event.started);
       }
       let id;
       if (event.type === 'mouse' && event.action === 'press' && event.button === 'left') {
@@ -51,7 +53,7 @@ export function chatPreview(ctx, shift) {
       if (event.type === 'key' && !event.ctrl && !event.alt && /^[1-9]$/u.test(event.key)) {
         id = model.room.participants.filter(p => p.role === 'agent')[Number(event.key) - 1]?.participant_id;
       }
-      if (id) return interpolate(model, id, shift(id, model.room.cut_id), 0);
+      if (id) return interpolate(model, id, shift(id, model.room.cut_id));
       if (event.type !== 'key' || event.ctrl || event.alt) return [model, []];
       const delta = event.key === 'left' ? -1 : event.key === 'right' ? 1 : 0;
       const index = model.room.cut_index + delta;
