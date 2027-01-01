@@ -6,7 +6,29 @@ import { join, resolve } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import { openEchoDraftEngine, type TickArtifactSink } from './echo-draft-engine.js';
 import type { DraftChanged } from './desk-engine.js';
-import type { Change, Collaboration, ProjectFile, ProjectState, ProjectTrace, Revision, Tick } from './project.js';
+import {
+  ProjectLifecycleError,
+  type Change,
+  type Collaboration,
+  type CommittedWarpAttachment,
+  type ProjectEchoLifecyclePort,
+  type ProjectFile,
+  type ProjectLifecycleState,
+  type ProjectState,
+  type ProjectTrace,
+  type Revision,
+  type Tick,
+  type VerifiedEchoHead,
+  type WarpAtomQuery,
+  type WarpAttachmentRequest,
+  type WarpClosureQuery,
+  type WarpClosureResult,
+  type WarpEdgeQuery,
+  type WarpEdgeRow,
+  type WarpProjectProjection,
+  type WarpReadScope,
+} from './project.js';
+import { RustProjectHostClient, type ProjectHostOptions } from './project-echo-host.js';
 import { object, TOOL_NAME } from './pure-tool-protocol.js';
 import { evaluateFiles, filePublication, transaction, type FileArtifact, type ReplacementGrant, type Transaction } from './project-files.js';
 import { GitContentStore } from './adapters/git-content-store.js';
@@ -160,7 +182,7 @@ export function inspectLineage(state: Pick<ProjectState, 'history' | 'ticks'>, r
 // speech receipt from a session whose UI has already closed.
 const pendingProjects = new Map<string, Promise<void>>();
 
-export class Project {
+export class Project implements ProjectEchoLifecyclePort {
   constructor(
     private readonly root: string,
     private readonly kit: string | undefined,
@@ -168,14 +190,112 @@ export class Project {
     private readonly emitTick?: TickArtifactSink,
     private readonly grant?: ReplacementGrant,
     private readonly content: ContentStore = new GitContentStore(root),
-  ) {}
+    options?: ProjectHostOptions,
+  ) {
+    this.echoHost = new RustProjectHostClient(this.root, this.name, options?.projectHostBin, () => {
+      if (this.lifecycle.status === 'ready') {
+        this.applyLifecycleState({ status: 'refused', error: {
+          code: 'Refused', message: 'Desk Project host exited without releasing its verified session.',
+        } });
+      }
+    });
+  }
 
   private cached: ProjectState | undefined;
   private host: ReturnType<typeof session> | undefined;
+  private readonly echoHost: RustProjectHostClient;
+  private lifecycle: ProjectLifecycleState = { status: 'unopened' };
+
+  lifecycleState(): ProjectLifecycleState {
+    return structuredClone(this.lifecycle);
+  }
+
+  open(): Promise<VerifiedEchoHead> {
+    return this.enqueueLifecycle(async () => {
+      if (this.lifecycle.status === 'refused') {
+        throw new ProjectLifecycleError('Refused', this.lifecycle.error.message);
+      }
+      return this.runEchoHost(async () => this.echoHost.open(state => this.applyLifecycleState(state)));
+    });
+  }
+
+  verify(): Promise<VerifiedEchoHead> {
+    return this.enqueueLifecycle(async () => {
+      this.requireReadyForEcho();
+      return this.runEchoHost(async () => this.echoHost.verify(state => this.applyLifecycleState(state)));
+    });
+  }
+
+  recover(): Promise<VerifiedEchoHead> {
+    return this.enqueueLifecycle(async () =>
+      this.runEchoHost(async () => this.echoHost.recover(state => this.applyLifecycleState(state))),
+    );
+  }
+
+  close(): Promise<void> {
+    return this.enqueueLifecycle(async () => {
+      await this.echoHost.close(state => this.applyLifecycleState(state));
+    });
+  }
+
+  attachWarpRevision(request: WarpAttachmentRequest): Promise<CommittedWarpAttachment> {
+    return this.enqueueLifecycle(async () => {
+      this.requireReadyForEcho();
+      const committed = await this.runEchoHost(async () =>
+        this.echoHost.attachAgentRevision(request, state => this.applyLifecycleState(state)),
+      );
+      this.emitTick?.({
+        commitId: committed.commitHash,
+        stateRootBefore: committed.stateRootBefore,
+        stateRootAfter: committed.stateRootAfter,
+        worldlineTickAfter: String(committed.worldlineTick),
+        posture: 'committed',
+      });
+      return committed;
+    });
+  }
+
+  readWarpProjection(): Promise<WarpProjectProjection> {
+    return this.enqueueLifecycle(async () => {
+      this.requireReadyForEcho();
+      const projection = await this.runEchoHost(async () =>
+        this.echoHost.projection(state => this.applyLifecycleState(state)),
+      );
+      return structuredClone(projection);
+    });
+  }
+
+  readWarpAtom(scope: WarpReadScope, query: WarpAtomQuery): Promise<Uint8Array> {
+    return this.enqueueLifecycle(async () => {
+      this.requireReadyForEcho();
+      return this.runEchoHost(async () =>
+        this.echoHost.readAtom(scope, query, state => this.applyLifecycleState(state)),
+      );
+    });
+  }
+
+  readWarpOutgoingEdges(scope: WarpReadScope, query: WarpEdgeQuery): Promise<readonly WarpEdgeRow[]> {
+    return this.enqueueLifecycle(async () => {
+      this.requireReadyForEcho();
+      return this.runEchoHost(async () =>
+        this.echoHost.outgoingEdges(scope, query, state => this.applyLifecycleState(state)),
+      );
+    });
+  }
+
+  readWarpClosure(scope: WarpReadScope, query: WarpClosureQuery): Promise<WarpClosureResult> {
+    return this.enqueueLifecycle(async () => {
+      this.requireReadyForEcho();
+      return this.runEchoHost(async () =>
+        this.echoHost.closure(scope, query, state => this.applyLifecycleState(state)),
+      );
+    });
+  }
 
   read() { return this.enqueue(); }
 
   inspect(revision: Revision): ProjectTrace {
+    this.assertNotRefused();
     const state = this.cached;
     if (!state) throw new Error('Refresh the project before inspecting.');
     return inspectLineage(state, revision);
@@ -199,10 +319,59 @@ export class Project {
     return output;
   }
 
+  private requireReadyForEcho(): void {
+    switch (this.lifecycle.status) {
+      case 'ready':
+        return;
+      case 'unopened':
+        throw new ProjectLifecycleError(
+          'NotReady',
+          'Project Echo worldline is not open and verified. Call open() before reading or writing WARP state.',
+        );
+      case 'refused':
+        throw new ProjectLifecycleError('Refused', this.lifecycle.error.message);
+      default: {
+        const exhaustive: never = this.lifecycle;
+        throw new ProjectLifecycleError('Refused', `Unexpected lifecycle state: ${String(exhaustive)}`);
+      }
+    }
+  }
+
+  private applyLifecycleState(next: ProjectLifecycleState): void {
+    // A failed recovery or closing an already refused handle cannot reopen legacy access.
+    if (this.lifecycle.status === 'refused' && next.status === 'unopened') return;
+    this.lifecycle = next;
+    if (next.status === 'refused') {
+      this.host?.close();
+      this.host = undefined;
+      this.cached = undefined;
+    }
+  }
+
+  private async runEchoHost<T>(operation: () => Promise<T>): Promise<T> {
+    try {
+      return await operation();
+    } catch (error) {
+      if (error instanceof ProjectLifecycleError
+          && (error.code === 'Refused' || error.code === 'ProtocolError' || error.code === 'HostIoError')) {
+        this.applyLifecycleState({
+          status: 'refused',
+          error: { code: 'Refused', message: error.message },
+        });
+        if (error.code !== 'Refused') await this.echoHost.terminateProcess();
+      }
+      throw error;
+    }
+  }
+
   private enqueue(next?: Pick<Event, 'actor' | 'change' | 'invocation'>, receive?: (rows: unknown[]) => void, artifact?: FileArtifact) {
+    return this.enqueueLifecycle(() => this.replay(next, receive, artifact));
+  }
+
+  private enqueueLifecycle<T>(operation: () => Promise<T>): Promise<T> {
     const path = resolve(this.root);
     const previous = pendingProjects.get(path) ?? Promise.resolve();
-    const result = previous.then(() => this.replay(next, receive, artifact));
+    const result = previous.then(operation);
     const release = () => {
       if (pendingProjects.get(path) === pending) pendingProjects.delete(path);
     };
@@ -211,7 +380,14 @@ export class Project {
     return result;
   }
 
+  private assertNotRefused(): void {
+    if (this.lifecycle.status === 'refused') {
+      throw new ProjectLifecycleError('Refused', this.lifecycle.error.message);
+    }
+  }
+
   private async replay(next?: Pick<Event, 'actor' | 'change' | 'invocation'>, receive?: (rows: unknown[]) => void, artifact?: FileArtifact) {
+    this.assertNotRefused();
     const state: ProjectState = this.cached ?? { name: this.name, files: [], history: [], ticks: [], activity: [] };
     try {
       await mkdir(this.root, { recursive: true, mode: 0o700 });
@@ -254,6 +430,7 @@ export class Project {
         if (change.action === 'files' ? stored && stored.admission !== admission : admission !== (change.action === 'activity' ? '' : gate)) {
           throw new Error('Project lawpack mismatch.');
         }
+        this.assertNotRefused();
         const file = projectEvent(state, event);
         if ((index - 1) % 128 === 0) {
           this.host?.close();
@@ -277,6 +454,7 @@ export class Project {
           const stage = await mkdtemp(join(this.root, '.pending-'));
           try {
             await writeFile(join(stage, 'tick.json'), JSON.stringify({ event, admission, tick }), { mode: 0o600 });
+            this.assertNotRefused();
             await rename(stage, folder);
             if (batch) receive?.(batch.references());
             this.emitTick?.(tick);
@@ -289,6 +467,7 @@ export class Project {
           ...(change.action === 'activity' && change.room ? { room: change.room } : {}),
         });
       }
+      this.assertNotRefused();
       this.cached = state;
       return structuredClone(state);
     } catch (error) {

@@ -36,8 +36,22 @@ Press `Ctrl+P` to toggle the Parley-vous Records panel next to the workspace. Yo
 
 See [receipts and history](../records/README.md) for the data behind the Records panel.
 
+## Project Echo WARP lifecycle
+
+Build the native bridge with `npm run build:project-host` from the repository root. The normal npm build and test commands also build it. Desk selects the newest debug or release binary in `CARGO_TARGET_DIR` (default `rust/project-host/target`). To pin a specific build, set `DESK_PROJECT_HOST_BIN` to its absolute path.
+
+Desk’s `Project` runtime binds agent-produced WARP attachments directly to Echo’s authoritative worldline WAL through the native `desk-project-host` bridge (`rust/project-host/`), with zero standalone `warp-receipts.jsonl` sidecar.
+
+- **Explicit lifecycle states (`unopened | ready | refused`):** Call `open()` to open and cryptographically verify Echo’s filesystem WAL (`.echo-warp-wal/`) before invoking `attachWarpRevision()`, `readWarpProjection()`, or read-only `echo.warp@1` / `echo.warp.atom@1` lawpack reads. Pre-open calls fail closed with `NotReady` instead of returning an empty tick-0 view.
+- **Corruption invalidation:** If `open()`, `verify()`, or any subsequent read or write detects corrupted Echo WAL or provenance history, the `Project` transitions to `refused`, clears all cached projection state, and blocks both reads and writes until explicit `recover()` succeeds against valid Echo history.
+- **Exclusive writer-head ownership:** Echo’s filesystem WAL holds an exclusive OS writer lease per project root. Competing handles or processes fail closed with `WriterHeadBusy` rather than interleaving conflicting commits.
+- **Teardown.** Always `await project.close()` in a `finally` block, including after an unsuccessful operation. The child process keeps Node running and holds the writer lease while ready. Closing a refused handle leaves it refused.
+- **Recovery.** Stop writers and preserve the damaged directory for diagnosis. Restore the complete `.echo-warp-wal/` from a verified backup containing the latest acknowledged commit. Keep the segments, writer epochs and `desk-verified-floor` together. The floor holds only the last verified tick and commit hash and cannot reconstruct the history. A missing or older commit fails verification. Do not truncate a segment to silence an error. After restoring the files, call `await project.recover()`, confirm the expected tick and state root, and close the handle. For an unexpected host exit with intact storage, try verified recovery directly.
+- **Separate stores.** `attachWarpRevision()` writes the native Echo WAL. The existing PureTools path still uses `std.files@1` and numbered `<root>/<n>/tick.json` files. Neither store automatically mirrors the other. To publish a snapshot explicitly, pass `warpAttachmentRequestForFile(file)` to `attachWarpRevision()` after opening the project. Back up both stores.
+- **Compatibility:** Existing `std.files@1` workflows (`read()`, `transact()`, `change()`) remain non-breaking while healthy and fail closed if the handle enters `refused`.
+
 ## Colophon
 
-Updated for group-chat workspace controls and drawer shortcuts on 2026-12-20. Agent-updated documentation; pending human editorial review.
+Updated the native build, storage and recovery instructions on 2027-01-01. Agent-updated documentation; pending human editorial review.
 
 [All Desk guides](../../README.md)

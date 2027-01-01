@@ -1,8 +1,24 @@
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import type { ProjectFile, ProjectState, Tick } from './project.js';
+import type { ProjectFile, ProjectState, Tick, WarpAttachmentRequest } from './project.js';
 import { object, RELEASE_HASH, TOOL_NAME } from './pure-tool-protocol.js';
+
+export function warpAttachmentRequestForFile(
+  file: Pick<ProjectFile, 'path' | 'revision' | 'author' | 'source'>,
+  mediaType = 'text/plain',
+  parentNodeId: string | null = null,
+): WarpAttachmentRequest {
+  return {
+    path: file.path,
+    revision: file.revision,
+    author: file.author,
+    mediaType,
+    payloadAtomKind: 'raw',
+    payload: file.source,
+    parentNodeId,
+  };
+}
 
 export interface FileArtifact {
   executable: string;

@@ -209,3 +209,38 @@ test('F9 and g browse a verified project cut without publishing or disclosing so
   assert.deepEqual(await project.read(), before);
   assert.deepEqual((await readdir(root)).sort(), ['1', '2']);
 });
+
+for (const operation of ['put', 'get']) {
+  test('refusal during CAS ' + operation + ' prevents publication and cache access', { timeout: 8000 }, async t => {
+    const root = await scratch(t);
+    const kit = await fileEvaluator(t);
+    const memory = new MemoryStore();
+    const { resolveProjectHostBinary } = await import('../dist/project-echo-host.js');
+    const wrapper = join(root, 'test-host');
+    await writeFile(wrapper, '#!/bin/sh\necho $$ > "$1/host.pid"\nexec "'+ resolveProjectHostBinary() + '" "$@"\n', { mode: 0o700 });
+    const change = { action: 'create', name: 'notes', source: 'draft' };
+    if (operation === 'get') {
+      await new Project(root, kit, 'desk', undefined, undefined, memory).change('ada', change);
+    }
+    const receipts = [];
+    const project = new Project(root, kit, 'desk', tick => receipts.push(tick), undefined, memory,
+      { projectHostBin: wrapper });
+    t.after(() => project.close());
+    await project.open();
+    const original = memory[operation].bind(memory);
+    memory[operation] = async input => {
+      process.kill(Number(await readFile(join(root, 'host.pid'), 'utf8')), 'SIGKILL');
+      const deadline = performance.now() + 2000;
+      while (project.lifecycleState().status === 'ready' && performance.now() < deadline) {
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      assert.equal(project.lifecycleState().status, 'refused');
+      return original(input);
+    };
+    const refused = err => err.code === 'Refused';
+    await assert.rejects(operation === 'put' ? project.change('ada', change) : project.read(), refused);
+    assert.throws(() => project.inspect({ name: 'notes', revision: 1 }), refused);
+    assert.deepEqual(receipts, []);
+    assert.equal((await readdir(root)).includes('1'), operation === 'get');
+  });
+}
