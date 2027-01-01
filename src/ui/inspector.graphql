@@ -1,0 +1,49 @@
+type DeskInspector @bijouBlock(id: "desk.inspector", component: "RevisionInspector")
+  @bijouTarget(kind: "bijou-terminal", cols: 64, rows: 13) {
+  heading: String!
+    @bijouText(id: "desk.inspector.heading", x: 2, y: 1)
+    @bijouI18n(key: "desk.inspector.heading", fallback: "REVISION HISTORY")
+    @bijouToken(fg: "semantic.inspector.accent")
+
+  path: String!
+    @bijouText(id: "desk.inspector.path", x: 2, y: 3)
+    @bijouBind(id: "desk.inspector.path.value", kind: "state", path: "path")
+    @bijouI18n(key: "desk.inspector.path", fallback: "")
+    @bijouToken(fg: "semantic.inspector.title")
+
+  detail: String!
+    @bijouText(id: "desk.inspector.detail", x: 2, y: 4)
+    @bijouBind(id: "desk.inspector.detail.value", kind: "state", path: "detail")
+    @bijouI18n(key: "desk.inspector.detail", fallback: "")
+    @bijouToken(fg: "semantic.inspector.muted")
+
+  commit: String!
+    @bijouText(id: "desk.inspector.commit", x: 2, y: 6)
+    @bijouBind(id: "desk.inspector.commit.value", kind: "state", path: "commit")
+    @bijouI18n(key: "desk.inspector.commit", fallback: "")
+    @bijouToken(fg: "semantic.inspector.body")
+
+  content: String!
+    @bijouText(id: "desk.inspector.content", x: 2, y: 7)
+    @bijouBind(id: "desk.inspector.content.value", kind: "state", path: "content")
+    @bijouI18n(key: "desk.inspector.content", fallback: "")
+    @bijouToken(fg: "semantic.inspector.body")
+
+  lineage: String!
+    @bijouText(id: "desk.inspector.lineage", x: 2, y: 9)
+    @bijouBind(id: "desk.inspector.lineage.value", kind: "state", path: "lineage")
+    @bijouI18n(key: "desk.inspector.lineage", fallback: "")
+    @bijouToken(fg: "semantic.inspector.accent")
+
+  parent: String!
+    @bijouText(id: "desk.inspector.parent", x: 2, y: 11)
+    @bijouAction(id: "inspect.parent", command: "inspect.parent", key: "[")
+    @bijouI18n(key: "desk.inspector.parent", fallback: "Older")
+    @bijouToken(fg: "semantic.inspector.button")
+
+  child: String!
+    @bijouText(id: "desk.inspector.child", x: 16, y: 11)
+    @bijouAction(id: "inspect.child", command: "inspect.child", key: "]")
+    @bijouI18n(key: "desk.inspector.child", fallback: "Newer")
+    @bijouToken(fg: "semantic.inspector.button")
+}

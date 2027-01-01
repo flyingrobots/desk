@@ -1,3 +1,5 @@
+import { workspaceShortcuts } from './shortcuts.js';
+import { button, key, type Mount } from './view.js';
 import {
   createSurface,
   mix,
@@ -61,7 +63,7 @@ function* draftUnits(draft: TextEntryDraft): Generator<string | null> {
 
 function layoutDraft(draft: TextEntryDraft, width: number, maxRows: number, reserveBar: boolean) {
   const lines: string[][] = [[]];
-  let cursor: { row: number; column: number } | undefined;
+  let cursor: { row: number; column: number; index: number; reserved: boolean } | undefined;
   let column = 0;
   function nextLine(): boolean {
     if (cursor !== undefined && lines.length === maxRows) return false;
@@ -78,7 +80,7 @@ function layoutDraft(draft: TextEntryDraft, width: number, maxRows: number, rese
   function append(unit: string | null, insertBar = false): boolean {
     const cells = unit === null ? Number(insertBar) : size(unit);
     if ((column + cells > width || (unit === null && column === width)) && !nextLine()) return false;
-    if (unit === null) cursor = { row: lines.length - 1, column };
+    if (unit === null) cursor = { row: lines.length - 1, column, index: lines.at(-1)?.length ?? 0, reserved: insertBar };
     if (unit !== null || insertBar) {
       lines.at(-1)?.push(unit === null ? ' ' : graphemeWidth(unit) > width ? '�' : unit);
     }
@@ -101,7 +103,7 @@ function layoutDraft(draft: TextEntryDraft, width: number, maxRows: number, rese
   }
 
   function finish() {
-    return { lines, cursor: cursor ?? { row: lines.length - 1, column: 0 } };
+    return { lines, cursor: cursor ?? { row: lines.length - 1, column: 0, index: 0, reserved: false } };
   }
 
   for (const unit of draftUnits(draft)) {
@@ -130,6 +132,7 @@ function isDraft(value: unknown): value is TextEntryDraft {
 }
 
 interface TextEntryConfig {
+  readonly mount?: Mount;
   readonly ctx: BijouContext;
   readonly columns: number;
   readonly rows: number;
@@ -160,6 +163,17 @@ export const textEntryBlock = defineBlock<TextEntryConfig, Surface>({
     const { lines, cursor } = layoutDraft(
       draft, width, Math.max(1, Math.min(MAX_COMPOSER_ROWS, rows - 2 * padding)), config.focused !== false && config.cursor.shape === 'bar',
     );
+    if (config.mount?.node) {
+      const m = config.mount.child('TextEntry');
+      const focused = config.focused !== false;
+      m.describe({ role: 'input', active: focused, box: [0, 0, columns, lines.length + 2 * padding] });
+      lines.forEach((line, i) => {
+        const value = i !== cursor.row || !focused ? line.join('')
+          : line.slice(0, cursor.index).join('') + '▏' + line.slice(cursor.index + Number(cursor.reserved)).join('');
+        m.child('DraftLine').describe({ role: 'text', box: [1, padding + i, columns - 2, 1], label: value });
+      });
+      if (columns >= 20 && !focused && !draft.before.length && !draft.after.length) button(m, [1, 0.4, 12, 1.7], workspaceShortcuts.compose.label, 'entry.open', key(workspaceShortcuts.compose.key));
+    }
     const field = ctx.surface('secondary');
     const accent = ctx.semantic('accent');
     const text = lines.map((line, index) =>

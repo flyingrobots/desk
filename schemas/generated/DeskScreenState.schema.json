@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://flyingrobots.dev/desk/schemas/DeskScreenState",
+  "title": "DeskScreenState",
+  "description": "One active or retained Desk screen.",
+  "type": "object",
+  "required": [
+    "id",
+    "screen"
+  ],
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "screen": {
+      "enum": [
+        "BOOT",
+        "TITLE",
+        "COSMOS"
+      ]
+    }
+  }
+}

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://flyingrobots.dev/desk/schemas/desk.engine.status/1.0.0",
   "type": "object",
-  "required": ["event", "engine", "_schema", "t", "seq", "run"],
+  "required": ["event", "engine", "_schema", "t", "seq", "run", "producer"],
   "properties": {
     "event": { "const": "result" },
     "engine": { "enum": ["rust-wasm", "echo-wasm"] },
@@ -17,7 +17,20 @@
     },
     "t": { "type": "integer", "minimum": 0 },
     "seq": { "type": "integer", "minimum": 0 },
-    "run": { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$" }
+    "run": { "type": "string", "minLength": 26, "maxLength": 26 },
+    "session": { "type": "string", "minLength": 1 },
+    "producer": {
+      "type": "object",
+      "required": ["tool", "v", "hostname"],
+      "properties": {
+        "tool": { "type": "string", "minLength": 1 },
+        "v": { "type": "string", "minLength": 1 },
+        "hostname": { "type": "string", "minLength": 1 },
+        "pid": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "instance": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": false
+    }
   },
   "additionalProperties": false
 }

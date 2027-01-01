@@ -1,0 +1,12 @@
+[
+  {"t":0.44,"key":"view.flip","wait_s":2},
+  {"t":2.06,"key":"welcome.enter","wait_s":2},
+  {"t":2.88,"key":"view.flip","wait_s":2},
+  {"t":4.52,"key":"view.flip","wait_s":2},
+  {"t":5.02,"type":"key","name":"v"},
+  {"t":6.25,"type":"key","name":"F9"},
+  {"t":6.99,"type":"key","name":"g"},
+  {"t":7.77,"key":"view.flip","wait_s":2},
+  {"t":9.25,"key":"inspect.parent","wait_s":2},
+  {"t":10.21,"key":"view.flip","wait_s":2}
+]

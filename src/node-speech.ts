@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, type ChildProcess } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -7,9 +7,27 @@ import { promisify } from 'node:util';
 import { addSpeechEcho, LEVEL_INTERVAL_MS, waveLevels } from './wave-levels.js';
 import { createKokoroSession } from './node-kokoro.js';
 import { speechChunks } from './speech-chunks.js';
-import type { Speech } from './speech.js';
+import type { PauseSpeech, Speech } from './speech.js';
 
 const execute = promisify(execFile);
+
+// Pause only the audio player. The model and synthesis worker stay live.
+function pausePlayer(child: ChildProcess, signal: AbortSignal, adjust?: (ms: number) => void): PauseSpeech {
+  return () => {
+    if (signal.aborted || child.exitCode !== null || child.signalCode !== null || !child.kill('SIGSTOP')) return;
+    const started = performance.now();
+    let paused = true;
+    const resume = (): void => {
+      if (!paused) return;
+      paused = false;
+      signal.removeEventListener('abort', resume);
+      adjust?.(performance.now() - started);
+      child.kill('SIGCONT');
+    };
+    signal.addEventListener('abort', resume, { once: true });
+    return resume;
+  };
+}
 
 async function findExecutable(name: string, candidates: string[] = []): Promise<string | undefined> {
   const directories = (process.env['PATH'] ?? '').split(delimiter).filter(Boolean);
@@ -49,8 +67,8 @@ export async function openSpeech(): Promise<Speech> {
   return {
     canInstallKokoro: uv !== undefined && player !== undefined && !engines.includes('Kokoro'),
     engines,
-    async warm(engine, signal) {
-      if (engine === 'Kokoro') await kokoroSession?.warm(signal);
+    async warm(engine, signal, voice) {
+      if (engine === 'Kokoro') await kokoroSession?.warm(signal, voice);
     },
     async speak(source, text, engine, signal, level, caption, configuredVoice) {
       const chunks = speechChunks(text);
@@ -58,7 +76,7 @@ export async function openSpeech(): Promise<Speech> {
         for (const [index, chunk] of chunks.entries()) {
           await withSpeechFile(chunk, async (input) => {
             const playback = execute(native, ['-f', input], { signal });
-            caption(chunk);
+            caption(chunk, pausePlayer(playback.child, signal));
             level(null, index / chunks.length);
             await playback;
             level(0, (index + 1) / chunks.length);
@@ -73,13 +91,19 @@ export async function openSpeech(): Promise<Speech> {
           const wave = addSpeechEcho(await readFile(output, { signal }));
           await writeFile(output, wave, { signal });
           const levels = waveLevels(wave);
-          const started = performance.now();
+          let started = performance.now();
+          let paused = false;
           let visible = false;
           const report = () => {
+            if (paused) return;
             const index = Math.floor((performance.now() - started) / LEVEL_INTERVAL_MS);
             const amplitude = levels[index] ?? 0;
             if (!visible && (amplitude > 0.01 || levels.length === 0)) {
-              caption(chunk);
+              caption(chunk, () => {
+                const resume = pausePlayer(playback.child, signal, ms => { started += ms; paused = false; })();
+                paused = resume !== undefined;
+                return resume;
+              });
               visible = true;
             }
             if (visible) level(levels.length === 0 ? null : amplitude, progress(Math.min(1, index / Math.max(1, levels.length - 1))));

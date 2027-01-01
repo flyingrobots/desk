@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "desk.exp.group_chat.summary/1.0.0",
+  "title": "headless worldline summary line",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "_schema",
+    "kind",
+    "worldline_id",
+    "label",
+    "cuts_count",
+    "tip_cut_id",
+    "tip_echo_tick",
+    "tip_root_hex",
+    "cold_replay_passed"
+  ],
+  "properties": {
+    "_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version"],
+      "properties": {
+        "id": { "const": "desk.exp.group_chat.summary" },
+        "version": { "const": "1.0.0" }
+      }
+    },
+    "kind": { "const": "worldline_summary" },
+    "worldline_id": { "type": "string" },
+    "label": { "type": "string" },
+    "cuts_count": { "type": "string" },
+    "tip_cut_id": { "type": "string" },
+    "tip_echo_tick": { "type": "string" },
+    "tip_root_hex": { "type": "string", "minLength": 64, "maxLength": 64 },
+    "cold_replay_passed": { "type": "boolean" }
+  }
+}

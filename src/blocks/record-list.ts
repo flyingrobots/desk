@@ -1,4 +1,5 @@
-import { clipToWidth, defineBlock, markdown, parseAnsiToSurface, stringToSurface, wrapToWidth, type BijouContext, type Surface } from '@flyingrobots/bijou';
+import { button, click, key, label, terminal, type Mount } from './view.js';
+import { stripAnsi, clipToWidth, defineBlock, markdown, parseAnsiToSurface, stringToSurface, wrapToWidth, type BijouContext, type Surface } from '@flyingrobots/bijou';
 import type { KeyMsg, MouseMsg } from '@flyingrobots/bijou-tui';
 export interface RecordCard {
   readonly key: string;
@@ -294,6 +295,7 @@ export function createRecordListBlock(labels: {
 
   const block = defineBlock<{
     ctx: BijouContext; panel: HistoryPanel; width: number; rows: number; focused: boolean;
+    mount: Mount; x: number; y: number; originX: number; originY: number;
   }, Surface>({
     metadata: {
       packageName: 'desk', blockName: 'RecordList', family: 'record-list', scale: 'panel', modes: ['interactive'],
@@ -305,13 +307,14 @@ export function createRecordListBlock(labels: {
       const { ctx, panel, width, rows, focused } = config;
       const title = slots?.['title'];
       if (typeof title !== 'string') throw new Error('RecordList requires a heading.');
-      return { output: render(ctx, panel, width, rows, focused, title) };
+      return { output: render(ctx, panel, width, rows, focused, title, config.mount.child('RecordList'), config.x, config.y, config.originX, config.originY) };
     },
   });
-  return (ctx: BijouContext, panel: HistoryPanel, width: number, rows: number, focused = true) =>
-    block.render({ config: { ctx, panel, width, rows, focused }, slots: { title: labels.title } }).output;
+  return (ctx: BijouContext, panel: HistoryPanel, width: number, rows: number, focused = true,
+    mount: Mount = terminal, x = 0, y = 0, originX = 0, originY = 0) =>
+    block.render({ config: { ctx, panel, width, rows, focused, mount, x, y, originX, originY }, slots: { title: labels.title } }).output;
 
-  function render(ctx: BijouContext, panel: HistoryPanel, width: number, rows: number, focused: boolean, title: string): Surface {
+  function render(ctx: BijouContext, panel: HistoryPanel, width: number, rows: number, focused: boolean, title: string, m: Mount, x: number, y: number, originX: number, originY: number): Surface {
     const screen = createWorkspaceSurface(ctx, width, rows);
     const primary = ctx.surface('primary');
     const secondary = ctx.surface('secondary');
@@ -335,11 +338,18 @@ export function createRecordListBlock(labels: {
     pool.length = Math.min(pool.length, Math.max(0, visibleCards(rows) - cards.size));
 
     if (width === 0 || rows === 0) return screen;
+    if (m.node) {
+      m.describe({ role: 'panel', active: focused, box: [x, y, width, rows] });
+      label(m, [1, 0.15, width - 11, 1.4], title, 'accent', true);
+      if (focused) button(m, [width - 10, 0.1, 9, 1.5], panel.detail ? 'Back' : 'Close', title + '.close', key('escape'));
+    }
     screen.fill({ char: '│', fg: ctx.semantic(focused ? 'accent' : 'muted').hex, bg: primary.bg }, 0, 0, 1, rows);
     paintLine(screen, title, 2, 0, focused
       ? { ...primary, hex: ctx.semantic('accent').hex } : primary);
     if (panel.detail !== undefined) {
       const detail = layoutMarkdownDetail(panel.detail, { ctx, width });
+      const detailView = m.child('RecordDetail');
+      if (m.node) label(detailView, [1, 1.6, width - 2, 1.4], safeText(detail.title));
       paintLine(screen, safeText(detail.title), 2, 1, primary);
       paintLine(screen, detail.markdown === undefined ? '↑/↓ Scroll  ←/→ Pan  Esc Back' : '↑/↓ Scroll  Esc Back', 2, 2, primary);
       const contentWidth = width - 5;
@@ -349,6 +359,8 @@ export function createRecordListBlock(labels: {
         const visible = detailRows(rows);
         const top = Math.max(0, Math.min(detail.top, detail.lines.length - visible));
         for (const [index, line] of detail.lines.slice(top, top + visible).entries()) {
+          if (m.node) label(detailView, [1, HEADER_ROWS + index, width - 2, 1],
+            detail.markdown === undefined ? historyJsonLine(line, detail.left, contentWidth) : stripAnsi(line.text));
           if (detail.markdown !== undefined) {
             paintMarkdownLine(screen, line.text, 3, HEADER_ROWS + 1 + index, contentWidth, secondary);
           } else {
@@ -361,12 +373,15 @@ export function createRecordListBlock(labels: {
       return screen;
     }
     const recordCount = snapshot?.status === 'ready' ? snapshot.records.length : 0;
+    if (m.node) label(m, [1, 1.6, width - 2, 1.2],
+      labels.list + (recordCount ? '   ' + (panel.selected + 1) + '/' + recordCount : ''), 'muted');
     paintLine(screen, recordCount ? `${labels.list}  ${panel.selected + 1}/${recordCount}` : labels.list, 2, 1, primary);
     paintLine(screen, `↑/↓ J/K ${labels.list}  ←/→ H/L Pan`, 2, 2, primary);
     if (records.length === 0) {
       const message = snapshot?.status === 'ready' ? labels.empty
         : snapshot?.status === 'missing' ? labels.missing
           : snapshot?.status === 'unavailable' ? labels.unavailable : labels.loading;
+      if (m.node) label(m, [1, HEADER_ROWS, width - 2, 1.4], message);
       paintLine(screen, message, 2, HEADER_ROWS, primary);
     }
 
@@ -375,6 +390,18 @@ export function createRecordListBlock(labels: {
       if (cardWidth < 1 || rows <= HEADER_ROWS) break;
       const selected = panel.offset + index === panel.selected;
       const pan = selected && record.format !== 'markdown' ? panel.pan : 0;
+      if (m.node) {
+        const top = HEADER_ROWS + index * CARD_STRIDE;
+        const item = m.child('RecordCard');
+        item.describe({ role: 'card', box: [1, top, width - 2, CARD_ROWS], active: focused && selected, identity: record.key });
+        const choose = click(originX + x + 2, originY + y + top);
+        button(item, [0.5, 0.15, cardWidth, 1.6], safeText(record.title), title + '.open.' + index,
+          [choose, key('enter')], focused && selected);
+        const size = Math.max(1, cardWidth - 2);
+        const lines = record.format === 'markdown' ? markdownLines(record.details, ctx, size).map(line => stripAnsi(line))
+          : ((pan ? '…' : '') + record.details.slice(pan, pan + size * 5)).split('\n').flatMap(l => wrapToWidth(safeText(l), size));
+        lines.slice(0, 3).forEach((line, i) => label(item, [1, 2 + i, size, 1], line));
+      }
       const cached = cards.get(record.key);
       const card = cached?.surface ?? pool.pop() ?? createWorkspaceSurface(ctx, cardWidth, CARD_ROWS);
       if (cached?.record.details !== record.details || cached.pan !== pan) {

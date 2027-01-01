@@ -1,18 +1,27 @@
+import { describeRoom, type LedgerLine, type RoomFact } from './room-ledger.js';
+import { roomLedger } from './ui/room-ledger.js';
+import { workspaceShortcuts } from './blocks/shortcuts.js';
+import { component, terminal, type Mount } from './blocks/view.js';
+import { debugPalette, launchpad } from './blocks/shell.js';
+import { fpsMeter, microphone, notifications, sendMode } from './blocks/status.js';
+import { ConversationSpeech } from './interjection.js';
 import { ProjectEditor, type OpenEditor, type EditorEvent } from './ui/project-editor.js';
 import type { Collaboration, ProjectState } from './project.js';
-import { avatarButtons, drawProject, initialProject, paintButtons, projectRows, type ProjectPanel } from './ui/project-drawer.js';
+import { avatarButtons, drawProjectBlock, initialProject, paintButtonsBlock, projectRows, type ProjectPanel } from './ui/project-drawer.js';
 import { isToolCommand, TOOL_HELP } from './pure-tool-protocol.js';
 import type { ReadPaste } from './ui/terminal-keys.js';
-import { plainSpeech } from './agent-reply.js';
+import { signReply } from './agent-persona.js';
+import { previewReply, SentenceQueue } from './agent-reply.js';
 import { createRecordListBlock, type RecordSnapshot } from './blocks/record-list.js';
-import { chatDrawerSize, paintChatControl } from './ui/chat-drawer.js';
+import { chatDrawerSize, paintChatControlBlock } from './ui/chat-drawer.js';
 import { agentColor } from './ui/agent-colors.js';
 import { REACTION_SECONDS } from './ui/agent-faces.js';
 import type { Speech } from './speech.js';
-import { sanitizePlainTerminalText, stringToSurface, type BijouContext } from '@flyingrobots/bijou';
+import { insertSpeech, resolveSpokenAddress, microphoneLabel, type Dictation, type DictationEvent, type Progress } from './dictation.js';
+import { sanitizePlainTerminalText, type Surface, type BijouContext } from '@flyingrobots/bijou';
 import {
   createInputStack, createNotificationState, isKeyMsg, isMouseMsg, isPulseMsg, isResizeMsg,
-  notificationsNeedTick, pushNotification, quit, renderNotificationStack, tickNotifications,
+  notificationsNeedTick, pushNotification, quit, tickNotifications,
   type App, type Cmd, type CommandPaletteState, type KeyMsg, type NotificationState,
 } from '@flyingrobots/bijou-tui';
 import {
@@ -20,45 +29,48 @@ import {
   type AgentEvent, type AgentProfile, type AgentRun, type Agents,
 } from './agents.js';
 import {
-  createSeededRandom, GroupChatRoom, normalizeHumanInput, VirtualScheduler,
+  GroupChatRoom, normalizeHumanInput, VirtualScheduler,
   type GeneratedReply, type RoomAgentPort, type RoomMessage,
 } from './group-chat.js';
 import type { AmbientPort } from './node-ambient.js';
 import { parseStudioActions, type StudioAction } from './studio-bridge.js';
-import { drawAgentOutput, scrollAgentOutput } from './ui/agent-output.js';
+import { drawAgentOutputBlock, scrollAgentOutput } from './ui/agent-output.js';
 import { editDraft } from './blocks/text-entry.js';
+import { defaultTyping, typingSounds, type TypingPort } from './typing.js';
 import type { HistorySnapshot, ReadHistory } from './parley-history.js';
 import type { DeskEngine, DraftChanged, PromptSubmitted } from './desk-engine.js';
 import { createWorkspaceSurface, lowerWorkspace, splitDraft } from './ui/bijou-workspace.js';
-import { drawDebugPalette, openDebugPalette, updateDebugPalette, type DeskView } from './ui/debug-palette.js';
-import { drawThemePlayground, scrollThemePlayground } from './ui/theme-playground.js';
+import { openDebugPalette, updateDebugPalette, type DeskView } from './ui/debug-palette.js';
+import { drawThemePlaygroundBlock, scrollThemePlayground } from './ui/theme-playground.js';
 import {
-  controls, mixerLayout, studioBodyLayout, drawSynthStudioDrawer, initialSynthStudio, slideSynthStudio, type SynthStudioState,
+  controls, mixerLayout, studioBodyLayout, drawSynthStudioDrawerBlock, initialSynthStudio, slideSynthStudio, type SynthStudioState,
 } from './ui/synth-studio-drawer.js';
 import {
   createHistoryRenderer, historyKey, historyMouse, historyWidths, initialHistoryPanel, resizeHistory,
   slideHistory, updateHistory, type HistoryPanel,
 } from './ui/history-panel.js';
-import { drawMeshFlyby } from './ui/bunny-flyby.js';
-import { drawPromptFlash, PROMPT_FLASH_SECONDS, readingSeconds } from './ui/prompt-flash.js';
+import { drawMeshFlybyBlock } from './ui/bunny-flyby.js';
+import { drawPromptFlashBlock, PROMPT_FLASH_SECONDS, readingSeconds } from './ui/prompt-flash.js';
 import {
-  drawSettings, initialSettings, moveSettings, selectSettingsRow, settingsContext,
+  drawSettingsBlock, initialSettings, moveSettings, selectSettingsRow, settingsContext,
   selectedSetting, settingsKey, settingsWidths, slideSettings, type SettingsPanel,
 } from './ui/settings.js';
 import { drawerProgress, drawerVisibleWidth } from './ui/drawer-motion.js';
-import { arrivingKnotDistance, drawKittenStage, drawKnotPair, KNOT_ARRIVAL_SECONDS, knotPairInset, type BrailleMesh } from './ui/torus-knot.js';
-import { paintStarfield, STARFIELD_FRAME_SECONDS } from './ui/starfield.js';
+import { arrivingKnotDistance, drawKittenStageBlock, drawKnotPairBlock, KNOT_ARRIVAL_SECONDS, knotPairInset, type BrailleMesh } from './ui/torus-knot.js';
+import { paintStarfieldBlock, STARFIELD_FRAME_SECONDS } from './ui/starfield.js';
 import { cycleView, dismissView, focusView, initialViewFocus, type ViewFocus } from './ui/view-focus.js';
 
 const SPEECH_START_IMPULSE = 12;
 
 type SpeechEvent =
+  | { type: 'speech.aside'; id: number; line?: { speaker: string; text: string } }
   | { type: 'speech.caption'; id: number; text: string }
   | { type: 'speech.level'; id: number; level: number | null; progress?: number | undefined }
   | { type: 'speech.done'; id: number; error?: string }
   | { type: 'speech.setup'; service?: Speech };
 
 type FloorEvent =
+  | { type: 'floor.ledger'; lines: readonly LedgerLine[] }
   | { readonly type: 'floor.typing'; readonly epoch: number; readonly id: string; readonly typing: boolean }
   | { readonly type: 'floor.agent.started'; readonly epoch: number; readonly id: string }
   | { readonly type: 'floor.agent.output'; readonly epoch: number; readonly id: string; readonly event: Extract<AgentEvent, { type: 'agent.output' }> }
@@ -66,7 +78,11 @@ type FloorEvent =
   | { readonly type: 'floor.bid.failures'; readonly epoch: number; readonly failures: readonly { readonly id: string; readonly error: string }[] };
 
 type Message =
+  | { type: 'dictation'; id: number; event: DictationEvent }
   | EditorEvent
+  | { type: 'cosmos.suspend' }
+  | { type: 'cosmos.resume' }
+  | { type: 'cosmos.background_tick'; readonly dt: number }
   | { type: 'studio.track_ended'; error?: string | undefined; restoreAmbient?: boolean | undefined; restoreTrackName?: string | undefined }
   | { type: 'studio.ambient_ended'; error: string }
   | { type: 'project.snapshot'; saving?: boolean; state?: ProjectState; error?: string }
@@ -82,6 +98,11 @@ type Message =
 type InputAction = KeyMsg | 'open-editor' | 'close-editor' | 'studio' | 'jim';
 
 interface Model {
+  ledger: readonly LedgerLine[];
+  autoSend: boolean;
+  pendingSend?: { text: string; remainingMs: number } | undefined;
+  reviewDraft?: boolean;
+  mic?: Progress | undefined;
   columns: number;
   rows: number;
   text: string;
@@ -91,6 +112,7 @@ interface Model {
   settings: SettingsPanel;
   project: ProjectPanel;
   fps?: number | undefined;
+  aside?: { id: number; speaker: string; text: string } | undefined;
   agentRun?: AgentRun | undefined;
   typingAgent?: string | undefined;
   agentOffset: number;
@@ -148,10 +170,10 @@ function latestHumanBurst(history: readonly RoomMessage[]): RoomMessage[] {
   return burst;
 }
 
-export function createDeskApp(
+export function createCosmosRuntime(
   ctx: BijouContext, engine: DeskEngine, readHistory: ReadHistory = async () => ({ status: 'missing' }),
-  agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0, readChat: () => Promise<RecordSnapshot> = async () => ({ status: 'missing' }), readPaste?: ReadPaste, ambient?: AmbientPort, openJim?: OpenEditor,
-): App<Model, Message> {
+  agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0, readChat: () => Promise<RecordSnapshot> = async () => ({ status: 'missing' }), readPaste?: ReadPaste, ambient?: AmbientPort, openJim?: OpenEditor, typingPort?: TypingPort, dictation?: Dictation,
+): App<Model, Message> & { renderBlocks(m: Mount, model: Model): Surface } {
   let editor: ProjectEditor | undefined;
   let beforeJim = initialViewFocus.active;
   const renderWorkspace = lowerWorkspace();
@@ -161,13 +183,79 @@ export function createDeskApp(
   let pendingStarTime = 0;
   let speechService = speech;
   let speechLifetime = new AbortController();
+  let audioSuspended = false;
   let activeToolGeneration = 0;
   let nextSpeechId = 0;
+  let rawReply = '';
+  let narration: SentenceQueue | undefined;
+
+  let activeVoice: { speaker: string; id: number; turn?: string | undefined } | undefined;
+  function interruptSpeech(): void {
+    if (activeVoice) {
+      noteRoom({ kind: 'interrupted', id: activeVoice.speaker }, activeVoice.turn);
+      activeVoice = undefined;
+    }
+    speechLifetime.abort();
+    speechLifetime = new AbortController();
+  }
+
+  let nextInterjection = 0;
+  function startNarration(model: Model, speaker: string, tool = false): SentenceQueue | undefined {
+    const engine = model.settings.speechEngine;
+    const service = speechService;
+    if (model.mic || audioSuspended || !engine || !service) return undefined;
+    const id = ++nextSpeechId;
+    const signal = speechLifetime.signal;
+    const voice = agents?.profiles.find(profile => profile.id === speaker)?.voice;
+    const mode = model.settings.dynamics;
+    const turn = currentBurstTurnId;
+    activeVoice = { speaker, id, turn };
+    const live = !tool && agents?.interject && mode && mode !== 'Polite' ? new ConversationSpeech({
+      mode, speaker, signal, listen: agents.interject,
+      topic: activeBurstMessages.map(entry => entry.text).join(' ').slice(-600),
+      listeners: agents.profiles.map(profile => ({
+        profile: configuredAgent(profile, model.settings),
+        tendency: model.settings.tendencies?.get(profile.id) ?? 'Normal',
+      })),
+      eligible: () => !signal.aborted && currentSettings.dynamics === mode && roomScheduler.now() >= nextInterjection,
+      async contribute(profile, line) {
+        nextInterjection = roomScheduler.now() + (mode === 'Natural' ? 12000 : 4000);
+        try {
+          await service.speak('desk-' + profile.id, line.text, engine, signal,
+            level => roomEmit?.({ type: 'speech.level', id, level }),
+            () => {
+              if (!signal.aborted) roomEmit?.({ type: 'speech.aside', id, line: { speaker: profile.id, text: line.text } });
+            }, profile.voice);
+          if (turn && !signal.aborted) {
+            const text = '[Interjected during ' + speaker + '’s reply] ' + line.text;
+            void agents.recordInterjection?.(turn, profile.id, text).catch(() => undefined);
+          }
+        } finally {
+          roomEmit?.({ type: 'speech.aside', id });
+        }
+      },
+    }) : undefined;
+    let firstSentence = true;
+    return new SentenceQueue(id, signal, (text, fraction) => {
+      if (firstSentence) {
+        firstSentence = false;
+        noteRoom({ kind: 'synthesis', id: speaker }, turn);
+      }
+      const play = (part: string, caption: Parameters<Speech['speak']>[5]) => service.speak(
+        'desk-' + speaker, part, engine, signal,
+        (level, progress) => roomEmit?.({ type: 'speech.level', id, level, progress: progress === undefined ? undefined : fraction(progress) }),
+        caption, voice,
+      );
+      const caption = (words: string): void => roomEmit?.({ type: 'speech.caption', id, text: words });
+      return live ? live.speak(text, play, caption) : play(text, caption);
+    });
+  }
   let activeToolAgent: ReturnType<Agents['start']> | undefined;
   const buttonAgents = agents?.profiles.length ? agents.profiles.slice(0, 3).map((p) => p.id) : undefined;
 
+  const sounds = typingPort && typingSounds(typingPort);
+  let recordingId = 0;
   const roomScheduler = new VirtualScheduler();
-  const roomRandom = createSeededRandom(bunnySeed);
   let roomEmit: ((msg: Message) => void) | undefined;
   let inUpdate = false;
   const emitFromRoom = (msg: Message): void => {
@@ -243,6 +331,7 @@ export function createDeskApp(
         }
         let settled = false;
         let startedReturned = false;
+        let awaitingOutput = true;
         let deferredResult: GeneratedReply | null | undefined;
         let deferredEndedEvent: Extract<AgentEvent, { type: 'agent.ended' }> | undefined;
         let handle: ReturnType<Agents['start']> | undefined;
@@ -275,6 +364,10 @@ export function createDeskApp(
                 return;
               }
               if (event.type === 'agent.output') {
+                if (awaitingOutput && !event.toolProgress && event.text.trim()) {
+                  awaitingOutput = false;
+                  noteRoom({ kind: 'firstOutput', id: profile.id }, currentBurstTurnId);
+                }
                 emitFromRoom({ type: 'floor.agent.output', epoch: expectedEpoch, id: profile.id, event });
                 return;
               }
@@ -350,13 +443,38 @@ export function createDeskApp(
     },
   }));
 
+  async function recordRoom(fact: RoomFact, turn: Promise<string | undefined>) {
+    const turnId = await turn;
+    const committed = agents?.recordRoom ? await agents.recordRoom(fact, turnId) : fact;
+    roomEmit?.({ type: 'floor.ledger', lines: describeRoom(committed) });
+    return committed;
+  }
+
+  // A new submission replaces pendingTurnChain before it cancels the old round.
+  let evaluatingTurn = pendingTurnChain;
+  function noteRoom(fact: RoomFact, turn?: string): void {
+    if (!roomEmit) return;
+    const chain = fact.kind === 'cancel' ? evaluatingTurn : pendingTurnChain;
+    void recordRoom(fact, turn ? Promise.resolve(turn) : chain).catch(() => {
+      roomEmit?.({ type: 'floor.ledger', lines: [{ text: 'Ledger write failed', tone: 'error' }] });
+    });
+  }
+
   const room = new GroupChatRoom({
     agents: () => roomAgents,
     scheduler: roomScheduler,
-    random: roomRandom,
     callbacks: {
-      onEvaluationStarted() {
-        // Keep burstWindowOpen open through bidding and typing jitter so rapid human follow-ups bundle cleanly.
+      onEvaluationStarted() { evaluatingTurn = pendingTurnChain; },
+      onActivity: noteRoom,
+      onDecision(decision) {
+        if (!agents?.recordRoom) {
+          noteRoom(decision);
+          return;
+        }
+        return recordRoom(decision, pendingTurnChain).then(committed => {
+          if (committed.kind !== 'decision') throw new Error('Wrong floor receipt.');
+          return committed;
+        });
       },
       onRoundSettled() {
         resetBurstState();
@@ -409,8 +527,7 @@ export function createDeskApp(
     room.stop();
     resetBurstState();
     presentedReplies.clear();
-    speechLifetime.abort();
-    speechLifetime = new AbortController();
+    interruptSpeech();
     return [{
       ...model,
       typingAgent: undefined,
@@ -513,11 +630,13 @@ export function createDeskApp(
     }
     let studio = model.studio;
     if (settings.ambientMusic !== model.settings.ambientMusic) {
-      if (settings.ambientMusic) {
-        ambient?.start();
-        if (studio.mix) ambient?.setParams(studio.mix);
-      } else {
-        ambient?.stop();
+      if (!audioSuspended) {
+        if (settings.ambientMusic) {
+          ambient?.start();
+          if (studio.mix) ambient?.setParams(studio.mix);
+        } else {
+          ambient?.stop();
+        }
       }
       if (studio.customTrackPlaying) {
         studio = clearCustomTrack(studio);
@@ -552,7 +671,7 @@ export function createDeskApp(
   input.push({
     handle(msg) {
       if (msg.ctrl || msg.alt || msg.shift) return undefined;
-      if (msg.key === 'i') return 'open-editor';
+      if (msg.key === workspaceShortcuts.compose.key) return 'open-editor';
       return undefined;
     },
   }, { name: 'workspace' });
@@ -575,9 +694,24 @@ export function createDeskApp(
     }, commands];
   }
 
+  function conversational(model: Model, text: string): boolean {
+    if (!model.autoSend || model.reviewDraft || model.project.compose || model.project.saving
+      || model.view !== 'workspace' || model.focus.active !== 'main' || model.editorLayer === undefined
+      || (model.agentRun?.tool && model.agentRun.running) || /[\r\n]/u.test(text)) return false;
+    const normalized = normalizeHumanInput(text, agents?.profiles.map(p => p.id) ?? []);
+    return !normalized.unknownPrefix && !!normalized.prompt.trim() && !normalized.prompt.trimStart().startsWith('/')
+      && !routePrompt(text, undefined, agents?.profiles).prompt.trimStart().startsWith('/');
+  }
+
+  function sendOnPause(model: Model, text: string): [Model, Cmd<Message>[]] {
+    const [sent, commands] = submitPrompt({ ...model, pendingSend: undefined }, text, true);
+    return [openEditor({ ...sent, cursor: 0 }), commands];
+  }
+
   function submitPrompt(model: Model, text: string, clearDraft: boolean): [Model, Cmd<Message>[]] {
+    model = { ...model, pendingSend: undefined, reviewDraft: false };
     currentSettings = model.settings;
-    const { id: prefix, prompt: routedPrompt } = routePrompt(text, undefined);
+    const { id: prefix, prompt: routedPrompt } = routePrompt(text, undefined, agents?.profiles);
     if (prefix === undefined && routedPrompt.trim() === '/tools') return openTools(model, clearDraft);
 
     if (isToolCommand(routedPrompt)) {
@@ -596,8 +730,7 @@ export function createDeskApp(
       resetBurstState();
       presentedReplies.clear();
       if (model.flash?.speechId !== undefined) {
-        speechLifetime.abort();
-        speechLifetime = new AbortController();
+        interruptSpeech();
       }
       if (clearDraft && model.editorLayer !== undefined) input.remove(model.editorLayer);
       const launch: Cmd<Message> = (emit) => {
@@ -627,7 +760,8 @@ export function createDeskApp(
     }
 
     const profileIds = agents?.profiles.map((candidate) => candidate.id) ?? [];
-    const normalized = normalizeHumanInput(text, profileIds);
+    const previous = room.history.findLast(entry => !entry.sender.isHuman)?.sender.id;
+    const normalized = normalizeHumanInput(text, profileIds, previous);
     if (normalized.unknownPrefix !== undefined) {
       return [{ ...model, view: 'agent-output', agentNotice: `Unknown agent: @${normalized.unknownPrefix}` }, []];
     }
@@ -653,14 +787,13 @@ export function createDeskApp(
       }]];
     }
 
-    // Group chat human turn: immediately interrupt active TTS/bidding/typing/generation and bundle within debounce window.
+    // A new submission interrupts any in-flight turn.
     if (clearDraft && model.editorLayer !== undefined) input.remove(model.editorLayer);
     activeToolGeneration += 1;
     activeToolAgent?.dispose();
     activeToolAgent = undefined;
-    if (model.flash?.speechId !== undefined) {
-      speechLifetime.abort();
-      speechLifetime = new AbortController();
+    if (model.flash?.speechId !== undefined || narration) {
+      interruptSpeech();
     }
 
     const cmd: Cmd<Message> = () => {
@@ -745,18 +878,20 @@ export function createDeskApp(
       duration: readingSeconds(response),
     } : undefined;
     const engineName = model.settings.speechEngine;
-    const service = speechService;
-    const speechId = ++nextSpeechId;
+    const stream = toolRun ? undefined : narration;
+    if (!toolRun) narration = undefined;
+    const queue = flash && (stream ?? startNarration(model, speakerId, toolRun));
+    const speechId = queue?.id;
     const commands: Cmd<Message>[] = [];
-    if (flash !== undefined && engineName !== undefined && service !== undefined) {
+    const speechCmdLaunched = queue !== undefined && !queue.signal.aborted;
+    if (speechCmdLaunched) {
       commands.push((emit) => {
-        void service.speak(`desk-${speakerId}`, plainSpeech(msg.spoken ?? response), engineName, speechLifetime.signal,
-          (level, progress) => emit({ type: 'speech.level', id: speechId, level, progress }),
-          (text) => emit({ type: 'speech.caption', id: speechId, text }),
-          agents?.profiles.find((profile) => profile.id === speakerId)?.voice,
-        ).then(
-          () => emit({ type: 'speech.done', id: speechId }),
-          () => emit({ type: 'speech.done', id: speechId, error: `${engineName} playback failed · F2 to change voice` }),
+        void queue.finish(response, msg.spoken).then(
+          () => { if (!queue.signal.aborted) emit({ type: 'speech.done', id: queue.id }); },
+          () => {
+            if (!queue.signal.aborted) emit({ type: 'speech.done', id: queue.id,
+              error: `${engineName} playback failed · ${workspaceShortcuts.settings.hint} to change voice` });
+          },
         );
         return undefined;
       });
@@ -775,24 +910,26 @@ export function createDeskApp(
       switch (action.type) {
         case 'synth.stop':
           pendingTrack = undefined;
-          ambient?.stopTrack?.();
+          if (!audioSuspended) ambient?.stopTrack?.();
           if (nextStudio.customTrackPlaying) nextStudio = clearCustomTrack(nextStudio);
           break;
         case 'ambient.stop':
           pendingTrack = undefined;
-          ambient?.stop();
+          if (!audioSuspended) ambient?.stop();
           if (nextSettings.ambientMusic !== undefined) nextSettings = { ...nextSettings, ambientMusic: false };
           if (nextStudio.customTrackPlaying) nextStudio = clearCustomTrack(nextStudio);
           break;
         case 'ambient.start':
           pendingTrack = undefined;
-          ambient?.start();
-          if (nextStudio.mix) ambient?.setParams(nextStudio.mix);
+          if (!audioSuspended) {
+            ambient?.start();
+            if (nextStudio.mix) ambient?.setParams(nextStudio.mix);
+          }
           if (nextSettings.ambientMusic !== undefined) nextSettings = { ...nextSettings, ambientMusic: true };
           if (nextStudio.customTrackPlaying) nextStudio = clearCustomTrack(nextStudio);
           break;
         case 'ambient.set':
-          ambient?.setParams(action.params);
+          if (!audioSuspended) ambient?.setParams(action.params);
           nextStudio = { ...nextStudio, mix: { ...nextStudio.mix, ...action.params } };
           break;
         case 'studio.enter':
@@ -827,7 +964,7 @@ export function createDeskApp(
         }
       }
     }
-    if (pendingTrack) {
+    if (pendingTrack && !audioSuspended) {
       const { action: { track }, overrideTrackName, overrideVisible } = pendingTrack;
       const previousAmbient = nextSettings.ambientMusic;
       const previousTrackName = nextStudio.spec.activeTrackName;
@@ -893,14 +1030,19 @@ export function createDeskApp(
       placement: 'UPPER_RIGHT',
     }, model.notificationTime);
     const view = msg.error !== undefined && !model.project.open && model.view === 'workspace' ? 'agent-output' : model.view;
-    const speechCmdLaunched = flash !== undefined && engineName !== undefined && service !== undefined;
     return [{
       ...model, view, settings: nextSettings, studio: nextStudio, notifications,
       focus: !nextStudio.spec.visible ? dismissView(model.focus, 'studio')
         : !model.studio.spec.visible && model.focus.active === 'main' && model.editorLayer === undefined && view === 'workspace'
           ? focusView(model.focus, 'studio') : model.focus,
       project: { ...model.project, streams },
-      flash: flash === undefined ? model.flash : { ...flash, ...(speechCmdLaunched ? { speechId, voice: engineName } : {}) },
+      flash: flash === undefined ? model.flash : {
+        ...flash,
+        ...(speechCmdLaunched && speechId !== undefined && engineName ? {
+          speechId, voice: engineName,
+          ...(stream && model.flash?.caption ? { caption: model.flash.caption } : {}),
+        } : {}),
+      },
       reactionAge: toolRun || msg.error !== undefined || (flash !== undefined && !speechCmdLaunched) ? 0 : undefined,
       agentRun: {
         id: speakerId,
@@ -912,24 +1054,225 @@ export function createDeskApp(
     }, commands];
   }
 
+  function advanceRoomClock(
+    model: Model,
+    dt: number,
+    commands: Cmd<Message>[],
+    onlyWhenActive: boolean,
+  ): Model {
+    let next = model;
+    let flashExpireSplitMs: { readonly beforeMs: number; readonly afterMs: number } | undefined;
+    if (model.flash !== undefined) {
+      const duration = model.flash.duration ?? PROMPT_FLASH_SECONDS;
+      const age = model.flash.age + dt;
+      const expires = model.flash.speechId === undefined && age >= duration;
+      if (expires && model.flash.reply === true) {
+        const beforeMs = Math.max(0, (duration - model.flash.age) * 1000);
+        const totalMs = Math.max(0, dt * 1000);
+        flashExpireSplitMs = { beforeMs, afterMs: Math.max(0, totalMs - beforeMs) };
+      }
+      next = { ...next, flash: expires ? undefined : { ...model.flash, age } };
+    }
+    const dtMs = Math.max(0, dt * 1000);
+    if (flashExpireSplitMs !== undefined) {
+      const { beforeMs, afterMs } = flashExpireSplitMs;
+      commands.push(async () => {
+        if (beforeMs > 0) await roomScheduler.advance(beforeMs);
+        room.setBotDebounceHold(false);
+        if (afterMs > 0) await roomScheduler.advance(afterMs);
+        return undefined;
+      });
+    } else if (
+      roomScheduler.hasPendingTimers()
+      || room.isBotDebounceHeld()
+      || (!onlyWhenActive && dtMs > 0)
+    ) {
+      const releaseHold = next.flash?.reply !== true && room.isBotDebounceHeld();
+      commands.push(async () => {
+        if (releaseHold) room.setBotDebounceHold(false);
+        if (dtMs > 0 || roomScheduler.hasPendingTimers()) await roomScheduler.advance(dtMs);
+        return undefined;
+      });
+    }
+    return next;
+  }
+
+  const renderBlocks = component('Cosmos', 'workspace', 'Compose the live workspace, drawers and status overlays.',
+    (frame, model: Model) => {
+      if (editor && model.focus.active === 'jim') return editor.draw(activeContext, model.columns, model.rows, frame);
+      if (model.fps !== undefined) renderedFrames += 1;
+      const { columns, rows, text, cursor, editorLayer } = model;
+      const layout = drawerLayout(columns, model.settings, model.history, model.project);
+      const voice = model.flash?.voice;
+      const idleAudio = model.settings.speechEngine || !model.settings.speechEngines ? undefined
+        : model.settings.speechEngines.length ? `Speech off · ${workspaceShortcuts.settings.hint}` : `Speech unavailable · ${workspaceShortcuts.settings.hint}`;
+      const audio = voice === undefined ? model.settings.speechStatus ?? idleAudio
+        : `${voice} · ${model.flash?.caption === undefined ? 'Preparing' : 'Speaking'}`;
+      const area = frame.child('Workspace');
+      area.describe({ box: [layout.inset, 0, layout.workspace, rows] });
+      const workspace = model.view === 'theme-playground'
+        ? drawThemePlaygroundBlock(area, activeContext, layout.workspace, rows, model.themeScroll)
+        : model.view === 'agent-output'
+          ? drawAgentOutputBlock(area, activeContext, layout.workspace, rows, model.agentRun, model.agentOffset,
+            model.agentNotice ?? audio, model.agentTurn, model.reactionAge)
+          : createWorkspaceSurface(activeContext, layout.workspace, rows);
+      const aside = model.aside?.id === model.flash?.speechId ? model.aside : undefined;
+      if (model.view === 'workspace') {
+        const stage = area.child('Stage');
+        paintStarfieldBlock(stage, activeContext, workspace, model.starTime, bunnySeed);
+        drawMeshFlybyBlock(stage, activeContext, workspace, model.starTime, flybys, bunnySeed);
+        const knot = model.settings.knot;
+        const agent = model.agentRun;
+        const flash = model.flash;
+        const preparing = flash?.speechId !== undefined && flash.caption === undefined;
+        const status = {
+          turn: model.agentTurn,
+          reactionAge: model.reactionAge,
+          replying: flash?.reply ? agent?.id : undefined,
+          preparing: preparing ? agent?.id : undefined,
+          typing: model.typingAgent,
+          working: agent?.running && agent.tool !== undefined ? agent.id : undefined,
+          speaking: model.speechLevel === undefined ? undefined : aside?.speaker ?? agent?.id,
+          level: model.speechLevel === null ? 0.58 + 0.34 * Math.sin(model.starTime * 13) : model.speechLevel ?? 0,
+        };
+        const knotPose = {
+          ...knot, distance: arrivingKnotDistance(knot.distance, model.knotArrivalTime),
+        };
+        if (agents !== undefined && agents.profiles.length > 0) {
+          drawKittenStageBlock(stage, activeContext, workspace, model.starTime, knotPose, model.speechRotation, status, agents.profiles);
+        } else {
+          drawKnotPairBlock(stage, activeContext, workspace, model.starTime, knotPose, model.speechRotation, status);
+        }
+        paintButtonsBlock(area, activeContext, workspace, model.project, buttonAgents, layout.inset);
+        if (model.editorLayer === undefined && !model.studio.progress && model.focus.active === 'main') {
+          launchpad(area, layout.workspace);
+        }
+      }
+      if (model.studio.progress > 0 && model.view === 'workspace') {
+        const studioSurface = drawSynthStudioDrawerBlock(area, activeContext, layout.workspace, rows, {
+          ...model.studio,
+          focused: model.focus.active === 'studio',
+          light: model.settings.light,
+          elapsed: model.starTime,
+          ambientActive: model.settings.ambientMusic ?? false,
+          telemetry: ambient?.telemetry?.(),
+        }, layout.inset);
+        if (studioSurface !== undefined) workspace.blit(studioSurface, 0, 0);
+      }
+      const chatSize = chatDrawerSize(rows, model.chat.progress);
+      if (model.view === 'workspace' && !model.studio.progress) {
+        roomLedger(area, activeContext, workspace, model.ledger, model.composerProgress > 0,
+          chatSize.visible ? chatSize.top : undefined);
+      }
+      if (model.flash !== undefined && (model.view === 'workspace' || (model.flash.speechId !== undefined && !model.agentRun?.tool))) {
+        const inset = knotPairInset(rows);
+        const replyTop = model.view === 'workspace' && model.flash.reply && inset > 0
+          ? (chatSize.visible > 0 ? Math.max(0, chatSize.top - 4) : rows - inset) : 0;
+        const composerRows = model.composerProgress > 0 ? 3 : 0;
+        const flash = model.flash;
+        const endRow = Math.max(replyTop, chatSize.visible > 0 ? chatSize.top : rows - (replyTop > 0 ? composerRows + 1 : 0));
+        if (aside) {
+          drawPromptFlashBlock(area, activeContext, workspace, '[AI] ' + aside.speaker + '\n' + aside.text, 0,
+            replyTop, endRow, 0, undefined, agentColor(aside.speaker), true);
+        } else if (flash.speechId === undefined || flash.caption === undefined) {
+          drawPromptFlashBlock(area, activeContext, workspace, flash.text, flash.age, replyTop, endRow,
+            flash.progress ?? (flash.reply ? flash.age / Math.max(1, (flash.duration ?? PROMPT_FLASH_SECONDS) - 1) : undefined),
+            flash.duration, flash.reply ? agentColor(model.agentRun?.id) : undefined, flash.reply === true);
+        } else {
+          const progress = flash.progress ?? flash.age / readingSeconds(flash.caption);
+          drawPromptFlashBlock(area, activeContext, workspace, flash.caption, 0, replyTop, endRow, progress, undefined, agentColor(model.agentRun?.id), true);
+        }
+      }
+      if (model.view !== 'theme-playground' && chatSize.visible === 0 && model.composerProgress > 0) {
+        renderWorkspace(activeContext, layout.workspace, model.view === 'workspace' ? Math.max(0, rows - 1) : rows, { draft: text }, cursor, workspace,
+          model.settings.cursor, model.cursorTime, editorLayer !== undefined && model.focus.active === 'main',
+          model.composerProgress, area);
+      }
+      if (model.fps !== undefined && rows > 0 && layout.workspace > 0) {
+        fpsMeter(area, activeContext, workspace, model.fps);
+      }
+
+      if (model.view === 'workspace') {
+        if (chatSize.visible > 0) {
+          const chat = area.child('ChatDrawer');
+          chat.describe({ box: [0, chatSize.top, layout.workspace, chatSize.visible] });
+          const drawer = createWorkspaceSurface(activeContext, layout.workspace, chatSize.height);
+          const composer = createWorkspaceSurface(activeContext, layout.workspace, chatSize.composer);
+          renderWorkspace(activeContext, layout.workspace, chatSize.composer, { draft: text }, cursor, composer,
+            model.settings.cursor, model.cursorTime, editorLayer !== undefined && model.focus.active === 'main', 1, chat);
+          drawer.blit(composer, 0, 0);
+          drawer.blit(renderChat(activeContext, model.chat, layout.workspace, chatSize.list, model.focus.active === 'chat', chat, 0, chatSize.composer, layout.inset, chatSize.top),
+            0, chatSize.composer);
+          workspace.blit(drawer, 0, chatSize.top, 0, 0, layout.workspace, chatSize.visible);
+        } else {
+          renderChat(activeContext, initialHistoryPanel, 0, 0);
+        }
+        const activeSpeaker = aside ? aside.speaker : model.typingAgent !== undefined
+          ? `${model.typingAgent} typing…`
+          : (model.agentRun?.running || model.flash?.speechId !== undefined ? model.agentRun?.id : undefined);
+        const activity = model.agentRun?.running ? model.agentRun.toolProgress ?? audio : audio;
+        const busy = room.isBusy || model.agentRun?.running === true || model.flash?.speechId !== undefined;
+        paintChatControlBlock(area, activeContext, workspace, model.chat.open, activeSpeaker, activity, busy);
+      }
+
+      let screen = workspace;
+      if (layout.inset > 0 || layout.history.visible > 0) {
+        screen = createWorkspaceSurface(activeContext, columns, rows);
+        screen.blit(workspace, layout.inset, 0);
+        if (layout.project.visible > 0) {
+          const drawer = drawProjectBlock(frame, activeContext, model.project, layout.project.full, rows, layout.settings.visible, layout.project.visible);
+          screen.blit(drawer, layout.settings.visible, 0, layout.project.full - layout.project.visible, 0, layout.project.visible, rows);
+        }
+        if (layout.settings.visible > 0) {
+          const drawer = drawSettingsBlock(frame, activeContext, model.settings, layout.settings.full, rows, model.focus.active === 'settings', layout.settings.visible);
+          screen.blit(drawer, 0, 0, layout.settings.full - layout.settings.visible, 0, layout.settings.visible, rows);
+        }
+        if (layout.history.visible > 0) {
+          const drawer = renderHistory(activeContext, model.history, layout.history.full, rows, model.focus.active === 'history', frame.child('HistoryDrawer'), columns - layout.history.visible, 0);
+          screen.blit(drawer, columns - layout.history.visible, 0, 0, 0, layout.history.visible, rows);
+        }
+      }
+      if (rows > 0 && columns > 0) {
+        // Keep the top edge on the workspace background as drawers enter and leave.
+        if (!model.studio.progress) screen.fill({ char: ' ', bg: activeContext.surface('primary').bg }, 0, 0, columns, 1, { bg: true });
+      }
+      if (layout.history.visible === 0) renderHistory(activeContext, initialHistoryPanel, 0, 0);
+      notifications(frame, activeContext, screen, model.notifications);
+      if (model.mic && model.settings.recognizer && columns > 0 && rows > 0) {
+        const label = microphoneLabel(model.settings.recognizer, model.mic)
+          + (model.mic.phase === 'listening' && model.autoSend && !model.reviewDraft ? ' · Auto-send 500 ms' : '');
+        microphone(frame, screen, label);
+      } else if (model.editorLayer !== undefined && model.focus.active === 'main' && !model.project.compose && rows && columns) {
+        const label = model.reviewDraft ? 'Review · Enter to send'
+          : model.autoSend ? 'Auto-send 2 s · Ctrl+T manual' : 'Enter to send · Ctrl+T auto';
+        sendMode(frame, screen, label);
+      }
+      return model.focus.active === 'palette' && model.palette !== undefined
+        ? debugPalette(frame, activeContext, screen, model.palette) : screen;
+    });
+
   const app: App<Model, Message> = {
     init: () => {
-      warmSpeech(speech?.engines[0]);
+      if (!agents?.subscribeWarmup) warmSpeech(speech?.engines[0]);
       if (ambient?.available) ambient.start();
       const settings: SettingsPanel = {
         ...initialSettings,
+        ...(sounds ? { typing: defaultTyping } : {}),
+        ...(dictation ? { recognizer: 'Parakeet' } : {}),
         ...(ambient?.available ? { ambientMusic: true } : {}),
         ...(speech === undefined ? {} : {
           speechEngines: speech.engines, speechEngine: speech.engines[0],
           speechSetup: speech.canInstallKokoro,
         }),
-        agentNames: agents?.profiles.map(({ id }) => id) ?? [], agentConfigError: agents?.configError,
+        ...(agents?.interject && agents.profiles.length > 1 ? { dynamics: 'Polite' as const } : {}),
+        agentNames: agents?.profiles.map(({ id }) => id) ?? [],
+        agentConfigError: [agents?.configError, agents?.kittenSyncWarning].filter(Boolean).join(' ') || undefined,
         modelChoices: new Map(agents?.profiles.flatMap((p) => (p.model ? [[p.id, p.model]] : []))),
         agentModels: new Map(agents?.profiles.flatMap(({ id, models }) => (models === undefined ? [] : [[id, models]]))),
       };
       currentSettings = settings;
       return [{
-        columns: ctx.runtime.columns, rows: ctx.runtime.rows, text: '', cursor: 0,
+        ledger: [], columns: ctx.runtime.columns, rows: ctx.runtime.rows, text: '', cursor: 0, autoSend: true,
         editorLayer: undefined, settings, agentTurn: -1, agentOffset: 0, view: 'workspace', palette: undefined,
         themeScroll: 0, starTime: 0, speechRotation: [0, 0], spinImpulse: [0, 0], knotArrivalTime: 0,
         project: initialProject, history: initialHistoryPanel, chat: initialHistoryPanel, studio: initialSynthStudio,
@@ -938,12 +1281,15 @@ export function createDeskApp(
       }, [
         (emit) => {
           roomEmit = emit;
+          const unsubscribe = agents?.subscribeWarmup?.(fact => emit({ type: 'floor.ledger', lines: describeRoom(fact) }));
+          if (roomAgents.length) noteRoom({ kind: 'roster', ids: roomAgents.map(p => p.id) });
           const draftSub = engine.subscribeToDraft((event) => {
             latestDraft = event;
             emit(event);
           });
           return {
             dispose() {
+              unsubscribe?.();
               roomEmit = undefined;
               draftSub.dispose();
             },
@@ -954,6 +1300,7 @@ export function createDeskApp(
         () => ({
           dispose: () => {
             editor?.dispose();
+            dictation?.cancel();
             room.stop();
             activeToolAgent?.dispose();
             speechLifetime.abort();
@@ -974,8 +1321,80 @@ export function createDeskApp(
           cursor: Math.min(model.cursor, latestDraft.text.length),
         };
       }
+      if (model.pendingSend && (isKeyMsg(msg) || (isMouseMsg(msg) && msg.action === 'press') || msg.type === 'terminal.paste'
+        || msg.type === 'cosmos.suspend')) model = { ...model, pendingSend: undefined };
+      const toggleMic = isKeyMsg(msg) && msg.ctrl && !msg.alt && !msg.shift && msg.key === 'd';
+      if (msg.type === 'dictation') {
+        if (!model.mic || msg.id !== recordingId) return [model, []];
+        const event = msg.event;
+        if ('phase' in event) {
+          if (model.mic.phase === 'transcribing') return [model, []];
+          return [{ ...model, mic: event }, []];
+        }
+        model = { ...model, mic: undefined };
+        if (model.settings.ambientMusic) ambient?.setParams({ masterGain: model.studio.mix?.masterGain ?? 0.78 });
+        const raw = 'text' in event ? sanitizePlainTerminalText(event.text).trim() : '';
+        const words = model.cursor === 0 && !model.project.compose ? resolveSpokenAddress(raw, agents?.profiles ?? []) : raw;
+        if (!words) return [{ ...model, notifications: pushNotification(model.notifications, {
+          title: 'Dictation', message: 'error' in event ? event.error : 'No speech recognized.',
+          variant: 'TOAST', tone: 'ERROR', durationMs: 6000, placement: 'UPPER_RIGHT',
+        }, model.notificationTime) }, []];
+        const insertion = insertSpeech(model.text, model.cursor, words);
+        const text = model.text.slice(0, model.cursor) + insertion + model.text.slice(model.cursor);
+        if ('text' in event && event.paused && conversational(model, text)) return sendOnPause(model, text);
+        msg = { type: 'terminal.paste', text: insertion };
+      } else if (model.mic) {
+        if (msg.type === 'cosmos.suspend' || (isKeyMsg(msg) && (msg.key === 'escape'
+          || (msg.ctrl && (msg.key === 'x' || msg.key === 'c'))))) {
+          recordingId++;
+          dictation?.cancel();
+          if (model.settings.ambientMusic) ambient?.setParams({ masterGain: model.studio.mix?.masterGain ?? 0.78 });
+          model = { ...model, mic: undefined };
+          if (isKeyMsg(msg)) return [model, []];
+        } else if (toggleMic && model.mic.phase === 'listening') {
+          dictation?.finish();
+          return [{ ...model, mic: { phase: 'transcribing' } }, []];
+        } else if (isKeyMsg(msg) || isMouseMsg(msg) || msg.type === 'terminal.paste') return [model, []];
+      } else if (toggleMic && dictation && model.settings.recognizer && model.view === 'workspace'
+        && !model.project.saving && !model.project.compose && !model.project.open
+        && (model.focus.active === 'main' || model.focus.active === 'chat')) {
+        const id = ++recordingId;
+        interruptSpeech();
+        if (model.settings.ambientMusic) ambient?.setParams({ masterGain: 0 });
+        dictation.start(model.settings.recognizer, event => roomEmit?.({ type: 'dictation', id, event }),
+          model.autoSend && !model.reviewDraft, agents?.profiles.map(p => p.id));
+        return [{ ...openEditor(model), mic: { phase: 'loading' }, flash: undefined, speechLevel: undefined }, []];
+      }
+      if (msg.type === 'cosmos.suspend') {
+        audioSuspended = true;
+        interruptSpeech();
+        ambient?.stop();
+        const studio = model.studio.customTrackPlaying ? clearCustomTrack(model.studio) : model.studio;
+        const flash = model.flash?.speechId === undefined
+          ? model.flash
+          : {
+              text: model.flash.text,
+              ...(model.flash.reply ? { reply: true as const } : {}),
+              age: 0,
+              duration: PROMPT_FLASH_SECONDS,
+            };
+        return [{ ...model, studio, flash, speechLevel: undefined }, []];
+      }
+      if (msg.type === 'cosmos.resume') {
+        audioSuspended = false;
+        if (model.settings.ambientMusic) {
+          ambient?.start();
+          if (model.studio.mix !== undefined) ambient?.setParams(model.studio.mix);
+        }
+        return [model, []];
+      }
+      if (msg.type === 'cosmos.background_tick') {
+        const commands: Cmd<Message>[] = [];
+        const next = advanceRoomClock(model, msg.dt, commands, true);
+        return [next, commands];
+      }
       if (msg.type === 'jim.changed') return [{ ...model }, []];
-      if (isKeyMsg(msg) && msg.ctrl && msg.key === 'c') return [model, [quit()]];
+      if (isKeyMsg(msg) && msg.ctrl && !msg.shift && !msg.alt && msg.key === 'c') return [model, [quit()]];
       if (isKeyMsg(msg) && msg.ctrl && msg.key === 'x') return stopActiveWork(model);
       if (editor && model.focus.active === 'jim') {
         if (isKeyMsg(msg) && input.dispatch(msg) === 'jim') {
@@ -998,6 +1417,13 @@ export function createDeskApp(
         if (isPulseMsg(msg)) editor.pulse(msg.dt);
       }
       if (isPulseMsg(msg)) {
+        const pending = model.pendingSend;
+        if (pending) {
+          const remainingMs = pending.remainingMs - msg.dt * 1000;
+          const valid = model.text === pending.text && conversational(model, model.text);
+          if (valid && remainingMs <= 0) return sendOnPause(model, model.text);
+          model = { ...model, pendingSend: valid ? { ...pending, remainingMs } : undefined };
+        }
         const commands: Cmd<Message>[] = [];
         const chat = slideHistory(model.chat, msg.dt);
         if (chat.open) {
@@ -1030,35 +1456,7 @@ export function createDeskApp(
           const age = model.reactionAge + msg.dt;
           next = { ...next, reactionAge: age < REACTION_SECONDS ? age : undefined };
         }
-        let flashExpireSplitMs: { readonly beforeMs: number; readonly afterMs: number } | undefined;
-        if (model.flash !== undefined) {
-          const duration = model.flash.duration ?? PROMPT_FLASH_SECONDS;
-          const age = model.flash.age + msg.dt;
-          const expires = model.flash.speechId === undefined && age >= duration;
-          if (expires && model.flash.reply === true) {
-            const beforeMs = Math.max(0, (duration - model.flash.age) * 1000);
-            const totalMs = Math.max(0, msg.dt * 1000);
-            flashExpireSplitMs = { beforeMs, afterMs: Math.max(0, totalMs - beforeMs) };
-          }
-          next = { ...next, flash: expires ? undefined : { ...model.flash, age } };
-        }
-        const dtMs = Math.max(0, msg.dt * 1000);
-        if (flashExpireSplitMs !== undefined) {
-          const { beforeMs, afterMs } = flashExpireSplitMs;
-          commands.push(async () => {
-            if (beforeMs > 0) await roomScheduler.advance(beforeMs);
-            room.setBotDebounceHold(false);
-            if (afterMs > 0) await roomScheduler.advance(afterMs);
-            return undefined;
-          });
-        } else if (dtMs > 0 || roomScheduler.hasPendingTimers() || room.isBotDebounceHeld()) {
-          const releaseHold = next.flash?.reply !== true && room.isBotDebounceHeld();
-          commands.push(async () => {
-            if (releaseHold) room.setBotDebounceHold(false);
-            if (dtMs > 0 || roomScheduler.hasPendingTimers()) await roomScheduler.advance(dtMs);
-            return undefined;
-          });
-        }
+        next = advanceRoomClock(next, msg.dt, commands, false);
         const progress = drawerProgress(next.project.open, next.project.progress, msg.dt);
         if (progress !== next.project.progress) next = { ...next, project: { ...next.project, progress } };
         const composerProgress = drawerProgress(model.editorLayer !== undefined, model.composerProgress, msg.dt);
@@ -1100,10 +1498,20 @@ export function createDeskApp(
           chat: resizeHistory(model.chat, chatDrawerSize(msg.rows, 1).list),
         }, []];
       }
+      if (msg.type === 'floor.ledger') {
+        return [{ ...model, ledger: [...model.ledger, ...msg.lines].slice(-48) }, []];
+      }
+      if (msg.type === 'speech.aside') {
+        if (model.flash?.speechId !== msg.id) return [model, []];
+        return [{ ...model, aside: msg.line ? { id: msg.id, ...msg.line } : undefined }, []];
+      }
       if (msg.type === 'speech.caption' || msg.type === 'speech.level' || msg.type === 'speech.done') {
         const flash = model.flash;
         if (flash === undefined || flash.speechId !== msg.id) return [model, []];
         if (msg.type === 'speech.caption') {
+          if (flash.caption === undefined && activeVoice?.id === msg.id) {
+            noteRoom({ kind: 'voice', id: activeVoice.speaker }, activeVoice.turn);
+          }
           const impulse = flash.caption === undefined ? SPEECH_START_IMPULSE : 0;
           const [left, right] = model.spinImpulse;
           return [{
@@ -1114,6 +1522,10 @@ export function createDeskApp(
         }
         if (msg.type === 'speech.level') {
           return [{ ...model, speechLevel: msg.level, flash: { ...flash, progress: msg.progress } }, []];
+        }
+        if (activeVoice?.id === msg.id) {
+          noteRoom({ kind: msg.error ? 'voiceError' : 'voiced', id: activeVoice.speaker }, activeVoice.turn);
+          activeVoice = undefined;
         }
         const text = flash.text;
         return [{
@@ -1192,9 +1604,13 @@ export function createDeskApp(
       }
       if (msg.type === 'floor.agent.started') {
         if (msg.epoch !== room.epoch) return [model, []];
+        rawReply = '';
+        narration = undefined;
+        if (model.settings.speechStatus?.includes('playback failed')) {
+          model = { ...model, settings: { ...model.settings, speechStatus: undefined } };
+        }
         if (model.flash?.speechId !== undefined) {
-          speechLifetime.abort();
-          speechLifetime = new AbortController();
+          interruptSpeech();
         }
         return [{
           ...model,
@@ -1212,18 +1628,55 @@ export function createDeskApp(
         if (msg.epoch !== room.epoch) return [model, []];
         const run = model.agentRun;
         if (!run?.running || run.id !== msg.id) return [model, []];
+        if (!model.mic && !msg.event.replace && !msg.event.toolProgress && model.settings.typing) {
+          sounds?.reply(run.id, msg.event.text, model.settings.typing, model.studio.mix?.rootMidi);
+        }
+        let flash = model.flash;
+        if (msg.event.replace || msg.event.toolProgress) {
+          rawReply = '';
+          if (narration) interruptSpeech();
+          narration = undefined;
+          flash = undefined;
+        } else {
+          const delta = msg.event.replyDelta ?? msg.event.text;
+          rawReply += delta.slice(0, AGENT_OUTPUT_LIMIT - rawReply.length);
+          const preview = previewReply(rawReply);
+          if (preview) {
+            narration ??= startNarration(model, run.id);
+            const display = run.id === 'grok'
+              ? signReply(run.id, preview).replace(/\nGrok out\.$/u, '') : preview;
+            const clean = sanitizePlainTerminalText(display, { preserveNewlines: true });
+            narration?.append(clean);
+            flash = {
+              text: '[AI] ' + run.id + '\n' + clean,
+              reply: true, age: 0, duration: readingSeconds(display),
+              ...(narration && !narration.signal.aborted && model.settings.speechEngine ? {
+                speechId: narration.id, voice: model.settings.speechEngine,
+                progress: model.flash?.progress,
+                ...(model.flash?.caption ? { caption: model.flash.caption } : {}),
+              } : {}),
+            };
+          }
+        }
         const output = (msg.event.replace ? msg.event.text : run.output + msg.event.text).slice(-AGENT_OUTPUT_LIMIT);
         const streams = new Map(model.project.streams);
         const prior = streams.get(run.id) ?? '';
         streams.set(run.id, (prior + (msg.event.replace ? '\n' : '') + (msg.event.live ?? msg.event.text)).slice(-AGENT_OUTPUT_LIMIT));
         const project = { ...model.project, streams };
         return [
-          { ...model, project, agentRun: { ...run, output, toolProgress: msg.event.toolProgress ? msg.event.text : undefined } },
+          { ...model, flash, project, agentRun: { ...run, output, toolProgress: msg.event.toolProgress ? msg.event.text : undefined } },
           project.open && msg.event.toolProgress ? [refreshProject()] : [],
         ];
       }
       if (msg.type === 'floor.agent.ended') {
         if (msg.epoch !== room.epoch) return [model, []];
+        if (msg.event.declined || msg.event.error !== undefined || !msg.event.response?.trim()) {
+          if (narration) {
+            interruptSpeech();
+            narration = undefined;
+          }
+          model = { ...model, flash: undefined, speechLevel: undefined };
+        }
         if (msg.event.declined) {
           room.setBotDebounceHold(false);
           return [{
@@ -1291,7 +1744,7 @@ export function createDeskApp(
         if (model.project.saving || msg.text === '' || (model.focus.active !== 'main' && model.focus.active !== 'chat')
           || model.view === 'theme-playground') return [model, []];
         const text = model.text.slice(0, model.cursor) + msg.text + model.text.slice(model.cursor);
-        const next = { ...openEditor(model), cursor: model.cursor + msg.text.length };
+        const next = { ...openEditor(model), cursor: model.cursor + msg.text.length, reviewDraft: true };
         return [next, [() => {
           engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
           return undefined;
@@ -1404,7 +1857,7 @@ export function createDeskApp(
         }
       }
       if (!isKeyMsg(msg)) return [model, []];
-      if (msg.key === 'f9' && !msg.ctrl && !msg.alt && active !== 'palette') {
+      if (msg.key === workspaceShortcuts.files.key && !msg.ctrl && !msg.alt && active !== 'palette') {
         if (!agents?.project || !openJim || model.project.saving) {
           return [{ ...model, flash: { text: 'Project editor unavailable', age: 0, duration: 4 } }, []];
         }
@@ -1424,12 +1877,12 @@ export function createDeskApp(
         return [focus === model.focus ? model : { ...model, focus, cursorTime: 0 }, []];
       }
 
-      if (!msg.ctrl && !msg.alt && !msg.shift && msg.key === 'f2') {
+      if (!msg.ctrl && !msg.alt && !msg.shift && msg.key === workspaceShortcuts.settings.key) {
         const open = active !== 'settings' || !model.settings.open;
         const focus = open ? focusView(model.focus, 'settings') : dismissView(model.focus, 'settings');
         return [{ ...model, settings: { ...model.settings, open }, focus }, []];
       }
-      if (!msg.ctrl && !msg.alt && !msg.shift && msg.key === 'f8') {
+      if (!msg.ctrl && !msg.alt && !msg.shift && msg.key === workspaceShortcuts.studio.key) {
         const visible = active !== 'studio';
         const focus = visible ? focusView(model.focus, 'studio') : dismissView(model.focus, 'studio');
         return [{ ...model, focus, view: 'workspace', studio: { ...model.studio, spec: { ...model.studio.spec, visible } } }, []];
@@ -1485,7 +1938,7 @@ export function createDeskApp(
           return [{
             ...model,
             palette,
-            focus: focusView(underlying, 'main'),
+            focus: focusView(underlying, 'studio'),
             studio: { ...model.studio, spec: { ...model.studio.spec, visible: true } },
           }, []];
         }
@@ -1493,7 +1946,7 @@ export function createDeskApp(
       }
 
       if (active === 'chat') {
-        if (!msg.ctrl && !msg.alt && msg.key === 'i') return [openEditor(model), []];
+        if (!msg.ctrl && !msg.alt && msg.key === workspaceShortcuts.compose.key) return [openEditor(model), []];
         const chat = historyKey(model.chat, msg, chatDrawerSize(model.rows, 1).list, {
           ctx: activeContext, width: drawerLayout(model.columns, model.settings, model.history, model.project).workspace,
         });
@@ -1535,7 +1988,7 @@ export function createDeskApp(
 
       if (active === 'studio' && input.dispatch(msg) === 'studio') {
         if (msg.ctrl || msg.alt) return [model, []];
-        if (msg.key === 'i') return [openEditor(model), []];
+        if (msg.key === workspaceShortcuts.compose.key) return [openEditor(model), []];
         if (msg.key === 'escape') {
           return [{ ...model, focus: dismissView(model.focus, 'studio'), studio: { ...model.studio, spec: { ...model.studio.spec, visible: false } } }, []];
         }
@@ -1566,6 +2019,9 @@ export function createDeskApp(
       }
 
       if (model.project.saving) return [model, []];
+      if (msg.ctrl && !msg.alt && msg.key === 't' && model.focus.active === 'main' && !model.project.compose) {
+        return [{ ...model, autoSend: !model.autoSend }, []];
+      }
       const action = input.dispatch(msg);
       if (action === 'open-editor') return [openEditor(model), []];
       if (action === 'close-editor' && model.editorLayer !== undefined) {
@@ -1583,7 +2039,11 @@ export function createDeskApp(
       if (typeof action !== 'object') return [model, []];
 
       if (action.key === 'enter' && !action.ctrl && !action.alt && !action.shift) {
-        if (model.text.trim() === '') return [model, []];
+        if (model.text.trim() === '') {
+          if (model.project.compose || model.editorLayer === undefined) return [model, []];
+          input.remove(model.editorLayer);
+          return [{ ...model, editorLayer: undefined, focus: model.chat.open ? focusView(model.focus, 'chat') : model.focus }, []];
+        }
         const compose = model.project.compose;
         if (compose) {
           const file = model.project.state?.history[compose.selection];
@@ -1594,6 +2054,7 @@ export function createDeskApp(
             : { ...base, action: 'comment', line: compose.line ?? 0, text: model.text };
           return [{ ...model, project: { ...model.project, saving: true, notice: 'Saving through Echo…' } }, [refreshProject(change)]];
         }
+        if (model.settings.typing) sounds?.key('enter', false, model.settings.typing, model.studio.mix?.rootMidi);
         return submitPrompt(model, model.text, true);
       }
 
@@ -1604,151 +2065,24 @@ export function createDeskApp(
       const text = before + edited.after.join('');
       const next = { ...model, cursor: before.length, cursorTime: 0 };
       if (text === model.text) return [next, []];
-      return [next, [() => {
+      if (model.settings.typing && action.key !== 'enter' && !action.ctrl) {
+        sounds?.key(action.key, action.shift, model.settings.typing, model.studio.mix?.rootMidi);
+      }
+      const reviewDraft = text !== '' && (model.reviewDraft === true || text.includes('\n'));
+      const pendingSend = !reviewDraft && conversational(model, text) ? { text, remainingMs: 2000 } : undefined;
+      return [{ ...next, pendingSend, reviewDraft }, [() => {
         engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
         return undefined;
       }]];
     },
-    view: (model) => {
-      if (editor && model.focus.active === 'jim') return editor.draw(activeContext, model.columns, model.rows);
-      if (model.fps !== undefined) renderedFrames += 1;
-      const { columns, rows, text, cursor, editorLayer } = model;
-      const layout = drawerLayout(columns, model.settings, model.history, model.project);
-      const voice = model.flash?.voice;
-      const idleAudio = model.settings.speechEngine || !model.settings.speechEngines ? undefined
-        : model.settings.speechEngines.length ? 'Speech off · F2' : 'Speech unavailable · F2';
-      const audio = voice === undefined ? model.settings.speechStatus ?? idleAudio
-        : `${voice} · ${model.flash?.caption === undefined ? 'Preparing' : 'Speaking'}`;
-      const workspace = model.view === 'theme-playground'
-        ? drawThemePlayground(activeContext, layout.workspace, rows, model.themeScroll)
-        : model.view === 'agent-output'
-          ? drawAgentOutput(activeContext, layout.workspace, rows, model.agentRun, model.agentOffset,
-            model.agentNotice ?? audio, model.agentTurn, model.reactionAge)
-          : createWorkspaceSurface(activeContext, layout.workspace, rows);
-      if (model.view === 'workspace') {
-        paintStarfield(activeContext, workspace, model.starTime, bunnySeed);
-        drawMeshFlyby(activeContext, workspace, model.starTime, flybys, bunnySeed);
-        const knot = model.settings.knot;
-        const agent = model.agentRun;
-        const flash = model.flash;
-        const preparing = flash?.speechId !== undefined && flash.caption === undefined;
-        const status = {
-          turn: model.agentTurn,
-          reactionAge: model.reactionAge,
-          replying: flash?.reply ? agent?.id : undefined,
-          preparing: preparing ? agent?.id : undefined,
-          typing: model.typingAgent,
-          working: agent?.running && agent.tool !== undefined ? agent.id : undefined,
-          speaking: model.speechLevel === undefined ? undefined : agent?.id,
-          level: model.speechLevel === null ? 0.58 + 0.34 * Math.sin(model.starTime * 13) : model.speechLevel ?? 0,
-        };
-        const knotPose = {
-          ...knot, distance: arrivingKnotDistance(knot.distance, model.knotArrivalTime),
-        };
-        if (agents !== undefined && agents.profiles.length > 0) {
-          drawKittenStage(activeContext, workspace, model.starTime, knotPose, model.speechRotation, status, agents.profiles);
-        } else {
-          drawKnotPair(activeContext, workspace, model.starTime, knotPose, model.speechRotation, status);
-        }
-        paintButtons(activeContext, workspace, model.project, buttonAgents);
-      }
-      if (model.studio.progress > 0 && model.view === 'workspace') {
-        const studioSurface = drawSynthStudioDrawer(activeContext, layout.workspace, rows, {
-          ...model.studio,
-          focused: model.focus.active === 'studio',
-          light: model.settings.light,
-          elapsed: model.starTime,
-          ambientActive: model.settings.ambientMusic ?? false,
-          telemetry: ambient?.telemetry?.(),
-        });
-        if (studioSurface !== undefined) workspace.blit(studioSurface, 0, 0);
-      }
-      const chatSize = chatDrawerSize(rows, model.chat.progress);
-      if (model.flash !== undefined && (model.view === 'workspace' || (model.flash.speechId !== undefined && !model.agentRun?.tool))) {
-        const inset = knotPairInset(rows);
-        const replyTop = model.view === 'workspace' && model.flash.reply && inset > 0
-          ? (chatSize.visible > 0 ? Math.max(0, chatSize.top - 4) : rows - inset) : 0;
-        const composerRows = model.composerProgress > 0 ? 3 : 0;
-        const flash = model.flash;
-        const endRow = Math.max(replyTop, chatSize.visible > 0 ? chatSize.top : rows - (replyTop > 0 ? composerRows + 1 : 0));
-        if (flash.speechId === undefined) {
-          drawPromptFlash(activeContext, workspace, flash.text, flash.age, replyTop, endRow,
-            flash.progress ?? (flash.reply ? flash.age / Math.max(1, (flash.duration ?? PROMPT_FLASH_SECONDS) - 1) : undefined),
-            flash.duration, flash.reply ? agentColor(model.agentRun?.id) : undefined, flash.reply === true);
-        } else if (flash.caption !== undefined) {
-          const progress = flash.progress ?? flash.age / readingSeconds(flash.caption);
-          drawPromptFlash(activeContext, workspace, flash.text, 0, replyTop, endRow, progress, undefined, agentColor(model.agentRun?.id), true);
-        }
-      }
-      if (model.view !== 'theme-playground' && chatSize.visible === 0 && model.composerProgress > 0) {
-        renderWorkspace(activeContext, layout.workspace, model.view === 'workspace' ? Math.max(0, rows - 1) : rows, { draft: text }, cursor, workspace,
-          model.settings.cursor, model.cursorTime, editorLayer !== undefined && model.focus.active === 'main',
-          model.composerProgress);
-      }
-      if (model.fps !== undefined && rows > 0 && layout.workspace > 0) {
-        const label = `FPS ${model.fps}`;
-        const width = Math.min(label.length, layout.workspace);
-        const meter = stringToSurface(label, width, 1);
-        const token = activeContext.surface('primary');
-        meter.fill({ char: ' ', fg: token.hex, bg: token.bg }, 0, 0, width, 1, { fg: true, bg: true });
-        workspace.blit(meter, layout.workspace - width, 0);
-      }
-
-      if (model.view === 'workspace') {
-        if (chatSize.visible > 0) {
-          const drawer = createWorkspaceSurface(activeContext, layout.workspace, chatSize.height);
-          const composer = createWorkspaceSurface(activeContext, layout.workspace, chatSize.composer);
-          renderWorkspace(activeContext, layout.workspace, chatSize.composer, { draft: text }, cursor, composer,
-            model.settings.cursor, model.cursorTime, editorLayer !== undefined && model.focus.active === 'main');
-          drawer.blit(composer, 0, 0);
-          drawer.blit(renderChat(activeContext, model.chat, layout.workspace, chatSize.list, model.focus.active === 'chat'),
-            0, chatSize.composer);
-          workspace.blit(drawer, 0, chatSize.top, 0, 0, layout.workspace, chatSize.visible);
-        } else {
-          renderChat(activeContext, initialHistoryPanel, 0, 0);
-        }
-        const activeSpeaker = model.typingAgent !== undefined
-          ? `${model.typingAgent} typing…`
-          : (model.agentRun?.running || model.flash?.speechId !== undefined ? model.agentRun?.id : undefined);
-        const activity = model.agentRun?.running ? model.agentRun.toolProgress ?? audio : audio;
-        const busy = room.isBusy || model.agentRun?.running === true || model.flash?.speechId !== undefined;
-        paintChatControl(activeContext, workspace, model.chat.open, activeSpeaker, activity, busy);
-      }
-
-      let screen = workspace;
-      if (layout.inset > 0 || layout.history.visible > 0) {
-        screen = createWorkspaceSurface(activeContext, columns, rows);
-        screen.blit(workspace, layout.inset, 0);
-        if (layout.project.visible > 0) {
-          const drawer = drawProject(activeContext, model.project, layout.project.full, rows);
-          screen.blit(drawer, layout.settings.visible, 0, layout.project.full - layout.project.visible, 0, layout.project.visible, rows);
-        }
-        if (layout.settings.visible > 0) {
-          const drawer = drawSettings(activeContext, model.settings, layout.settings.full, rows, model.focus.active === 'settings');
-          screen.blit(drawer, 0, 0, layout.settings.full - layout.settings.visible, 0, layout.settings.visible, rows);
-        }
-        if (layout.history.visible > 0) {
-          const drawer = renderHistory(activeContext, model.history, layout.history.full, rows, model.focus.active === 'history');
-          screen.blit(drawer, columns - layout.history.visible, 0, 0, 0, layout.history.visible, rows);
-        }
-      }
-      if (rows > 0 && columns > 0) {
-        // Keep the top edge on the workspace background as drawers enter and leave.
-        if (!model.studio.progress) screen.fill({ char: ' ', bg: activeContext.surface('primary').bg }, 0, 0, columns, 1, { bg: true });
-      }
-      if (layout.history.visible === 0) renderHistory(activeContext, initialHistoryPanel, 0, 0);
-      for (const overlay of renderNotificationStack(model.notifications, { screenWidth: columns, screenHeight: rows, ctx: activeContext, margin: 1 })) {
-        if (overlay.surface !== undefined) screen.blit(overlay.surface, overlay.col, overlay.row);
-      }
-      return model.focus.active === 'palette' && model.palette !== undefined
-        ? drawDebugPalette(activeContext, screen, model.palette) : screen;
-    },
+    view: model => renderBlocks(terminal, model),
   };
 
   // Keep modal bindings above text entry only while the corresponding view owns focus.
   let layer: number | undefined;
   return {
     ...app,
+    renderBlocks,
     update(msg, model) {
       inUpdate = true;
       let updated: Model;
@@ -1771,4 +2105,11 @@ export function createDeskApp(
       return [next, commands];
     },
   };
+}
+
+export function createDeskApp(
+  ctx: BijouContext, engine: DeskEngine, readHistory: ReadHistory = async () => ({ status: 'missing' }),
+  agents?: Agents, flybys: readonly BrailleMesh[] = [], speech?: Speech, bunnySeed = 0, readChat: () => Promise<RecordSnapshot> = async () => ({ status: 'missing' }), readPaste?: ReadPaste, ambient?: AmbientPort, openJim?: OpenEditor, typingPort?: TypingPort, dictation?: Dictation,
+): App<Model, Message> {
+  return createCosmosRuntime(ctx, engine, readHistory, agents, flybys, speech, bunnySeed, readChat, readPaste, ambient, openJim, typingPort, dictation);
 }

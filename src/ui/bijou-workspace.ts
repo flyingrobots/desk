@@ -1,3 +1,4 @@
+import { component, terminal, type Mount } from '../blocks/view.js';
 import {
   createSurface,
   segmentGraphemes,
@@ -39,17 +40,22 @@ export function lowerWorkspace(scene: UiSceneIr = workspaceScene) {
   if (draftBinding === undefined) throw new Error('The TextEntry root requires a draft binding.');
 
   const draftPath = draftBinding.source.path;
-  return (ctx: BijouContext, columns: number, rows: number, state: Readonly<Record<string, string>>, cursor: number, backdrop?: Surface, appearance: CursorAppearance = defaultCursor, cursorTime = 0, focused = true, progress = 1) => {
-    const draft = state[draftPath];
-    if (draft === undefined) throw new Error('The workspace state is missing its bound draft.');
-    const screen = backdrop ?? createWorkspaceSurface(ctx, columns, rows);
-    const { output: entry } = textEntryBlock.render({
-      config: { ctx, columns, rows, cursor: appearance, cursorTime, focused },
-      slots: { draft: splitDraft(draft, cursor) },
+  const render = component('Composer', 'control', 'Mount a draft at the bottom of its viewport.',
+    (mount, ctx: BijouContext, columns: number, rows: number, state: Readonly<Record<string, string>>, cursor: number, backdrop?: Surface, appearance: CursorAppearance = defaultCursor, cursorTime: number = 0, focused: boolean = true, progress: number = 1) => {
+      const draft = state[draftPath];
+      if (draft === undefined) throw new Error('The workspace state is missing its bound draft.');
+      const screen = backdrop ?? createWorkspaceSurface(ctx, columns, rows);
+      const { output: entry } = textEntryBlock.render({
+        config: { mount, ctx, columns, rows, cursor: appearance, cursorTime, focused },
+        slots: { draft: splitDraft(draft, cursor) },
+      });
+      // The composer enters slowly, then reverses the same curve when dismissed.
+      const visible = Math.round(entry.height * progress ** 2);
+      mount.describe({ box: [0, rows - visible, columns, visible] });
+      if (visible > 0) screen.blit(entry, 0, rows - visible, 0, 0, entry.width, visible);
+      return screen;
     });
-    // The composer enters slowly, then reverses the same curve when dismissed.
-    const visible = Math.round(entry.height * progress ** 2);
-    if (visible > 0) screen.blit(entry, 0, rows - visible, 0, 0, entry.width, visible);
-    return screen;
-  };
+  return (ctx: BijouContext, columns: number, rows: number, state: Readonly<Record<string, string>>, cursor: number,
+    backdrop?: Surface, appearance?: CursorAppearance, cursorTime?: number, focused?: boolean, progress?: number,
+    mount: Mount = terminal) => render(mount, ctx, columns, rows, state, cursor, backdrop, appearance, cursorTime, focused, progress);
 }

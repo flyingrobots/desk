@@ -58,9 +58,11 @@ export async function syncKittensToWarp(
   profiles: readonly AgentProfile[],
   store: WarpKittenStore,
   invocation: string,
+  signal?: AbortSignal,
 ): Promise<void> {
-  if (profiles.length === 0) return;
+  if (profiles.length === 0 || signal?.aborted) return;
   const project = await store.read();
+  if (signal?.aborted) return;
   const existing = new Map(project.files.map((f) => [f.path, f]));
   const ops: unknown[] = [];
 
@@ -79,6 +81,7 @@ export async function syncKittensToWarp(
 
   // Configuration belongs to Desk. Profile order cannot confer replacement authority.
   for (let offset = 0; offset < ops.length; offset += 16) {
+    if (signal?.aborted) return;
     await store.transact('desk', ops.slice(offset, offset + 16), invocation);
   }
 }

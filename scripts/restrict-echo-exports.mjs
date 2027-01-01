@@ -71,4 +71,6 @@ if (exported.length !== allowed.size || exported.some((name) => !allowed.has(nam
   throw new Error('The Desk Echo Wasm exports differ from the pilot contract.');
 }
 writeFileSync(path, restricted);
-console.log(`Desk Echo Wasm retained ${exported.length} allowed exports out of ${WebAssembly.Module.exports(original).length}.`);
+if (process.env.DESK_QUIET_BUILD !== '1') {
+  console.log(`Desk Echo Wasm retained ${exported.length} allowed exports out of ${WebAssembly.Module.exports(original).length}.`);
+}

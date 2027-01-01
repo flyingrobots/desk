@@ -4,27 +4,40 @@
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx src/main.ts",
-    "build": "npm run build:parley && npm run build:wasm && npm run build:echo-pilot",
+    "dev": "npm run build:window && ./target/desk-rune",
+    "dev:tui": "tsx src/main.ts",
+    "build": "npm run build:wasm && npm run build:echo-pilot",
     "build:wasm": "sh scripts/build-wasm.sh",
     "build:ui": "tsc -p tsconfig.json",
+    "build:window": "npm run build:ui && node scripts/build-window.mjs",
+    "generate:schema": "node scripts/generate-desk-schema.mjs",
     "compile:ui": "node scripts/compile-ui.mjs",
-    "start": "node dist/main.js",
-    "test": "npm run build:ui && node --test test/*.test.mjs",
+    "spike:rune": "npm run build:ui && cargo run --locked --manifest-path experiments/rune-block/Cargo.toml --",
+    "spike:desk": "npm run build:window && ./target/desk-rune --offline",
+    "prestart": "node scripts/build-window.mjs --if-missing",
+    "start": "./target/desk-rune",
+    "tui": "node dist/main.js",
+    "preview": "npm start -- --offline",
+    "test": "npm run build:ui && node --test test/*.test.mjs experiments/rune-block/*.test.mjs",
     "build:echo-pilot": "sh scripts/build-wasm.sh --echo-pilot && npm run build:ui",
     "test:echo-pilot": "npm run build:echo-pilot && node --test experiments/echo-draft/pilot.integration.mjs",
-    "build:parley": "bun scripts/build-parley.mjs",
     "cli": "node scripts/desk-cli.mjs",
     "test:parley": "node --test test/parley.integration.mjs"
   },
   "dependencies": {
     "@flyingrobots/bijou": "latest",
     "@flyingrobots/bijou-node": "latest",
+    "@flyingrobots/bijou-rune": "file:packages/bijou-rune",
     "@flyingrobots/bijou-tui": "latest",
-    "@flyingrobots/bijou-tui-app": "latest"
+    "@flyingrobots/bijou-tui-app": "latest",
+    "@git-stunts/git-cas": "8.0.0-rc.1",
+    "parley-vous": "^0.4.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "ajv": "^8.21.0",
+    "ajv-formats": "^3.0.1",
     "tsx": "^4.21.0",
     "typescript": "^5.9.3"
   }

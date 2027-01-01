@@ -93,3 +93,22 @@ test('Project buttons select configured profiles', async () => {
 test('the profile writer identity is reserved to Desk', () => {
   assert.throws(() => parseAgentProfiles({ agents: [{ id: 'desk', transport: 'openai' }] }), /reserved/u);
 });
+
+test('syncKittensToWarp aborts before committing transactions when its signal is aborted', async () => {
+  const profiles = parseAgentProfiles({
+    agents: [{ id: 'codex', command: 'codex', args: ['exec', '-'] }],
+  });
+  const controller = new AbortController();
+  let committed = 0;
+  const store = {
+    async read() {
+      controller.abort();
+      return { files: [] };
+    },
+    async transact() {
+      committed += 1;
+    },
+  };
+  await syncKittensToWarp(profiles, store, 'inv-abort', controller.signal);
+  assert.equal(committed, 0, 'aborted kitten sync must not commit ticks');
+});
