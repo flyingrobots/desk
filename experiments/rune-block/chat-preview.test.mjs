@@ -23,15 +23,30 @@ test('Chat follows the actual wallet cut through bids, award, rewind and replay 
       const native = JSON.stringify(packBlock(root, bindings));
       return { cells, native };
     }
+    function portraits() {
+      const { root } = app.viewBlocks(model);
+      return root.children[0].children.flatMap(node => node.children).filter(node => node.role === 'portrait');
+    }
     const initial = frame();
+    const roster = portraits();
+    assert.equal(roster[0]?.command, 'portrait.agy');
+    assert.equal(roster.length, 3);
+    assert.equal(new Set(roster.map(p => p.value)).size, 3);
+    assert.match(initial.cells, /[⠁-⣿]/u);
+    assert.doesNotMatch(initial.cells, /▀/u);
     assert.match(initial.native, /lab door access log/);
     for (let i = 0; i < 4; i++) press('left');
+    assert.deepEqual(pressStates(), ['bid', 'bid', 'passed']);
+    function pressStates() { return portraits().map(node => node.label.split(' · ').at(-1)); }
     for (const face of Object.values(frame())) {
       assert.match(face, /local\s*passed/i);
       assert.doesNotMatch(face, /lab\s*door/);
     }
     press('right');
     assert.match(frame().native, /codex has the floor/i);
+    assert.equal(pressStates()[1], 'typing');
+    assert.deepEqual(portraits().map(p => p.samples), roster.map(p => p.samples));
+    assert.deepEqual(portraits().map(p => p.palette), roster.map(p => p.palette));
     for (let i = 0; i < 3; i++) press('right');
     assert.deepEqual(frame(), initial);
     for (let i = 0; i < 14; i++) press('right');
@@ -69,4 +84,20 @@ test('Rune bridge flips the same cut and rejects a stale Previous action',
     if (flipped.presentation === 'native') flipped = await next();
     assert.equal(flipped.presentation, 'bijou');
     assert.deepEqual(flipped.root, previous.root);
+    const forms = scene => scene.root.children[0].children.flatMap(n => n.children).filter(n => n.role === 'portrait');
+    const [x, y] = forms(flipped)[0].box;
+    send({ type: 'click', col: x + 2, row: y + 2 });
+    const start = await next();
+    assert.equal(forms(start)[0].samples[1], 0);
+    assert.notEqual(forms(start)[0].value, forms(flipped)[0].value);
+    assert.notDeepEqual(forms(start)[0].palette, forms(flipped)[0].palette);
+    assert.deepEqual(forms(start).slice(1), forms(flipped).slice(1));
+    let end = start;
+    while (forms(end)[0].samples[1] < 1) end = await next();
+    assert.equal(end.root.children[0].identity, previous.root.children[0].identity);
+    send({ type: 'key', key: 'f4' });
+    const native = await next();
+    assert.deepEqual(native.root, end.root);
+    send({ type: 'action', command: 'portrait.codex', basis: native.receipt });
+    assert.notEqual(forms(await next())[1].value, forms(native)[1].value);
   });

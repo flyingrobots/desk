@@ -5,6 +5,7 @@ use bijou_rune::{Block, BlockRenderer};
 use rune::{El, ElementShader, ShaderSpec, Shape, canvas, el};
 
 thread_local! {
+    static PORTRAIT: ShaderSpec = ShaderSpec::new(include_str!("portrait.wgsl"));
     static FIELD: ShaderSpec = ShaderSpec::new(include_str!("contours.wgsl"));
 }
 
@@ -12,17 +13,38 @@ pub(super) fn prewarm(tx: &mut rune::Tx) {
     FIELD.with(|spec| tx.prewarm_shader(spec.clone()));
 }
 
-pub(super) fn widgets(scene: &Scene, pitch: [f32; 2]) -> El {
+pub(super) fn widgets(scene: &Scene, pitch: [f32; 2], reduced: bool) -> El {
     BlockRenderer {
         pitch,
         dispatch: invoke,
-        graphics,
+        graphics: if reduced {
+            graphics::<false>
+        } else {
+            graphics::<true>
+        },
     }
     .render(&scene.root)
 }
 
-fn graphics(block: &Block, [width, height]: [f32; 2]) -> Option<El> {
+fn graphics<const MOTION: bool>(block: &Block, [width, height]: [f32; 2]) -> Option<El> {
     match block.role.as_str() {
+        "portrait" if block.palette.len() == 8 => {
+            let [from, progress] = block.samples.as_slice() else {
+                return None;
+            };
+            let mut shader = PORTRAIT
+                .with(|spec| ElementShader::new(spec))
+                .uniform_vec4([block.value, *from, if MOTION { *progress } else { 1. }, 0.]);
+            for hex in &block.palette {
+                shader = shader.uniform_color(ink(hex));
+            }
+            let command = block.command.clone()?;
+            Some(
+                el().label(block.label.clone())
+                    .shader(shader)
+                    .on_press(move |state: &mut super::State| invoke(state, &command)),
+            )
+        }
         "contours" if block.palette.len() == 5 => {
             let mut shader = FIELD
                 .with(|spec| ElementShader::new(spec))

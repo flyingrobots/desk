@@ -5,7 +5,7 @@ import type { KeyMsg, MouseMsg } from '@flyingrobots/bijou-tui';
 // point size and typography. Only graphics and embedded foreign content use art.
 export type Rect = readonly [x: number, y: number, width: number, height: number];
 export type Role = 'group' | 'panel' | 'card' | 'shade' | 'heading' | 'text' | 'subtitle' | 'button'
-  | 'input' | 'swatch' | 'meter' | 'wave' | 'art' | 'brand' | 'contours' | 'mesh' | 'stars';
+  | 'input' | 'swatch' | 'meter' | 'wave' | 'art' | 'brand' | 'contours' | 'mesh' | 'stars' | 'portrait';
 export type Tone = 'normal' | 'muted' | 'accent' | 'success' | 'warning' | 'error';
 export interface Appearance {
   readonly role?: Role;
