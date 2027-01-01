@@ -141,9 +141,21 @@ stateDiagram-v2
 
 - Verify the last durable cut, room and project references and receipt chain. A missing binding, a foreign project or a live competing owner blocks entry. Keep the last known draft accessible only through verified readback.
 - Acquire ownership by a conditional registry rewrite after the former owner has been fenced. Advance the owner epoch and revoke inherited presentation leases. Two recovering terminals cannot both win. Elapsed wall time alone does not establish ownership.
-- Reconcile each issued attempt against its receipt and host evidence. An intent without a claim can be reconsidered under current policy. A claim without a proven outcome is held for reconciliation. A failed or abandoned attempt requires a new ID for any explicit retry.
+- At the latest live head, reconcile each issued attempt against its receipt and host evidence. An unclaimed intent can be reconsidered under current policy. A claim without a proven outcome is held for reconciliation. A new attempt after failure requires an explicit retry. Preserve the target’s idempotency key when reconciling an earlier dispatch. Historical cuts confer no release rights.
 - Restore a previously active session silently to Suspended. Require Enter to activate it. Interrupted opening becomes Blocked. Interrupted closing continues cleanup. Never reopen a sealed session.
 - Replay performs zero network calls, tool runs, microphone starts or playback. Live reconciliation is a separate authorized operation. If the graph cannot commit during emergency teardown, the host still stops devices and releases terminal resources. Recovery must show the unresolved state.
+
+### Lifecycle inputs, effects and rewind
+
+Apply the [external effects contract](external-effects.md) at entry, including the first Enter. Record these values along with the shared envelope.
+
+| External source | Outbound request after commit | Observation to retain |
+| --- | --- | --- |
+| Enter, resume, retry or confirmation with actor, terminal, entry generation and modal ID | Bind the named project, room and registry entry against expected roots | Actual bindings, verified roots, receipts and errors. Distinguish competing ownership from missing history |
+| Startup, disconnect or capability change with host ID and producer epoch | Probe the requested terminal and device capabilities under the named attempt | Geometry in cells, supported modes, availability and error |
+| Return, cancel, quit or recovery with affected generation | Withdraw presentation, cancel named attempts and release handles by resource and generation | Per-attempt stop or release acknowledgment, last sequence and unknown outcomes. Process death may leave no observation |
+
+Rewind restores the phase, actor grants, revocations, logical time and pending intents at the cut. Inspect historical Active without activating it. Reproduce with the recorded binding answers. A child inherits the old graph permissions. The live registry still fences competing owners and tracks already released work. Reconcile before accessing those resources. Test a rewind across a permission change and a lost acknowledgment.
 
 ## 6. Where the implementation changes
 

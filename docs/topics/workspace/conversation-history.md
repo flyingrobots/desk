@@ -45,6 +45,18 @@ Record the revision, actor and policy versions, selected IDs in prompt order, pi
 
 For example, at message 40 the default window covers messages 26–40 when all are visible and fit. A direct mention at message 12 can appear once ahead of that window. A Kitten without access to 12 receives no hint about it. Message 41 cannot change either recorded observation.
 
+## What crosses the history boundary?
+
+Apply the [external effects contract](external-effects.md). A room append and a query over a retained cut are internal operations. A real import, disclosure or provider delivery crosses a boundary.
+
+| Source | Outbound request | Captured answer and replay |
+| --- | --- | --- |
+| Import selection and explicit project binding | Read the named frozen prefix with its offset and byte limit | Retain authorized bytes or immutable reference, digest, offsets, parse outcomes and omissions. Never reopen a mutable log on rewind |
+| Drawer input, search text or Kitten request | Resolve a bounded page from room, cut, actor, policy, cursor, filters and limits | Retain ordered IDs, omissions and cursor. Rebuild against the historical grant and revisions. Apply present viewer access before disclosing content |
+| Bid or reply authorization | Deliver the sealed prompt to the selected provider with recipient, tool catalog, profile and request ID | Bind acknowledgment, delivery uncertainty or denial to the exact bytes and attempt. [Streaming](warp-runtime.md#agent-invocation-and-streaming) owns later outcomes |
+
+Rewind restores inbox cursors, lookback policy, message visibility and permission consumption. A child at an earlier tick sees no future messages or revocations from its parent. Recompute context if any input changes. A prior disclosure remains in the external release history even when the selected transcript predates it.
+
 ## Cutover checks
 
 | Exercise | Required result |

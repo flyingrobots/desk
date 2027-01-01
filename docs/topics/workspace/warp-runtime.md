@@ -13,19 +13,27 @@ The [session](session-lifecycle.md) owns lifetime and effect release. The room o
 | [Studio and ambient music](#studio-and-ambient-music) | #70, #74–76, #81–86, #91–93, #117–118 · row 15 |
 | [Typing sounds](#typing-sounds) | #86, #121 · row 11 |
 | [Settings](#settings) | #119–122 · row 14 |
-| [Timers and cancellation](#timers-and-cancellation) | Shared prerequisite of rows 4–11, 13 and 15 |
+| [Timers and cancellation](#timers-and-cancellation) | Row 2 · shared prerequisite of rows 4–11, 13 and 15 |
 | [Visual state and reactions](#visual-state-and-reactions) | #85, #121 · rows 3, 13 |
 
 ## Shared graph contract
+
+Read the [external effects and rewind contract](external-effects.md) and [lawpack plan](../sdk-and-lawpacks/warp-lawpacks.md) alongside each boundary table. The tables add domain fields to the shared evidence records. Restore graph permissions at the selected tick for every system. Check current authority separately for a new live effect.
 
 Use the session command and attempt schema throughout. Names here describe proposed graph roles. Diagrams show representative paths. The cancellation and recovery rules apply from every live state.
 
 - **Command → decision → intent.** Validate the actor, session epoch, resource revision and command ID. Commit the state change and any intents together. Across graphs, consume a verified source receipt exactly once under its project, worldline and cut. Retain a pending transfer until the target acknowledges it. Never assume two graphs commit atomically.
 - **Intent → attempt → observations.** Require the durable ticket and applied receipt before claiming work. Bind the attempt to its origin, policy revision and applicable leases. Check again at dispatch. Deduplicate observations by attempt, producer epoch and sequence. Conflicting duplicates fail closed. A lost acknowledgment leaves an uncertain attempt for reconciliation.
 - **Readback → view.** A request to play, capture or install establishes pending work. Only a matching observation establishes the device or process state. Keep failure, cancellation and uncertainty visible. A dropped frame cannot change the next decision.
-- **Recovery.** Offline replay consumes admitted observations with adapters disabled. Live recovery fences the old owner, reconciles uncertain releases and obtains fresh presentation leases. Never reopen a microphone, replay a note or repeat a provider call solely because a pending record exists.
+- **Recovery.** Reproduction consumes recorded evidence with adapters disabled. Recovery at the live head fences the old owner, reconciles releases and obtains fresh presentation leases. Rewind restores the old state, including grants and pending work. Physical attempts stay bound to the worldline and generation that released them.
 
 ## Floor arbitration and bidding
+
+| Boundary | Values and authority |
+| --- | --- |
+| External input | Bidder identity, seat, request ID, [score in integer tenths](../../../experiments/group-chat-graph-model/rust-kernel/src/admission.rs) up to 100 or pass, hand priority, arrival order, deadline sample and errors. A committed human message is an internal trigger. |
+| Live effect and result | Only a committed slot requests a bid. Send the bounded context, allowed response shape and cutoff. Capture response, timeout or cancellation against the slot. Award and transfer are graph rewrites. |
+| Replay and rewind | Restore eligible seats and grants, replay bid values and recompute the winner. A changed context requires new bid evidence. An old award cannot start a live call. |
 
 Extend the [room kernel](../../../audit/warp-chat.md) with a versioned floor policy. A round links its triggering message, room epoch, eligible seat snapshot, ordered direct requests, bid slots and deadline. A single current floor edge points to a lease with holder, generation and cause. Bid slots authorize only a bid.
 
@@ -51,6 +59,12 @@ stateDiagram-v2
 
 ## Agent invocation and streaming
 
+| Boundary | Values and authority |
+| --- | --- |
+| External input | Provider or worker identity, delivery acknowledgment, ordered frame kind, exact retained body or reference, sequence, completion code, usage, tool result and failure. A model request for a tool is untrusted input. |
+| Live effect and result | A claimed slot or award releases a pinned model, prompt, parameters, budget and permitted tools to one destination. Each tool call, continuation or cancel has a separate ID, arguments, receipt and outcome. |
+| Replay and rewind | Rebuild provisional and final text from matched frames. Restore the grants that governed each tool decision. An altered prompt, tool argument or occurrence cannot borrow the old result. |
+
 Each invocation points to one authorization (bid slot or floor lease), a [context observation](conversation-history.md), actor revision, provider capability, tool grants and attempt. Bind CLI and HTTP adapters to the same request evidence. Refuse dispatch on a mismatched room cut or expired authorization.
 
 ```mermaid
@@ -71,6 +85,12 @@ stateDiagram-v2
 **Proof.** Split a control across chunks, replay a duplicate, lose a chunk and cancel during a tool call. Verify early visible text, one tool effect at most, no leaked directives and no stale final publication.
 
 ## Voice input and transcription
+
+| Boundary | Values and authority |
+| --- | --- |
+| External input | Mic command, device and route changes, permission result, readiness, onset and silence samples in stream frames with sample rate, segment, echo verdict, confidence if used, final text and error. |
+| Live effect and result | Capture intent names host, device, mode, format, limits and grant. Decode intent names model, language, utterance and transient buffer range. Record observed start, segment results and device close separately. |
+| Replay and rewind | Restore the grant and endpoint decisions using admitted features and text. No raw audio, unaccepted words, device open or fresh decoding. A changed decoder needs new source material. |
 
 Use the [voice submission protocol](prompt-submission.md). A capture attempt binds explicit consent, selected input host and device, model revision, draft basis and presentation generation. A local decoder processes transient samples. Keep raw audio out of graph history. Admit readiness, speech boundaries, transcript revisions, errors and release observations.
 
@@ -97,6 +117,12 @@ During playback, admit echo classification and human onset separately. Pause pro
 
 ## Speech synthesis and playback
 
+| Boundary | Values and authority |
+| --- | --- |
+| External input | Engine readiness, audio result or error, player acknowledgment, output route changes, progress in frames and sample rate, pause or stop position, underrun and end. |
+| Live effect and result | Release exact sentence, language, voice revision, rate and synthesis settings. Bind playback to the resulting audio ID, format, gain, device, offset and generation. Capture each adapter’s outcome independently. |
+| Replay and rewind | Recover queue order, reported progress and captions. Without retained audio bytes, exact audio review is unavailable. Listening requires a new playback intent. |
+
 A speech queue belongs to one presentation generation and speaker. Each entry links a sealed sentence, voice revision, synthesis attempt, audio reference and playback attempt. Keep separate sequence numbers for synthesis and playback. Prefetch within a bounded queue while the provider continues.
 
 ```mermaid
@@ -119,6 +145,12 @@ Advance captions and the speaking indicator from admitted player progress. With 
 **Proof.** Finish sentence two before one. Observe one begin before provider completion. Race stop with a delayed start acknowledgment. Verify ordered captions, no subsequent starts and preserved text on device failure.
 
 ## Studio and ambient music
+
+| Boundary | Values and authority |
+| --- | --- |
+| External input | UI or MCP command with actor, batch order and units, source revision, observed transport frame, route, rate, output coverage and error. A parsed room directive cites its committed frame. |
+| Live effect and result | Issue validated arrangement reference, render profile, tempo map, loop, gains, exact start frame, generation and replacement policy. Capture render, launch, measured output and stop as separate facts. |
+| Replay and rewind | Restore arrangement, ambient policy and playhead at the cut. Recompute schedules with the pinned numerical profile. A fork can edit the arrangement silently. Audition needs fresh release. |
 
 Route UI controls, room directives, jam tools, MCP and session startup through one transport command path. The graph owns track and arrangement revisions, tempo map, loop bounds, mixer channels, ambient policy, pending replacement and output generation. Keep the desired transport separate from observed track, position and device status. See the [playback traces](../../../audit/warp-playback.md).
 
@@ -144,6 +176,12 @@ Anchor beat position to an admitted transport sample, tempo revision and logical
 
 ## Typing sounds
 
+| Boundary | Values and authority |
+| --- | --- |
+| External input | Use the existing key or Kitten event and admitted timestamp. Only synth readiness, queue acceptance, dropped notes, available frame positions and failures need new adapter input. |
+| Live effect and result | When a group becomes due, release its ID, target frame and rate, instrument, MIDI pitches, velocity, pan, gain and duration with explicit units. Capture accepted, skipped, stopped or unknown by generation. |
+| Replay and rewind | Restore spacing, transport phase and instrument mapping. Compare planned notes without sending any. Never drain historical notes into a live synth. |
+
 A note group references an accepted composer event or visible Kitten delta, source channel, mapping revision, transport anchor, target tick and presentation generation. Store the resolved pitches, instruments, gain, pan and duration. Avoid a second log of typed characters. Editing and submission proceed without waiting for the beat.
 
 ```mermaid
@@ -165,6 +203,12 @@ Bound simultaneous voices with stable input ordering. Drop a missed slot beyond 
 **Proof.** Replay the same input trace around a beat boundary and a tempo change. Compare target ticks and instrument IDs. Exercise mute before release and verify zero synth calls during replay.
 
 ## Settings
+
+| Boundary | Values and authority |
+| --- | --- |
+| External input | User edits, scope, base revision, external configuration or capability snapshot, device permissions, model versions, installation confirmation and source identity. |
+| Live effect and result | Apply a validated diff to named resources or request discovery or installation by exact target and digest. Capture effective revision, returned catalog, denial, partial application and errors separately. |
+| Replay and rewind | Restore preferences and graph permissions at the cut, including an earlier grant on a fork. Display historical capability evidence separately from current availability. No probing or installation during replay. |
 
 A settings draft points to a base revision and scope. Separate project defaults, participant overrides and temporary session overrides. Resolve in that order within the caller’s permissions. A session override cannot grant a capability. Record the resolved revision on each dependent decision. Store credential references only.
 
@@ -196,6 +240,12 @@ Installation requires a separate explicit confirmation bound to the exact packag
 
 ## Timers and cancellation
 
+| Boundary | Values and authority |
+| --- | --- |
+| External input | Clock source and epoch, monotonic integer milliseconds, batch order, wake ID, cancellation command and target. Capture UTC milliseconds and offset only when wall time affects behavior or a displayed timestamp. |
+| Live effect and result | Arm or withdraw wakeups with clock domain, deadline ID, generation and due time. Send cancellation to each released attempt by ID. Capture actual wake, stop acknowledgment, error or unknown outcome. |
+| Replay and rewind | Restore logical time, grant expiry and deadlines. Recompute due work from recorded wakes. Wall-clock jumps cannot fire relative timers. Rebase remaining durations on a fresh monotonic anchor at live activation. |
+
 Each deadline links an owner, purpose, resource revision, generation, logical due time and deterministic ordering key. A host wakeup supplies an elapsed-time observation. WARP validates the clock epoch and monotonic advance, then decides which deadlines are due. A render tick carries no scheduling authority.
 
 ```mermaid
@@ -223,6 +273,12 @@ Cancellation commits the fence and stop intents together. Propagate to dependent
 
 ## Visual state and reactions
 
+| Boundary | Values and authority |
+| --- | --- |
+| External input | Resize, presented layout, external reaction and target, sampled level with units and source, missing telemetry, seed or recorded random draw. Reuse admitted stream and playback evidence. |
+| Live effect and result | A presentation lease authorizes terminal output for a selected projection, dimensions, theme, asset versions and tick. Capture presentation revision or output failure if it affects input. Pure animation emits no domain command. |
+| Replay and rewind | Restore reactions and expiry at the same logical time. Rebuild from the seed and permitted historical data. Missing measurements remain unknown. No recapture or historical terminal writes. |
+
 The UI graph links each avatar to an actor revision, appearance, admitted activity and reaction records. A reaction carries actor, target message or lease, kind, start, expiry and seed. A raised hand is a room request with a visual projection. Drawing it cannot grant the floor.
 
 ```mermaid
@@ -244,6 +300,8 @@ Derive poses, motion and reaction decay from the seed, admitted clock sample, vi
 **Proof.** Drop every frame and reopen the view at the same cut. Compare visible reactions, speaker, transport, focus and selection. Assert identical awards, timer consumption and dispatch counts with rendering disabled.
 
 ## Integration order and release checks
+
+The [migration plan](../../../audit/warp-plan.md#proposed-missing-tasks) assigns shared evidence and live release to rows 17–18 and rewind to rows 19–21. Follow the lawpack proof in rows 22–23 before exposing the new authored room operation.
 
 1. Establish session ownership, scoped deadlines, settings snapshots and capability discovery. Bind the room kernel to real seats. Require recovered graph history before live context reads.
 2. Exercise submission → award → invocation → committed partial text through the real Desk entry point. Remove the host winner path. Add sentence playback, then race interjections and voice capture against it.

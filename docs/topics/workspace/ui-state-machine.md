@@ -146,6 +146,19 @@ A confirmed return to title closes transient modals, preserves the workspace and
 
 For the same accepted trace and rule version, compare selected view, ordered surface IDs, focused owner, modal frames, draft basis, cursor, selections and intent IDs at each cut. A headless run and a slow terminal must agree. Live animation can skip frames. Any value that affects a decision must first be admitted, including time and geometry.
 
+### What enters and leaves the terminal
+
+Use the [external effects contract](external-effects.md). Keep routing separate from captured input.
+
+| Captured external values | Derived decision and outbound values | Result and rewind |
+| --- | --- | --- |
+| Key code, modifiers, repeat, normalized text or bounded paste reference, focus and edit basis | Resolve binding or insert one edit. Forward only a committed domain request with target and basis | Recompute the owner from historical focus and permissions. Never read the live clipboard during replay |
+| Pointer action, button, cell coordinates, scroll delta, surface and presented layout ID | Recompute the hit from recorded geometry. Reject stale layouts | Retain presentation acknowledgment or unknown status. Suppress clicks without a verified layout |
+| Resize, terminal capabilities, width policy and color depth | Commit layout and a bounded presentation lease. Render cells, cursor and mode changes from that revision | Capture presented layout, write error or detach if it influences routing. A write cannot prove a human saw it |
+| Panel query, cursor and subject | Issue scoped data request with instance, generation and result limit | Retain authorized page or reference, ordering, omissions and errors. Never reopen external sources on seek |
+
+Render through a standing, revocable presentation intent. A rewind viewer uses its own session. Its clicks and window size cannot change historical focus or consume an old confirmation. On live activation present a fresh layout before accepting pointer input.
+
 ## 6. Cutover from the current host
 
 The current implementation splits authority among the [screen stack](../../../src/domain/desk-state-stack.ts), [shell router](../../../src/desk-application.ts#L318-L345), [focus helpers](../../../src/ui/view-focus.ts) and [workspace reducer](../../../src/desk-app.ts#L1459-L1628). The [debug palette](../../../src/ui/debug-palette.ts) defines the existing destinations. Today Project is outside the focus union and the tilde shortcut runs before editor handling. Explicit Project focus, exclusive debug capture and editor-first printable keys are proposed changes. Dictation and idle-send behavior reference prototype `3541163`, outside this design branch.

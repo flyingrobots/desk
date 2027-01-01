@@ -107,6 +107,19 @@ sequenceDiagram
 
 **Require echo control.** Gate hands-free speakerphone mode on a verified echo-reference path or isolated audio route. If the route changes or echo suppression becomes unreliable, stop automatic voice submission and expose manual dictation. Never treat the agent's own playback as a new human turn.
 
+## Submission evidence across time
+
+Use the [external effects contract](external-effects.md). The send decision always belongs to a rewrite. A wakeup or final transcript supplies evidence for that decision.
+
+| Source | Values to admit | Consequence and returned evidence |
+| --- | --- | --- |
+| Typing, paste, Enter or review | Event ID, observed draft and selection, normalized edit or accepted content reference, mode and monotonic sample | Commit draft and deadline changes. A wake request names its generation and due time. Capture actual wake time or cancellation |
+| Voice | Explicit start or finish, route, utterance and segment, speech boundaries, echo classification, endpoint, final text or failure | [Capture and decoding](warp-runtime.md#voice-input-and-transcription) require attempts. Keep preview content transient. A sealed transcript supplies the text basis |
+| Pause or takeover | Onset evidence, policy, targeted speaker and playback attempt | Request pause, resume or stop with generation and offset. Record actual disposition, position and units, including unavailable position |
+| Accepted send | Internal decision consuming one source and producing a submission ID | Room transfer returns message ID, epoch, receipt or refusal. Only a subsequent bid slot or award can cause a provider call |
+
+Rewind before send restores the editable revision, timer and permissions at that point. A recorded wake can trigger the same logical send offline. No provider, device or live timer runs. Editing on a fork invalidates the old wake and any dependent transcript insertion or provider response. On live activation require a new edit or explicit send before releasing an inherited draft.
+
 ## Acceptance and rollout
 
 | Admitted trace | Expected result |
