@@ -2,13 +2,15 @@
 
 Use `npm start` for the live Rune window or `npm run tui` for the standalone terminal. In the window, press `V` to switch presentations without interrupting the session. While typing, searching or browsing files, use `F4` so the editor can accept a literal `v`. For a disposable session with sample data and no audio, use `npm run preview`.
 
-Desk starts on a boot screen, then an animated contour title screen. Press **Enter** to open **cosmos**, the workspace with the starfield, kittens, and prompt. `Ctrl+K` opens the command palette from the title screen or cosmos. `Ctrl+C` opens the quit confirm dialog from any of those screens.
+Desk starts on a boot screen, then a rotating title screen. Press **Enter** to open **cosmos**, the workspace with the starfield, kittens, and prompt. `Ctrl+K` opens the command palette from the title screen or cosmos. `Ctrl+C` opens the quit confirm dialog from any of those screens.
 
 ## Open cosmos
 
 Desk animates a contour field while loading the engine, agents, speech and meshes. Once the room is ready, the title shows **Enter Desk** in Rune and **Press Enter** in Bijou. Press `Esc` or `Ctrl+C` on the title screen to open a quit prompt; `Y` or Enter quits, and `N`, `Esc`, or `q` returns to the title screen. Press `Ctrl+K` to open **Commands**. After Enter, cosmos keeps the controls on this page.
 
 ## Commands
+
+Leave the title open for one minute to see all five backgrounds. Every 12 seconds the backdrop changes, starting with Desk’s contours. The four experimental prints draw on [Light and Sound](https://observablehq.com/@pearmini/light-and-sound) for paired waves, [Inside Out](https://observablehq.com/@xoolive/30-day-map-challenge-2026-day-15-inside-out) for a spiral through an imaginary city, [Variación](https://observablehq.com/@eesur/variacion) for overlapping inks, and [Radial Gradient + Turbulence](https://observablehq.com/d/63c769e0177e52c9) for grainy circles. Rune draws the prints with a shader. Bijou samples them at two colors per cell. Press Enter during any print to continue.
 
 Press `Ctrl+K` to open the Bijou command palette as a modal titled **Commands**. On the title screen it offers **Quit Desk**. In cosmos it offers **Return to title screen** first, then **Quit Desk**. Choose **Return to title screen** to open a confirm dialog; `Y` or Enter leaves cosmos and shows the title screen, and `N`, `Esc`, or `q` stays in cosmos. Enter on the title screen then restores the workspace. Choose **Quit Desk** to open the quit confirm dialog. `Ctrl+P` still toggles Records in cosmos. Press `Esc` to close the palette without running a command. In idle cosmos, `Esc` opens the same return-to-title confirm dialog. If the prompt, a focused panel, an alternate view, or the project drawer is open, `Esc` closes it first.
 

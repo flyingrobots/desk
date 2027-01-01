@@ -87,3 +87,20 @@ test('the boot screen keeps the contour field and names the boot phase', () => {
   assert.doesNotMatch(rendered, /Press Enter/u);
   assert.ok(wordmarkInk(ctx, screen, 0.2) >= 24, 'boot screen keeps the rasterized Desk wordmark');
 });
+
+test('title rotates four moving prints between contour visits, leaving boot alone', () => {
+  const ctx = cloneContextWithTheme(initDefaultContext(), DESK_CHARCOAL);
+  const frame = (elapsed, phase = 'title') => drawTitleScreen(ctx, 80, 24, { phase, elapsed });
+  const signature = screen => cells(screen).map(c => c.bg).join('');
+  const prints = [12, 24, 36, 48].map(t => {
+    const screen = frame(t);
+    assert.match(text(screen), /Press Enter/u);
+    assert.match(text(screen), /▀/u);
+    assert.notEqual(signature(screen) === signature(frame(t + 1)), true);
+    assert.equal(signature(screen) === signature(frame(t + 60)), true);
+    return signature(screen);
+  });
+  assert.equal(new Set(prints).size, 4);
+  assert.doesNotMatch(text(frame(60)), /▀/u);
+  assert.doesNotMatch(text(frame(28, 'boot')), /▀/u);
+});

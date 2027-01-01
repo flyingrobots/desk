@@ -49,6 +49,20 @@ test('the title projects the running field and vector mark, and enables entry on
   assert.equal(later.press('welcome.enter').screen, 'cosmos');
 });
 
+test('each title print carries local time and keeps the native Enter action', () => {
+  for (const scene of [1, 2, 3, 4]) {
+    const { app, title } = mount();
+    const frame = present(app, { ...title, elapsed: scene * 12 + 2.5 });
+    const print = frame.find('TitlePrint');
+    assert.equal(print.role, 'title-art');
+    assert.deepEqual(print.samples, [scene]);
+    assert.equal(print.value, 2.5);
+    assert.equal(print.palette.length, 8);
+    assert.equal(frame.find('Wordmark').role, 'brand');
+    assert.equal(frame.press('welcome.enter').screen, 'cosmos');
+  }
+});
+
 test('the workspace exposes mesh topology, projected vertices and a star field', () => {
   const { app, workspace } = mount();
   const frame = present(app, { ...workspace, knotArrivalTime: 4 });

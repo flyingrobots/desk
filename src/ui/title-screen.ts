@@ -1,3 +1,4 @@
+import { paintPrint } from './title-art.js';
 import { enterDesk } from '../blocks/shortcuts.js';
 import { component, tui } from '../blocks/view.js';
 import { welcome } from '../blocks/shell.js';
@@ -209,7 +210,10 @@ export const drawTitleScreenBlock = component('TitleScreen', 'workspace', 'Compo
   (m, ctx: BijouContext, columns: number, rows: number, state: TitleScreenState): Surface => {
     const themed = settingsContext(ctx, false);
     const screen = createWorkspaceSurface(themed, columns, rows);
-    paintContourFieldBlock(m, themed, screen, state.elapsed);
+    const seconds = 12;
+    const scene = state.phase === 'boot' ? 0 : Math.floor(state.elapsed / seconds) % 5;
+    if (scene === 0) paintContourFieldBlock(m, themed, screen, state.elapsed);
+    else paintPrint(m, screen, scene, state.elapsed % seconds);
     const ink = themed.surface('primary').hex;
     const plate = themed.surface('elevated').bg ?? themed.surface('primary').bg ?? ink;
     const muted = themed.semantic('muted').hex;
