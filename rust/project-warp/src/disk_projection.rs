@@ -380,26 +380,15 @@ pub fn inspect_active_manifest_in_store(
         });
     }
 
-    let linked_revisions: BTreeSet<NodeId> = store
-        .edges_from(&manifest_node_id)
-        .filter(|edge| edge.ty == ty_id(EDGE_HAS_PROJECTED_FILE))
-        .map(|edge| edge.to)
-        .collect();
-    if linked_revisions.len() != data.entries.len() {
-        return Err(DiskProjectionError::CorruptManifest {
-            detail: "manifest EDGE_HAS_PROJECTED_FILE count disagrees with metadata entries",
-        });
-    }
-
+    let mut linked_revisions = manifest_links(store, manifest_node_id, &data)?;
     let mut entries = Vec::with_capacity(data.entries.len());
     for entry in data.entries {
-        if !linked_revisions.contains(&entry.revision_node_id) {
+        if !linked_revisions.remove(&entry.revision_node_id) {
             return Err(DiskProjectionError::CorruptManifest {
                 detail: "manifest entry revision_node_id is not linked by EDGE_HAS_PROJECTED_FILE",
             });
         }
-        let (meta_node_id, payload_node_id) =
-            resolve_projected_revision_targets(store, entry.revision_node_id)?;
+        let (meta_node_id, payload_node_id) = resolve_projected_revision_targets(store, &entry)?;
         entries.push(ActiveProjectedFile {
             path: entry.path,
             media_type: entry.media_type,
@@ -442,6 +431,11 @@ pub fn inspect_active_manifest(
 /// If any file fails confinement, size, budget, or canonical CBOR validation, zero nodes and zero
 /// ticks are committed and prior Echo state remains byte-for-byte unchanged. Re-projecting an
 /// unchanged manifest is strictly idempotent (`committed_new_tick == false`).
+///
+/// Removing a path and adding it again starts revision 1. A projection may coexist with
+/// earlier agent history at the same path, but new agent revisions there are blocked while
+/// the projection is active. For 7–16 entries the manifest, metadata and revisions together
+/// exceed the eight-node closure limit. Use bounded edge reads and individual revisions.
 ///
 /// # Errors
 ///
@@ -668,7 +662,9 @@ fn encode_manifest_atoms(
 }
 
 /// Re-snapshots every host file declared in the active Echo-persisted projection manifest without
-/// requiring any ephemeral host configuration (`F-11`).
+/// requiring any ephemeral host configuration (`F-11`). A missing file fails the entire
+/// resnapshot. Remove paths explicitly by passing the remaining set to
+/// [`project_confined_host_files`].
 ///
 /// # Errors
 ///
@@ -972,10 +968,47 @@ fn require_cbor_atom<'a>(
     Ok(atom.bytes.as_ref())
 }
 
+fn manifest_links(
+    store: &GraphStore,
+    manifest_node_id: NodeId,
+    data: &ProjectionManifestData,
+) -> Result<BTreeSet<NodeId>, DiskProjectionError> {
+    let parents = store
+        .edges_from(&manifest_node_id)
+        .filter(|e| e.ty == ty_id(EDGE_PREV_MANIFEST))
+        .map(|e| e.to);
+    if (data.generation == 1) != data.parent_manifest_id.is_none()
+        || !parents.eq(data.parent_manifest_id)
+        || data.parent_manifest_id.is_some_and(|prev| {
+            prev == manifest_node_id
+                || store
+                    .node(&prev)
+                    .is_none_or(|rec| rec.ty != ty_id(TY_PROJECTION_MANIFEST))
+        })
+    {
+        return Err(DiskProjectionError::CorruptManifest {
+            detail: "manifest predecessor disagrees with metadata",
+        });
+    }
+    let linked_revisions: BTreeSet<NodeId> = store
+        .edges_from(&manifest_node_id)
+        .filter(|edge| edge.ty == ty_id(EDGE_HAS_PROJECTED_FILE))
+        .map(|edge| edge.to)
+        .collect();
+    if linked_revisions.len() != data.entries.len() {
+        return Err(DiskProjectionError::CorruptManifest {
+            detail: "manifest EDGE_HAS_PROJECTED_FILE count disagrees with metadata entries",
+        });
+    }
+
+    Ok(linked_revisions)
+}
+
 fn resolve_projected_revision_targets(
     store: &GraphStore,
-    revision_node_id: NodeId,
+    entry: &ProjectionManifestEntry,
 ) -> Result<(NodeId, NodeId), DiskProjectionError> {
+    let revision_node_id = entry.revision_node_id;
     let Some(rec) = store.node(&revision_node_id) else {
         return Err(DiskProjectionError::CorruptManifest {
             detail: "projected file revision node is missing",
@@ -986,19 +1019,122 @@ fn resolve_projected_revision_targets(
             detail: "manifest projected file target is not TY_PROJECTED_FILE",
         });
     }
-    let mut meta_id: Option<NodeId> = None;
-    let mut payload_id: Option<NodeId> = None;
-    for edge in store.edges_from(&revision_node_id) {
-        if edge.ty == ty_id(EDGE_HAS_META) {
-            meta_id = Some(edge.to);
-        } else if edge.ty == ty_id(EDGE_HAS_PAYLOAD) {
-            payload_id = Some(edge.to);
-        }
+    let invalid = || DiskProjectionError::CorruptManifest {
+        detail: "projected file references disagree with committed atoms",
+    };
+    let target = |edge_type: &str, node_type: &str| {
+        let mut links = store
+            .edges_from(&revision_node_id)
+            .filter(|e| e.ty == ty_id(edge_type));
+        let id = links.next()?.to;
+        (links.next().is_none() && store.node(&id)?.ty == ty_id(node_type)).then_some(id)
+    };
+    let meta = target(EDGE_HAS_META, TY_ATTACHMENT_META).ok_or_else(invalid)?;
+    let payload = target(EDGE_HAS_PAYLOAD, TY_ATTACHMENT_PAYLOAD).ok_or_else(invalid)?;
+    let Some(AttachmentValue::Atom(atom)) = store.node_attachment(&payload) else {
+        return Err(invalid());
+    };
+    if atom.type_id != entry.payload_atom_type
+        || atom.bytes.len() > MAX_ATOM_BYTES
+        || blake3::hash(&atom.bytes).as_bytes() != &entry.source_digest
+    {
+        return Err(invalid());
     }
-    match (meta_id, payload_id) {
-        (Some(meta), Some(payload)) => Ok((meta, payload)),
-        _ => Err(DiskProjectionError::CorruptManifest {
-            detail: "projected file node is missing EDGE_HAS_META or EDGE_HAS_PAYLOAD",
-        }),
+    let metadata = require_cbor_atom(store, meta, "missing revision metadata")?;
+    let parent = AttachmentMetadata::from_cbor_bytes(metadata)?.parent_node_id;
+    let predecessors = store
+        .edges_from(&revision_node_id)
+        .filter(|e| e.ty == ty_id(EDGE_PREV_REVISION))
+        .map(|e| e.to);
+    let (_, canonical) = build_staged_projected_file(
+        store.warp_id(),
+        StagedFileInputs {
+            path: &entry.path,
+            media_type: entry.media_type.clone(),
+            payload_atom_type: entry.payload_atom_type,
+            revision: entry.revision,
+            source_digest: entry.source_digest,
+            payload_bytes: atom.bytes.to_vec(),
+            parent_node_id: parent,
+        },
+    )?;
+    if !predecessors.eq(parent)
+        || canonical.meta_cbor != metadata
+        || canonical.payload_node_id != payload
+        || canonical.meta_node_id != meta
+        || canonical.revision_node_id != revision_node_id
+        || canonical.revision_header_cbor
+            != require_cbor_atom(store, revision_node_id, "missing revision header")?
+    {
+        return Err(invalid());
+    }
+    Ok((meta, payload))
+}
+
+#[cfg(test)]
+fn empty() -> StagedBatch {
+    StagedBatch {
+        next_active_files: vec![],
+        staged_vars: vec![],
+        added: vec![],
+        updated: vec![],
+        unchanged: vec![],
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, reason = "test fixture")]
+pub(crate) fn commit_empty_manifest(k: &mut ProjectGraphKernel) -> NodeId {
+    let vars = prepare_manifest_commit(k.warp_id(), k.root_node_id(), None, empty())
+        .expect("manifest")
+        .batch_vars;
+    k.commit_projection_batch(&vars).expect("publish manifest");
+    vars.manifest_node_id
+}
+
+#[cfg(test)]
+mod batch_integrity {
+    #![allow(clippy::expect_used, reason = "test setup and contract assertions")]
+    use super::*;
+    use crate::ProjectName;
+    use crate::rules::OP_COMMIT_PROJECTION_BATCH;
+
+    #[test]
+    fn batch_must_reference_current_generation_and_exact_membership() {
+        let mut kernel =
+            ProjectGraphKernel::bootstrap(ProjectName::parse("batch-test").expect("name"))
+                .expect("boot");
+        let mut vars =
+            prepare_manifest_commit(kernel.warp_id(), kernel.root_node_id(), None, empty())
+                .expect("manifest")
+                .batch_vars;
+        let bytes = vars.encode_cbor().expect("vars");
+        kernel
+            .apply_rewrite_intent(OP_COMMIT_PROJECTION_BATCH, &bytes)
+            .expect("initial commit");
+        let root = kernel.worldline_state().state_root();
+        assert!(
+            kernel
+                .apply_rewrite_intent(OP_COMMIT_PROJECTION_BATCH, &bytes)
+                .is_err()
+        );
+        vars.prev_manifest_id = Some(vars.manifest_node_id);
+        assert!(kernel.commit_projection_batch(&vars).is_err());
+        let active = inspect_active_manifest(&kernel).expect("inspect");
+        let mut next = prepare_manifest_commit(
+            kernel.warp_id(),
+            kernel.root_node_id(),
+            active.as_ref(),
+            empty(),
+        )
+        .expect("manifest")
+        .batch_vars;
+        next.active_revision_node_ids.push(kernel.root_node_id());
+        assert!(kernel.commit_projection_batch(&next).is_err());
+        next.active_revision_node_ids
+            .resize(MAX_PROJECTION_BATCH_FILES + 1, kernel.root_node_id());
+        assert!(kernel.commit_projection_batch(&next).is_err());
+        assert_eq!(kernel.worldline_state().state_root(), root);
+        assert_eq!(kernel.worldline_state().tick_history().len(), 1);
     }
 }

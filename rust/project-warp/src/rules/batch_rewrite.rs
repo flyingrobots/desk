@@ -9,14 +9,14 @@ use warp_core::{
     matches_eint_op, observed_eint_vars_for_op, runtime_ingress_eint_read_footprint,
 };
 
-use super::CMD_COMMIT_PROJECTION_BATCH;
 use super::rewrite::{emit_content_edge, emit_node_with_atom, rule_id_for_name};
+use super::{CMD_COMMIT_PROJECTION_BATCH, Guard};
 use crate::error::KernelError;
 use crate::schema::{
     EDGE_HAS_MANIFEST, EDGE_HAS_META, EDGE_HAS_PAYLOAD, EDGE_HAS_PROJECTED_FILE,
-    EDGE_PREV_MANIFEST, EDGE_PREV_REVISION, TY_AGENT_ATTACHMENT, TY_ATOM_CBOR, TY_ATTACHMENT_META,
-    TY_ATTACHMENT_PAYLOAD, TY_PROJECT_ROOT, TY_PROJECTED_FILE, TY_PROJECTION_MANIFEST,
-    TY_PROJECTION_MANIFEST_META, content_addressed_edge_id, ty_id,
+    EDGE_PREV_MANIFEST, EDGE_PREV_REVISION, TY_ATOM_CBOR, TY_ATTACHMENT_META,
+    TY_ATTACHMENT_PAYLOAD, TY_PROJECTED_FILE, TY_PROJECTION_MANIFEST, TY_PROJECTION_MANIFEST_META,
+    content_addressed_edge_id, ty_id,
 };
 
 /// EINT operation ID for [`CMD_COMMIT_PROJECTION_BATCH`].
@@ -221,39 +221,9 @@ fn matches_commit_projection_batch(view: GraphView<'_>, scope: &NodeId) -> bool 
     let Some(vars_bytes) = eint_vars_for_op(view, scope, OP_COMMIT_PROJECTION_BATCH) else {
         return false;
     };
-    let Some(vars) = CommitProjectionBatchVars::decode_cbor(vars_bytes) else {
-        return false;
-    };
-    let Some(root_record) = view.node(&vars.root_node_id) else {
-        return false;
-    };
-    if root_record.ty != ty_id(TY_PROJECT_ROOT) {
-        return false;
-    }
-    if let Some(prev) = vars.prev_manifest_id {
-        let Some(prev_record) = view.node(&prev) else {
-            return false;
-        };
-        if prev_record.ty != ty_id(TY_PROJECTION_MANIFEST) {
-            return false;
-        }
-    }
-    for file in &vars.staged_files {
-        if let Some(parent) = file.parent_node_id {
-            let Some(parent_rec) = view.node(&parent) else {
-                return false;
-            };
-            if parent_rec.ty != ty_id(TY_PROJECTED_FILE) {
-                return false;
-            }
-        }
-        if let Some(existing) = view.node(&file.revision_node_id)
-            && existing.ty == ty_id(TY_AGENT_ATTACHMENT)
-        {
-            return false;
-        }
-    }
-    true
+    Guard::Plan(view, None)
+        .validate(OP_COMMIT_PROJECTION_BATCH, vars_bytes)
+        .is_some()
 }
 
 fn footprint_commit_projection_batch(view: GraphView<'_>, scope: &NodeId) -> Footprint {
@@ -264,6 +234,7 @@ fn footprint_commit_projection_batch(view: GraphView<'_>, scope: &NodeId) -> Foo
     let Some(vars) = CommitProjectionBatchVars::decode_cbor(vars_bytes) else {
         return fp;
     };
+    let _ = Guard::Plan(view, Some(&mut fp)).batch(&vars);
     let warp_id = view.warp_id();
 
     fp.n_read.insert_with_warp(warp_id, vars.root_node_id);
@@ -399,7 +370,7 @@ fn execute_commit_projection_batch(
     let Some(vars) = CommitProjectionBatchVars::decode_cbor(vars_bytes) else {
         return;
     };
-    if !verify_execution_preconditions(view, &vars) {
+    if Guard::Execute(view).batch(&vars).is_none() {
         return;
     }
 
@@ -418,42 +389,6 @@ fn execute_commit_projection_batch(
         vars.manifest_meta_cbor,
         vars.active_revision_node_ids,
     );
-}
-
-fn verify_execution_preconditions(
-    view: &mut ExecutionGraphView<'_, '_>,
-    vars: &CommitProjectionBatchVars,
-) -> bool {
-    let Some(root_record) = view.node(&vars.root_node_id) else {
-        return false;
-    };
-    if root_record.ty != ty_id(TY_PROJECT_ROOT) {
-        return false;
-    }
-    if let Some(prev) = vars.prev_manifest_id {
-        let Some(prev_record) = view.node(&prev) else {
-            return false;
-        };
-        if prev_record.ty != ty_id(TY_PROJECTION_MANIFEST) {
-            return false;
-        }
-    }
-    for file in &vars.staged_files {
-        if let Some(parent) = file.parent_node_id {
-            let Some(parent_rec) = view.node(&parent) else {
-                return false;
-            };
-            if parent_rec.ty != ty_id(TY_PROJECTED_FILE) {
-                return false;
-            }
-        }
-        if let Some(existing) = view.node(&file.revision_node_id)
-            && existing.ty == ty_id(TY_AGENT_ATTACHMENT)
-        {
-            return false;
-        }
-    }
-    true
 }
 
 fn emit_staged_projected_file(

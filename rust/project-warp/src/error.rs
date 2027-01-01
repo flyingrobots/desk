@@ -398,7 +398,7 @@ impl std::error::Error for AtomLawpackError {}
 pub enum BatchBudgetKind {
     /// Total file entries in the projection manifest exceeded the batch file count ceiling.
     FileCount,
-    /// One projected file exceeded the per-file byte ceiling (`<= 4096` B).
+    /// Custom reader returned bytes above the per-file ceiling (`<= 4096` B).
     FileBytes,
     /// Aggregate payload bytes across the batch exceeded the batch total byte ceiling (`<= 65536` B).
     TotalBytes,
@@ -440,7 +440,8 @@ pub enum DiskProjectionError {
         /// Maximum permitted quantity.
         limit: usize,
     },
-    /// Descriptor-confined host file read failed (symlink, hard link, FIFO, size, missing, I/O).
+    /// Descriptor-confined host read failed. `ConfinedRootSet` reports oversized files here
+    /// with `ConfinementError::SizeLimitExceeded` before the custom-reader byte check.
     Confinement {
         /// Virtual path whose confined read failed.
         path: VirtualPath,

@@ -3,6 +3,7 @@
 #![cfg(unix)]
 #![allow(
     clippy::unwrap_used,
+    clippy::panic,
     clippy::expect_used,
     clippy::indexing_slicing,
     reason = "integration test suite fails loudly"
@@ -795,6 +796,11 @@ fn update_and_removal_lifecycle_preserves_prior_echo_ticks_replayable() {
     assert!(!active_proj_targets.contains(&c_v1.revision_node_id));
     assert_eq!(active_proj_targets.len(), 2);
 
+    let kernel = ProjectGraphKernel::from_worldline_state(kernel.worldline_state().clone())
+        .expect("resume full history");
+    assert_eq!(kernel.worldline_state().tick_history().len(), 3);
+    assert_eq!(kernel.worldline_state().current_tick().as_u64(), 3);
+    verify_manifest_ranges(&kernel, &t3.manifest, &t2.manifest);
     let mut replayed = kernel.worldline_state().initial_state().clone();
     let m1 = replay_tick_and_inspect(&mut replayed, &kernel, 0, t1.state_root);
     assert_eq!(m1.entries.len(), 3);
@@ -922,6 +928,8 @@ fn restart_reconstructs_manifest_from_echo_graph_and_resnapshots_deterministical
         let mut kernel_b =
             ProjectGraphKernel::from_worldline_state(restored_worldline).expect("reconstruct");
 
+        assert_eq!(kernel_b.worldline_state().current_tick().as_u64(), 0);
+        assert_eq!(kernel_b.worldline_state().tick_history().len(), 0);
         let restored_manifest = inspect_active_manifest(&kernel_b)
             .expect("inspect after restart")
             .expect("manifest must survive restart");
@@ -1365,4 +1373,107 @@ fn budget_validation_manifest_cbor_ceiling_and_restart_validation_errors() {
     ));
     assert_eq!(kernel.worldline_state().current_tick().as_u64(), 0);
     assert_eq!(kernel.worldline_state().state_root(), root_before);
+}
+
+#[test]
+fn footprint_law_includes_manifest_nodes_and_edges_and_no_writes() {
+    use echo_edict_canonical::CanonicalValueV1::{Array, Bytes, Integer, Map, Text};
+    let bytes =
+        desk_project_warp::schema::encode_project_readonly_footprint_law_cbor().expect("law");
+    let Map(rows) = echo_edict_canonical::decode_canonical_cbor_v1(&bytes).expect("decode") else {
+        panic!("expected map")
+    };
+    let field = |name: &str| {
+        &rows
+            .iter()
+            .find(|(k, _)| k == &Text(name.to_owned()))
+            .expect("required key")
+            .1
+    };
+    assert_eq!(field("max_writes"), &Integer(0));
+    for (name, types) in [
+        ("range_edge_types", [EDGE_HAS_MANIFEST, EDGE_PREV_MANIFEST]),
+        (
+            "read_node_types",
+            [TY_PROJECTION_MANIFEST, TY_PROJECTION_MANIFEST_META],
+        ),
+    ] {
+        let Array(values) = field(name) else {
+            panic!("expected types")
+        };
+        for ty in types {
+            assert!(
+                values.contains(&Bytes(ty_id(ty).0.to_vec())),
+                "missing {ty}"
+            );
+        }
+    }
+}
+
+fn verify_manifest_ranges(
+    kernel: &ProjectGraphKernel,
+    current: &ActiveProjectionManifest,
+    previous: &ActiveProjectionManifest,
+) {
+    use warp_core::edict_effects::EffectRangeReadSession;
+    use warp_core::{
+        EchoOperationBudgetV1, NodeKey, OutgoingEdgeRange, WorldlineFrontier, WorldlineId,
+    };
+    let warp_id = kernel.warp_id();
+    let frontier = WorldlineFrontier::new(
+        WorldlineId::from_bytes(warp_id.0),
+        kernel.worldline_state().clone(),
+    );
+    let budget = EchoOperationBudgetV1::new(
+        desk_project_warp::BUDGET_CEILING_STEPS,
+        desk_project_warp::BUDGET_CEILING_READ_BYTES,
+        desk_project_warp::BUDGET_CEILING_WRITE_BYTES,
+    );
+    let allowed = [ty_id(EDGE_HAS_MANIFEST), ty_id(EDGE_PREV_MANIFEST)];
+    let mut session = EffectRangeReadSession::new(
+        &frontier,
+        &allowed,
+        desk_project_warp::MAX_EDGE_SCANS,
+        budget,
+    );
+    for (local_id, edge, target) in [
+        (
+            kernel.root_node_id(),
+            EDGE_HAS_MANIFEST,
+            current.manifest_node_id,
+        ),
+        (
+            current.manifest_node_id,
+            EDGE_PREV_MANIFEST,
+            previous.manifest_node_id,
+        ),
+    ] {
+        let edges = session
+            .read(OutgoingEdgeRange {
+                source: NodeKey { warp_id, local_id },
+                edge_type: ty_id(edge),
+            })
+            .expect("range allowed")
+            .expect("source exists");
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].to, target);
+    }
+}
+
+#[test]
+fn restart_requires_complete_projected_atoms() {
+    let (_ws, _roots, kernel, _snapshot) = setup_rollback_fixture("missing-projection-payload");
+    let active = inspect_active_manifest(&kernel)
+        .expect("valid manifest")
+        .expect("one manifest");
+    let file = active.entries.first().expect("one entry");
+    for id in [
+        file.payload_node_id,
+        file.meta_node_id,
+        file.revision_node_id,
+    ] {
+        let mut store = kernel.graph_store().expect("store").clone();
+        store.set_node_attachment(id, None);
+        assert!(inspect_active_manifest_in_store(&store, kernel.root_node_id()).is_err());
+    }
 }

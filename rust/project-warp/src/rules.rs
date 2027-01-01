@@ -2,6 +2,9 @@
 //! driving Desk Project WARP graph state transitions with zero sidecar JSONL ledger.
 
 mod batch_rewrite;
+mod guard;
+use guard::Guard;
+use warp_core::GraphView;
 mod rewrite;
 
 use warp_core::content_address_v1::OutgoingEdge;
@@ -13,7 +16,7 @@ use warp_core::{
 
 pub use self::batch_rewrite::OP_COMMIT_PROJECTION_BATCH;
 pub(crate) use self::batch_rewrite::{CommitProjectionBatchVars, StagedProjectedFileVars};
-use self::rewrite::{CommitRevisionVars, is_readonly_projected_node_type, register_project_rules};
+use self::rewrite::{CommitRevisionVars, register_project_rules};
 pub use self::rewrite::{OP_ATTACH_AGENT_REVISION, OP_PROJECT_READ_ONLY_FILE};
 use crate::atoms::{
     AttachmentMetadata, AttachmentOrigin, ProjectRootHeader, ProjectionManifestData, RevisionKind,
@@ -119,7 +122,8 @@ pub struct CommittedRevision {
 /// hits `EdgeBoundExceeded` once a root exceeds 16 edges of one kind and `EdgeScanBoundExceeded`
 /// once total root edges exceed 64. Direct node reads (`read_atom` / `closure` starting at an
 /// individual revision node) remain unaffected; hierarchical directory/bucket indexing for large
-/// workspaces is deferred to Task C.
+/// workspaces is not implemented. The direct single-file API appends root edges without
+/// replacing a manifest. Use `project_confined_host_files` for replaceable snapshots.
 pub struct ProjectGraphKernel {
     project: ProjectName,
     warp_id: WarpId,
@@ -178,6 +182,10 @@ impl ProjectGraphKernel {
 
     /// Reconstructs a live [`ProjectGraphKernel`] strictly from a persisted Echo
     /// [`WorldlineState`] without any ephemeral host configuration (`F-11`).
+    ///
+    /// Passing a complete worldline preserves the tick counter and replay history.
+    /// Reconstructing with [`WorldlineState::new`] from just the graph and root instead
+    /// starts a new history at tick zero, with the prior graph as its initial state.
     ///
     /// # Errors
     ///
@@ -353,38 +361,8 @@ impl ProjectGraphKernel {
         vars_cbor: &[u8],
     ) -> Result<CommittedTick, KernelError> {
         match op_id {
-            OP_ATTACH_AGENT_REVISION => {
-                let vars = CommitRevisionVars::decode_cbor(vars_cbor).ok_or(
-                    KernelError::InvalidProjectState {
-                        detail: "malformed CBOR vars for OP_ATTACH_AGENT_REVISION",
-                    },
-                )?;
-                self.validate_attach_rewrite_vars(&vars)?;
-                self.dispatch_eint_commit(op_id, vars_cbor)
-            }
-            OP_PROJECT_READ_ONLY_FILE => {
-                let vars = CommitRevisionVars::decode_cbor(vars_cbor).ok_or(
-                    KernelError::InvalidProjectState {
-                        detail: "malformed CBOR vars for OP_PROJECT_READ_ONLY_FILE",
-                    },
-                )?;
-                if vars.revision_node_type != ty_id(TY_PROJECTED_FILE)
-                    || vars.root_edge_type != ty_id(EDGE_HAS_PROJECTED_FILE)
-                {
-                    return Err(KernelError::ReadOnlyProjectedFileMutationRejected {
-                        detail: "project_read_only_file must emit TY_PROJECTED_FILE",
-                    });
-                }
-                self.dispatch_eint_commit(op_id, vars_cbor)
-            }
-            OP_COMMIT_PROJECTION_BATCH => {
-                let vars = CommitProjectionBatchVars::decode_cbor(vars_cbor).ok_or(
-                    KernelError::InvalidProjectState {
-                        detail: "malformed CBOR vars for OP_COMMIT_PROJECTION_BATCH",
-                    },
-                )?;
-                self.validate_projection_batch_vars(&vars)?;
-                self.dispatch_eint_commit(op_id, vars_cbor)
+            OP_ATTACH_AGENT_REVISION | OP_PROJECT_READ_ONLY_FILE | OP_COMMIT_PROJECTION_BATCH => {
+                self.validated_commit(op_id, vars_cbor)
             }
             _ => Err(KernelError::UnknownRewriteOp { op_id }),
         }
@@ -394,115 +372,16 @@ impl ProjectGraphKernel {
         &mut self,
         vars: &CommitProjectionBatchVars,
     ) -> Result<CommittedTick, KernelError> {
-        self.validate_projection_batch_vars(vars)?;
         let vars_cbor = vars.encode_cbor()?;
-        self.dispatch_eint_commit(OP_COMMIT_PROJECTION_BATCH, &vars_cbor)
+        self.validated_commit(OP_COMMIT_PROJECTION_BATCH, &vars_cbor)
     }
 
     fn reject_if_active_projected_path(&self, path: &VirtualPath) -> Result<(), KernelError> {
-        let store = self.graph_store()?;
-        for edge in store.edges_from(&self.root_node_id) {
-            if edge.ty == ty_id(EDGE_HAS_MANIFEST) && manifest_contains_path(store, edge.to, path) {
-                return Err(KernelError::ReadOnlyProjectedFileMutationRejected {
-                    detail: "cannot attach agent revision over an active read-only projected file path",
-                });
-            }
-            if edge.ty == ty_id(EDGE_HAS_PROJECTED_FILE)
-                && revision_node_has_path(store, edge.to, path)
-            {
-                return Err(KernelError::ReadOnlyProjectedFileMutationRejected {
-                    detail: "cannot attach agent revision over an active read-only projected file path",
-                });
-            }
-        }
-        Ok(())
-    }
-
-    fn validate_attach_rewrite_vars(&self, vars: &CommitRevisionVars) -> Result<(), KernelError> {
-        if vars.revision_node_type != ty_id(TY_AGENT_ATTACHMENT)
-            || vars.root_edge_type != ty_id(EDGE_HAS_ATTACHMENT)
-        {
-            return Err(KernelError::ReadOnlyProjectedFileMutationRejected {
-                detail: "agent attachment rule cannot target projected file node or edge types",
-            });
-        }
-        let store = self.graph_store()?;
-        for target in [
-            vars.revision_node_id,
-            vars.meta_node_id,
-            vars.payload_node_id,
-        ] {
-            if let Some(rec) = store.node(&target)
-                && is_readonly_projected_node_type(rec.ty)
-            {
-                return Err(KernelError::ReadOnlyProjectedFileMutationRejected {
-                    detail: "cannot mutate or overwrite a read-only projected file or manifest node",
-                });
-            }
-        }
-        if let Some(parent) = vars.parent_node_id {
-            let Some(parent_rec) = store.node(&parent) else {
-                return Err(KernelError::MissingParentRevision);
-            };
-            if parent_rec.ty == ty_id(TY_PROJECTED_FILE) {
-                return Err(KernelError::ReadOnlyProjectedFileMutationRejected {
-                    detail: "cannot attach agent revision with a read-only projected file parent",
-                });
-            }
-            if parent_rec.ty != ty_id(TY_AGENT_ATTACHMENT) {
-                return Err(KernelError::InvalidParentRevision {
-                    detail: "parent node must be an attachment revision",
-                });
-            }
-        }
-        if let Ok(meta) = AttachmentMetadata::from_cbor_bytes(&vars.meta_cbor) {
-            self.reject_if_active_projected_path(&meta.path)?;
-        }
-        Ok(())
-    }
-
-    fn validate_projection_batch_vars(
-        &self,
-        vars: &CommitProjectionBatchVars,
-    ) -> Result<(), KernelError> {
-        let store = self.graph_store()?;
-        if vars.root_node_id != self.root_node_id {
-            return Err(KernelError::InvalidProjectState {
-                detail: "projection batch root_node_id does not match project root",
-            });
-        }
-        if let Some(prev) = vars.prev_manifest_id {
-            let Some(prev_rec) = store.node(&prev) else {
-                return Err(KernelError::InvalidProjectState {
-                    detail: "previous manifest node is missing from graph store",
-                });
-            };
-            if prev_rec.ty != ty_id(TY_PROJECTION_MANIFEST) {
-                return Err(KernelError::InvalidProjectState {
-                    detail: "previous manifest node is not TY_PROJECTION_MANIFEST",
-                });
-            }
-        }
-        for file in &vars.staged_files {
-            if let Some(parent) = file.parent_node_id {
-                let Some(parent_rec) = store.node(&parent) else {
-                    return Err(KernelError::MissingParentRevision);
-                };
-                if parent_rec.ty != ty_id(TY_PROJECTED_FILE) {
-                    return Err(KernelError::InvalidParentRevision {
-                        detail: "projected file parent must be TY_PROJECTED_FILE",
-                    });
-                }
-            }
-            if let Some(existing) = store.node(&file.revision_node_id)
-                && existing.ty == ty_id(TY_AGENT_ATTACHMENT)
-            {
-                return Err(KernelError::ReadOnlyProjectedFileMutationRejected {
-                    detail: "projection batch cannot overwrite an agent attachment node",
-                });
-            }
-        }
-        Ok(())
+        Guard::Plan(GraphView::new(self.graph_store()?), None)
+            .path_available(self.root_node_id, path)
+            .ok_or(KernelError::ReadOnlyProjectedFileMutationRejected {
+                detail: "projected path is active or unreadable",
+            })
     }
 
     fn commit_revision(&mut self, spec: RevisionSpec) -> Result<CommittedRevision, KernelError> {
@@ -554,6 +433,17 @@ impl ProjectGraphKernel {
     }
 
     fn prepare_revision_vars(&self, spec: RevisionSpec) -> Result<CommitRevisionVars, KernelError> {
+        if let Some(parent) = spec.parent_node_id {
+            self.validate_parent_revision(spec.op_id, parent, spec.revision)?;
+        }
+        Self::derive_revision(self.warp_id, self.root_node_id, spec)
+    }
+
+    fn derive_revision(
+        warp_id: WarpId,
+        root_node_id: NodeId,
+        spec: RevisionSpec,
+    ) -> Result<CommitRevisionVars, KernelError> {
         if spec.revision == 0 {
             return Err(KernelError::InvalidRevision {
                 revision: spec.revision,
@@ -574,13 +464,9 @@ impl ProjectGraphKernel {
         if is_cbor_atom || spec.media_type.as_str() == "application/cbor" {
             let _ = decode_strict_canonical_cbor(&spec.payload_bytes)?;
         }
-        if let Some(parent) = spec.parent_node_id {
-            self.validate_parent_revision(spec.op_id, parent, spec.revision)?;
-        }
-
         let payload_digest = atom_attachment_digest(spec.payload_atom_type, &spec.payload_bytes);
         let payload_node_id = content_addressed_node_id(
-            self.warp_id,
+            warp_id,
             ty_id(TY_ATTACHMENT_PAYLOAD),
             spec.payload_atom_type,
             &spec.payload_bytes,
@@ -604,7 +490,7 @@ impl ProjectGraphKernel {
         };
         let meta_cbor = meta.to_cbor_bytes()?;
         let meta_node_id = content_addressed_node_id(
-            self.warp_id,
+            warp_id,
             ty_id(TY_ATTACHMENT_META),
             ty_id(TY_ATOM_CBOR),
             &meta_cbor,
@@ -636,7 +522,7 @@ impl ProjectGraphKernel {
             });
         }
         let revision_node_id = content_addressed_node_id(
-            self.warp_id,
+            warp_id,
             spec.revision_node_type,
             ty_id(TY_ATOM_CBOR),
             &revision_header_cbor,
@@ -645,7 +531,7 @@ impl ProjectGraphKernel {
         .map_err(|_| KernelError::DuplicateOutgoingEdge)?;
 
         Ok(CommitRevisionVars {
-            root_node_id: self.root_node_id,
+            root_node_id,
             revision_node_id,
             revision_node_type: spec.revision_node_type,
             root_edge_type: spec.root_edge_type,
@@ -665,7 +551,7 @@ impl ProjectGraphKernel {
         vars: &CommitRevisionVars,
     ) -> Result<CommittedRevision, KernelError> {
         let vars_cbor = vars.encode_cbor()?;
-        let tick = self.dispatch_eint_commit(op_id, &vars_cbor)?;
+        let tick = self.validated_commit(op_id, &vars_cbor)?;
         Ok(CommittedRevision {
             revision_node_id: vars.revision_node_id,
             meta_node_id: vars.meta_node_id,
@@ -674,6 +560,20 @@ impl ProjectGraphKernel {
             state_root: tick.state_root,
             patch_digest: tick.patch_digest,
         })
+    }
+
+    fn validated_commit(
+        &mut self,
+        op_id: u32,
+        vars_cbor: &[u8],
+    ) -> Result<CommittedTick, KernelError> {
+        let mut guard = Guard::Plan(GraphView::new(self.graph_store()?), None);
+        if guard.validate(op_id, vars_cbor).is_none() {
+            return Err(KernelError::ReadOnlyProjectedFileMutationRejected {
+                detail: "rewrite conflicts with canonical project state",
+            });
+        }
+        self.dispatch_eint_commit(op_id, vars_cbor)
     }
 
     fn dispatch_eint_commit(
@@ -694,6 +594,15 @@ impl ProjectGraphKernel {
             eint_bytes,
         );
 
+        // Stage the entire worldline, including replay history. An unmatched EINT
+        // can otherwise advance Echo's counter even with no observed rule.
+        let mut next = Self::from_worldline_state(self.state.clone())?;
+        let tick = next.commit_checked(envelope)?;
+        *self = next;
+        Ok(tick)
+    }
+
+    fn commit_checked(&mut self, envelope: IngressEnvelope) -> Result<CommittedTick, KernelError> {
         let CommitOutcome {
             snapshot, patch, ..
         } = self
@@ -721,54 +630,6 @@ impl ProjectGraphKernel {
     }
 }
 
-fn manifest_contains_path(
-    store: &GraphStore,
-    manifest_node_id: NodeId,
-    target_path: &VirtualPath,
-) -> bool {
-    let Some(manifest_rec) = store.node(&manifest_node_id) else {
-        return false;
-    };
-    if manifest_rec.ty != ty_id(TY_PROJECTION_MANIFEST) {
-        return false;
-    }
-    for edge in store.edges_from(&manifest_node_id) {
-        if edge.ty != ty_id(EDGE_HAS_META) {
-            continue;
-        }
-        let Some(meta_rec) = store.node(&edge.to) else {
-            continue;
-        };
-        if meta_rec.ty != ty_id(TY_PROJECTION_MANIFEST_META) {
-            continue;
-        }
-        if let Some(AttachmentValue::Atom(atom)) = store.node_attachment(&edge.to)
-            && let Ok(data) = ProjectionManifestData::from_cbor_bytes(&atom.bytes)
-        {
-            return data.entries.iter().any(|entry| entry.path == *target_path);
-        }
-    }
-    false
-}
-
-fn revision_node_has_path(
-    store: &GraphStore,
-    revision_node_id: NodeId,
-    target_path: &VirtualPath,
-) -> bool {
-    for edge in store.edges_from(&revision_node_id) {
-        if edge.ty != ty_id(EDGE_HAS_META) {
-            continue;
-        }
-        if let Some(AttachmentValue::Atom(atom)) = store.node_attachment(&edge.to)
-            && let Ok(meta) = AttachmentMetadata::from_cbor_bytes(&atom.bytes)
-        {
-            return meta.path == *target_path;
-        }
-    }
-    false
-}
-
 struct RevisionSpec {
     op_id: u32,
     kind: RevisionKind,
@@ -782,3 +643,6 @@ struct RevisionSpec {
     payload_bytes: Vec<u8>,
     parent_node_id: Option<NodeId>,
 }
+
+#[cfg(test)]
+mod integrity_tests;
