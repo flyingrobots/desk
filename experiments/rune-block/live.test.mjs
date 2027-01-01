@@ -48,8 +48,8 @@ test('a live room keeps chat, speech and typing when one bidder fails and std-fi
     const history = join(dir, 'history');
     const responder = `
       const input = require('node:fs').readFileSync(0, 'utf8');
-      if (input.includes('Score how strongly')) console.log('[BID 9] local answer');
-      else console.log('Local reply.\\n@earthling');
+      if (!input.includes('Prepare your actual answer now')) process.exit(2);
+      console.log(JSON.stringify({ score: 9, reply: 'Local reply.\\n@earthling' }));
     `;
     await writeFile(config, JSON.stringify({ agents: [
       { id: 'absent', command: process.execPath, args: ['-e', 'process.exit(2)'] },

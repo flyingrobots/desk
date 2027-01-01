@@ -1,4 +1,4 @@
-import { describeRoom, type LedgerLine, type RoomFact } from './room-ledger.js';
+import { describeRoom, type LedgerLine, type Preparation, type RoomFact } from './room-ledger.js';
 import { roomLedger } from './ui/room-ledger.js';
 import { workspaceShortcuts } from './blocks/shortcuts.js';
 import { component, terminal, type Mount } from './blocks/view.js';
@@ -11,7 +11,7 @@ import { avatarButtons, drawProjectBlock, initialProject, paintButtonsBlock, pro
 import { isToolCommand, TOOL_HELP } from './pure-tool-protocol.js';
 import type { ReadPaste } from './ui/terminal-keys.js';
 import { signReply } from './agent-persona.js';
-import { previewReply, SentenceQueue } from './agent-reply.js';
+import { plainSpeech, previewReply, SentenceQueue } from './agent-reply.js';
 import { createRecordListBlock, type RecordSnapshot } from './blocks/record-list.js';
 import { chatDrawerSize, paintChatControlBlock } from './ui/chat-drawer.js';
 import { agentColor } from './ui/agent-colors.js';
@@ -464,6 +464,15 @@ export function createCosmosRuntime(
     agents: () => roomAgents,
     scheduler: roomScheduler,
     callbacks: {
+      ...(agents?.recordPrepared ? {
+        async onPrepare(intent: Preparation) {
+          const turn = await evaluatingTurn;
+          if (!agents.recordRoom || !turn || intent.epoch !== room.epoch) throw Error('Missing room authority.');
+          const committed = await recordRoom(intent, Promise.resolve(turn));
+          if (committed.kind !== 'prepare') throw Error('Missing preparation receipt.');
+          return committed;
+        },
+      } : {}),
       onEvaluationStarted() { evaluatingTurn = pendingTurnChain; },
       onActivity: noteRoom,
       onDecision(decision) {
@@ -471,8 +480,16 @@ export function createCosmosRuntime(
           noteRoom(decision);
           return;
         }
-        return recordRoom(decision, pendingTurnChain).then(committed => {
+        const turn = pendingTurnChain;
+        return recordRoom(decision, turn).then(async committed => {
           if (committed.kind !== 'decision') throw new Error('Wrong floor receipt.');
+          if (committed.prepared) {
+            const { id, text, epoch } = committed.prepared;
+            const turnId = await turn;
+            if (!turnId || epoch !== room.epoch || !agents.recordPrepared) throw Error('Stale preparation.');
+            await agents.recordPrepared(turnId, id, text);
+            if (epoch === room.epoch) emitFromRoom({ type: 'floor.agent.started', epoch, id });
+          }
           return committed;
         });
       },
@@ -498,7 +515,14 @@ export function createCosmosRuntime(
         const epoch = room.epoch;
         const key = `${epoch}:${agentId}`;
         if (presentedReplies.delete(key)) return;
-        emitFromRoom({ type: 'floor.agent.ended', epoch, id: agentId, event: { type: 'agent.ended', response: replyText } });
+        emitFromRoom({
+          type: 'floor.agent.ended', epoch, id: agentId,
+          event: {
+            type: 'agent.ended', response: replyText,
+            // Prepared prose cannot dispatch studio commands.
+            ...(agents?.recordPrepared ? { result: true as const, spoken: plainSpeech(replyText) } : {}),
+          },
+        });
       },
     },
   });

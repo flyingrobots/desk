@@ -1,10 +1,22 @@
 // A ballot records the outcome, never private model reasoning or provider output.
 export type Ballot =
   | { id: string; status: 'bid'; score: number; penalty: number }
-  | { id: string; status: 'pass' | 'error' | 'timeout' };
+  | { id: string; status: 'pass' | 'error' | 'timeout' | 'cancelled' };
+
+export interface Preparation {
+  kind: 'prepare';
+  ids: readonly string[];
+  epoch: number;
+  deadlineMs: number;
+  threshold: number;
+  penalties: readonly number[];
+}
 
 export interface FloorDecision {
   kind: 'decision';
+  preparationEpoch?: number;
+  elapsedMs?: number;
+  prepared?: { id: string; text: string; epoch: number };
   reason: 'direct' | 'bid' | 'fallback' | 'silence' | 'yield';
   selected: readonly string[];
   ballots: readonly Ballot[];
@@ -14,6 +26,7 @@ export interface FloorDecision {
 export type Warmup = { kind: 'warmup'; id: string; state: 'warming' | 'ready' | 'failed'; elapsedMs?: number };
 
 export type RoomFact =
+  | Preparation
   | Warmup
   | FloorDecision
   | { kind: 'roster' | 'poll'; ids: readonly string[] }
@@ -42,6 +55,7 @@ export function describeRoom(fact: RoomFact): LedgerLine[] {
         : line(fact.id + ' warm-up failed · ' + elapsed, 'warning')];
     }
     case 'roster': return fact.ids.map(id => line(id + ' joined the room', 'muted'));
+    case 'prepare': return [line('Preparing replies · ' + fact.ids.join(', '), 'muted')];
     case 'poll': return [line('Checking bids · ' + fact.ids.join(', '), 'muted')];
     case 'limit': return [line('Three replies · back to you', 'muted')];
     case 'cancel': return [line('Turn interrupted', 'warning')];
@@ -60,6 +74,7 @@ export function describeRoom(fact: RoomFact): LedgerLine[] {
     const { id } = ballot;
     if (ballot.status === 'pass') return line(id + ' passed', 'muted');
     if (ballot.status === 'error') return line(id + ' · bid failed', 'error');
+    if (ballot.status === 'cancelled') return line(id + ' · another reply was ready', 'muted');
     if (ballot.status !== 'bid') return line(id + ' · bid timed out', 'warning');
     const score = ballot.penalty ? ballot.score + ' − ' + ballot.penalty : ballot.score;
     return line(id + ' bid ' + score + ' · needs ' + fact.threshold, 'normal');
@@ -71,7 +86,48 @@ export function describeRoom(fact: RoomFact): LedgerLine[] {
     if (queue.length) lines.push(line('Queued · ' + queue.join(', '), 'muted'));
     lines.push(line(speaker + (fact.reason === 'direct' ? ' · directly requested'
       : fact.reason === 'fallback' ? ' · timeout fallback' : ' won the floor'), 'accent'));
-    lines.push(line(speaker + ' is thinking…', 'muted'));
+    if (fact.elapsedMs !== undefined) lines.push(line('Ready in ' + fact.elapsedMs + ' ms', 'muted'));
+    if (!fact.prepared) lines.push(line(speaker + ' is thinking…', 'muted'));
   }
   return lines;
+}
+
+// Admission runs both on append and during cold Echo replay. Each preparation
+// authorizes one attempt per seat and exactly one close on this session/turn.
+export function admitPreparedFloor(history: readonly { room?: RoomRecord }[], next: RoomRecord): void {
+  const { fact } = next;
+  if (fact.kind !== 'prepare' && !(fact.kind === 'decision' && (fact.preparationEpoch !== undefined || fact.prepared))) return;
+  if (!next.turn) throw Error('Missing floor turn.');
+  const prior = history.findLast(({ room }) => room?.session === next.session
+    && (room.fact.kind === 'prepare' || room.fact.kind === 'cancel' || room.fact.kind === 'decision'))?.room;
+  if (fact.kind === 'prepare') {
+    if (!fact.ids.length || new Set(fact.ids).size !== fact.ids.length || fact.penalties.length !== fact.ids.length
+      || !Number.isSafeInteger(fact.epoch) || fact.deadlineMs !== 30_000
+      || (prior?.fact.kind === 'prepare' && prior.fact.epoch >= fact.epoch)
+      || (prior?.fact.kind === 'decision' && (prior.fact.preparationEpoch ?? -1) >= fact.epoch)) {
+      throw Error('Invalid floor preparation.');
+    }
+    return;
+  }
+  const intent = prior?.fact;
+  if (intent?.kind !== 'prepare' || prior?.turn !== next.turn || intent.epoch !== fact.preparationEpoch
+    || intent.threshold !== fact.threshold || intent.ids.length !== fact.ballots.length
+    || fact.elapsedMs === undefined || !Number.isFinite(fact.elapsedMs) || fact.elapsedMs < 0 || fact.elapsedMs > intent.deadlineMs) {
+    throw Error('Stale floor preparation.');
+  }
+  const eligible: string[] = [];
+  for (const [index, ballot] of fact.ballots.entries()) {
+    if (intent.ids[index] !== ballot.id) throw Error('Wrong floor seat.');
+    if (ballot.status !== 'bid') continue;
+    if (ballot.penalty !== intent.penalties[index] || !Number.isFinite(ballot.score) || ballot.score < 0 || ballot.score > 10) {
+      throw Error('Invalid floor score.');
+    }
+    if (ballot.score - ballot.penalty >= intent.threshold) eligible.push(ballot.id);
+  }
+  const ready = fact.prepared;
+  if (!eligible.length && fact.reason === 'silence' && !fact.selected.length && !ready) return;
+  if (eligible.length !== 1 || fact.reason !== 'bid' || fact.selected.length !== 1 || !ready
+    || eligible[0] !== ready.id || ready.id !== fact.selected[0] || ready.epoch !== intent.epoch || !ready.text.trim()) {
+    throw Error('Unprepared floor award.');
+  }
 }

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { describeRoom } from './room-ledger.js';
 import { listenerPrompt, parseInterjection, type Listen } from './interjection.js';
 import { studioReply, type StudioAction } from './studio-bridge.js';
@@ -627,6 +628,24 @@ const interject: Listen = (profile, context, signal) => new Promise(resolve => {
   signal.addEventListener('abort', cancel, { once: true });
 });
 
+export function parsePreparedBid(raw: string, id: string): AgentBidResult {
+  const body = raw.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/giu, '');
+  if (!body.startsWith('{')) return parseFloorBid(body);
+  try {
+    const value: unknown = JSON.parse(body);
+    if (isObject(value)) {
+      const score = value['score'];
+      const reply = value['reply'];
+      if (score === 0) return { pass: true, score: 0 };
+      if (typeof score === 'number' && score > 0 && score <= 10 && typeof reply === 'string'
+        && reply.trim() && reply.length <= 4096) {
+        return { pass: false, score, prepared: signReply(id, reply.trim()) };
+      }
+    }
+  } catch { /* Malformed proposals never become speech. */ }
+  return { pass: true, score: 0, error: 'Invalid prepared reply.' };
+}
+
 function bidChatAgent(path: string): NonNullable<Agents['bid']> {
   return async (profile, window, signal): Promise<AgentBidResult> => {
     if (signal?.aborted) return { pass: true, score: 0 };
@@ -728,7 +747,7 @@ function bidChatAgent(path: string): NonNullable<Agents['bid']> {
             finish({ pass: true, score: 0, error: event.error });
             return;
           }
-          finish(parseFloorBid(event.response ?? ''));
+          finish(parsePreparedBid(event.response ?? '', profile.id));
         });
       });
     } catch (error) {
@@ -760,7 +779,8 @@ export async function openAgents(
     const detail = describeRoom(fact).map(row => row.text).join(' · ');
     const state = await tools.project.change('desk', { action: 'activity', name: 'floor', detail, room }, roomSession);
     const committed = state.activity.at(-1)?.room;
-    if (!committed || committed.session !== roomSession || committed.fact.kind !== fact.kind) {
+    if (!committed || committed.session !== roomSession || committed.turn !== turn
+      || !isDeepStrictEqual(committed.fact, fact)) {
       throw new Error('Missing room ledger receipt.');
     }
     return committed.fact;
@@ -785,6 +805,7 @@ export async function openAgents(
     const agents: Agents = {
       profiles, recordRoom,
       interject,
+      recordPrepared: (turn, agent, text) => appendChatMessage(logPath, { turn, agent, role: 'assistant', text, spoken: plainSpeech(text) }),
       recordInterjection: (turn, agent, text) => appendChatMessage(logPath, { turn, agent, role: 'assistant', text }),
       start: startChatAgent(logPath, tools, capture, options?.sessionNonce, profiles.map(profile => profile.id)),
       bid,

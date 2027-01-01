@@ -1114,3 +1114,47 @@ test('mid-debounce /tool resets burst, slow recordUserTurn after Ctrl+X cannot o
   await runtime.settle();
   assert.equal(runtime.model.view, 'workspace');
 });
+
+test('live room commits preparation before CLI execution and projects one winning answer through Echo', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'desk-ready-'));
+  const env = { XDG_STATE_HOME: root, DESK_PROJECT: 'desk', DESK_PURE_TOOLCHAIN: join(root, 'missing'),
+    DESK_CHAT_LOG: join(root, 'chat.jsonl'), DESK_AGENTS_CONFIG: join(root, 'agents.json') };
+  const old = { ...process.env };
+  t.after(async () => {
+    for (const key of Object.keys(env)) {
+      if (old[key] === undefined) delete process.env[key];
+      else process.env[key] = old[key];
+    }
+    await rm(root, { recursive: true, force: true });
+  });
+  Object.assign(process.env, env);
+  const cli = `let prompt = '';
+    process.stdin.on('data', data => prompt += data);
+    process.stdin.on('end', () => {
+      if (!prompt.includes('Prepare your actual answer now')) process.exit(1);
+      console.log(JSON.stringify({score: 9, reply: 'A single answer.'}));
+    });`;
+  await writeFile(env.DESK_AGENTS_CONFIG, JSON.stringify({ agents: [
+    { id: 'codex', command: process.execPath, args: ['-e', cli] },
+    { id: 'local', command: process.execPath, args: ['-e', 'setTimeout(() => {}, 30000)'] },
+  ] }));
+  const agents = await openAgents();
+  const ctx = initDefaultContext();
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, agents), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  for (const key of 'ihello\r') await runtime.press(key);
+  await runtime.pulse(0.01);
+  for (let i = 0; i < 200 && !runtime.model.flash?.reply; i++) {
+    await new Promise(resolve => setTimeout(resolve, 25));
+    await runtime.pulse(0.01);
+  }
+  assert.match(runtime.model.flash?.text ?? '', /A single answer/u);
+  const facts = (await agents.project.read()).activity.flatMap(row => row.room ? [row.room.fact] : []);
+  const decision = facts.find(f => f.kind === 'decision');
+  assert.ok(facts.some(f => f.kind === 'prepare' && f.epoch === decision.prepared.epoch));
+  assert.equal(decision.prepared.text, 'A single answer.');
+  assert.equal(decision.ballots[1].status, 'cancelled');
+  const chat = (await readFile(env.DESK_CHAT_LOG, 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(chat.map(row => row.text), ['hello', 'A single answer.']);
+});
