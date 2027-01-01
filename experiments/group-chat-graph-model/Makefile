@@ -2,10 +2,11 @@ PORT ?= 8787
 HOST ?= 127.0.0.1
 RUST_TOOLCHAIN ?= 1.100.1
 CARGO_FLAGS ?= --locked
+KERNEL_DIR := ../../rust/chat-kernel
 
 WASM_OUT := pkg/group_chat_kernel_bg.wasm pkg-verifier/group_chat_kernel_bg.wasm
-RUST_SOURCES := $(shell find rust-kernel/src rust-kernel/tests -type f -name '*.rs') \
-                rust-kernel/Cargo.toml rust-kernel/Cargo.lock
+RUST_SOURCES := $(shell find $(KERNEL_DIR)/src $(KERNEL_DIR)/tests -type f -name '*.rs') \
+                $(KERNEL_DIR)/Cargo.toml $(KERNEL_DIR)/Cargo.lock
 
 .PHONY: all build vendor run serve test clippy headless traces verify clean
 
@@ -31,22 +32,22 @@ run serve: build
 	python3 -m http.server "$(PORT)" --bind "$(HOST)"
 
 test:
-	rustup run "$(RUST_TOOLCHAIN)" cargo test $(CARGO_FLAGS) --release --manifest-path rust-kernel/Cargo.toml
-	rustup run "$(RUST_TOOLCHAIN)" cargo test $(CARGO_FLAGS) --release --lib --tests --no-default-features --features verifier-wasm --manifest-path rust-kernel/Cargo.toml
-	rustup run "$(RUST_TOOLCHAIN)" cargo test $(CARGO_FLAGS) --release --features test-fault-harness --manifest-path rust-kernel/Cargo.toml
+	rustup run "$(RUST_TOOLCHAIN)" cargo test $(CARGO_FLAGS) --release --manifest-path $(KERNEL_DIR)/Cargo.toml
+	rustup run "$(RUST_TOOLCHAIN)" cargo test $(CARGO_FLAGS) --release --lib --tests --no-default-features --features verifier-wasm --manifest-path $(KERNEL_DIR)/Cargo.toml
+	rustup run "$(RUST_TOOLCHAIN)" cargo test $(CARGO_FLAGS) --release --features test-fault-harness --manifest-path $(KERNEL_DIR)/Cargo.toml
 
 clippy:
-	rustup run "$(RUST_TOOLCHAIN)" cargo fmt --manifest-path rust-kernel/Cargo.toml --all -- --check
-	rustup run "$(RUST_TOOLCHAIN)" cargo clippy $(CARGO_FLAGS) --all-targets --manifest-path rust-kernel/Cargo.toml -- -D warnings
-	rustup run "$(RUST_TOOLCHAIN)" cargo clippy $(CARGO_FLAGS) --lib --tests --no-default-features --features verifier-wasm --manifest-path rust-kernel/Cargo.toml -- -D warnings
-	rustup run "$(RUST_TOOLCHAIN)" cargo clippy $(CARGO_FLAGS) --all-targets --features test-fault-harness --manifest-path rust-kernel/Cargo.toml -- -D warnings
+	rustup run "$(RUST_TOOLCHAIN)" cargo fmt --manifest-path $(KERNEL_DIR)/Cargo.toml --all -- --check
+	rustup run "$(RUST_TOOLCHAIN)" cargo clippy $(CARGO_FLAGS) --all-targets --manifest-path $(KERNEL_DIR)/Cargo.toml -- -D warnings
+	rustup run "$(RUST_TOOLCHAIN)" cargo clippy $(CARGO_FLAGS) --lib --tests --no-default-features --features verifier-wasm --manifest-path $(KERNEL_DIR)/Cargo.toml -- -D warnings
+	rustup run "$(RUST_TOOLCHAIN)" cargo clippy $(CARGO_FLAGS) --all-targets --features test-fault-harness --manifest-path $(KERNEL_DIR)/Cargo.toml -- -D warnings
 
 headless:
-	rustup run "$(RUST_TOOLCHAIN)" cargo run $(CARGO_FLAGS) --release --manifest-path rust-kernel/Cargo.toml --bin headless -- --human
+	rustup run "$(RUST_TOOLCHAIN)" cargo run $(CARGO_FLAGS) --release --manifest-path $(KERNEL_DIR)/Cargo.toml --bin headless -- --human
 
 traces:
 	@mkdir -p traces
-	rustup run "$(RUST_TOOLCHAIN)" cargo run $(CARGO_FLAGS) --release --manifest-path rust-kernel/Cargo.toml --bin headless -- --all > traces/headless.jsonl
+	rustup run "$(RUST_TOOLCHAIN)" cargo run $(CARGO_FLAGS) --release --manifest-path $(KERNEL_DIR)/Cargo.toml --bin headless -- --all > traces/headless.jsonl
 
 verify: vendor traces
 	@VERIFY_RUN_NONCE="gate-a1-$$(date -u +%Y%m%dT%H%M%SZ)-$$$$"; \
@@ -57,7 +58,7 @@ verify: vendor traces
 	      traces/bundles/lying-permissive/bundle.cbor traces/bundles/truncated/bundle.cbor \
 	      traces/bundles/agy-control/bundle.cbor traces/trusted/*.cbor traces/verdicts/*.json; \
 	BUILD_TEST_HARNESS=1 CARGO_FLAGS="$(CARGO_FLAGS)" RUST_TOOLCHAIN="$(RUST_TOOLCHAIN)" bash ./build.sh && \
-	rustup run "$(RUST_TOOLCHAIN)" cargo build $(CARGO_FLAGS) --release --manifest-path rust-kernel/Cargo.toml --bin echo-presentation-verify && \
+	rustup run "$(RUST_TOOLCHAIN)" cargo build $(CARGO_FLAGS) --release --manifest-path $(KERNEL_DIR)/Cargo.toml --bin echo-presentation-verify && \
 	VERIFY_RUN_NONCE="$$VERIFY_RUN_NONCE" node ./verify-browser.mjs && \
 	test -s traces/verify-run-manifest.json && \
 	test -s traces/bundles/honest.bundle.cbor && \
@@ -65,7 +66,7 @@ verify: vendor traces
 	REQUIRE_BROWSER_FIXTURES=1 VERIFY_RUN_NONCE="$$VERIFY_RUN_NONCE" $(MAKE) test
 
 clean:
-	rustup run "$(RUST_TOOLCHAIN)" cargo clean --manifest-path rust-kernel/Cargo.toml
+	rustup run "$(RUST_TOOLCHAIN)" cargo clean --manifest-path $(KERNEL_DIR)/Cargo.toml
 	rm -f pkg/group_chat_kernel_bg.wasm pkg/group_chat_kernel_bg.wasm.d.ts \
 	      pkg/group_chat_kernel.js pkg/group_chat_kernel.d.ts pkg/package.json pkg/.gitignore
 	rm -f pkg-verifier/group_chat_kernel_bg.wasm pkg-verifier/group_chat_kernel_bg.wasm.d.ts \

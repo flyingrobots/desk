@@ -22,7 +22,8 @@ main() {
 
   local script_dir
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  local kernel_dir="${script_dir}/rust-kernel"
+  local kernel_dir
+  kernel_dir="$(cd "${script_dir}/../../rust/chat-kernel" && pwd)"
   local pkg_dir="${script_dir}/pkg"
   local pkg_verifier_dir="${script_dir}/pkg-verifier"
   local pkg_harness_dir="${script_dir}/pkg-test-harness"
@@ -58,23 +59,23 @@ main() {
   RUSTC="${rustc_bin}" CARGO_INCREMENTAL=0 command rustup run "${toolchain}" \
     cargo build "${cargo_flags[@]}" --no-default-features --features demo-kernel --release --target wasm32-unknown-unknown -j 4
   mkdir -p "${pkg_dir}"
-  command wasm-bindgen --target web --out-dir "${pkg_dir}" \
-    "${kernel_dir}/target/wasm32-unknown-unknown/release/group_chat_kernel.wasm"
+  command wasm-bindgen --target web --out-name group_chat_kernel --out-dir "${pkg_dir}" \
+    "${kernel_dir}/target/wasm32-unknown-unknown/release/desk_chat_kernel.wasm"
 
   # 2. Clean isolated offline verifier WASM (`pkg-verifier/`): `verifier-wasm` only — zero `warp-wasm`, `GroupChatKernel`, `GateABridge`, or `fault_bridge`!
   RUSTC="${rustc_bin}" CARGO_INCREMENTAL=0 command rustup run "${toolchain}" \
     cargo build "${cargo_flags[@]}" --no-default-features --features verifier-wasm --release --target wasm32-unknown-unknown -j 4
   mkdir -p "${pkg_verifier_dir}"
-  command wasm-bindgen --target web --out-dir "${pkg_verifier_dir}" \
-    "${kernel_dir}/target/wasm32-unknown-unknown/release/group_chat_kernel.wasm"
+  command wasm-bindgen --target web --out-name group_chat_kernel --out-dir "${pkg_verifier_dir}" \
+    "${kernel_dir}/target/wasm32-unknown-unknown/release/desk_chat_kernel.wasm"
 
   # 3. Optional isolated non-demo fault-bundle producer (`pkg-test-harness/`, never loaded by `index.html`).
   if [[ "${build_harness}" == "1" ]]; then
     RUSTC="${rustc_bin}" CARGO_INCREMENTAL=0 command rustup run "${toolchain}" \
       cargo build "${cargo_flags[@]}" --features test-fault-harness --release --target wasm32-unknown-unknown -j 4
     mkdir -p "${pkg_harness_dir}"
-    command wasm-bindgen --target web --out-dir "${pkg_harness_dir}" \
-      "${kernel_dir}/target/wasm32-unknown-unknown/release/group_chat_kernel.wasm"
+    command wasm-bindgen --target web --out-name group_chat_kernel --out-dir "${pkg_harness_dir}" \
+      "${kernel_dir}/target/wasm32-unknown-unknown/release/desk_chat_kernel.wasm"
   fi
 }
 
