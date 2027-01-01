@@ -155,12 +155,40 @@ Apply the [Desk boundary contract](external-effects.md) to all callers, includin
 
 **Rewind.** Restore the song, selection, permission state, mix and pending changes at the selected cut. An authorized fork before a revocation retains the earlier branch-local grant. Inspect and reproduce silently. Replaying history never sends MCP commands, plays a WAV or asks the Kitten again. A new audition requires fresh output authority. Returning to live operation reconciles physical releases even when they occurred after the selected cut.
 
+## History and remix in F8
+
+[Desk #8](https://github.com/flyingrobots/desk/issues/8) already specifies causal composition edits, exact historical TrackSpec reconstruction and a scrubber. Use that issue as the owner. Its [project prerequisite](https://github.com/flyingrobots/desk/issues/3) still applies. Keep musical types in Desk and Studio so Echo remains domain neutral. Resolve old Synth SDK names against the [current bundle pins](../sdk-and-lawpacks/README.md) before implementation.
+
+*Proposed history strip inside Changes. The two cursors are independent.*
+
+```text
+ SONG HISTORY     1 Bass ─── [2 Add pad] ─── 3 Add bells · head
+ Selected edit    2 of 3    Ada · patch added   [Show diff]
+ Audition range   bars 5–8  · stopped           [Hear this cut]
+ Left/Right Edit    Home/End First/Last    F Fork remix    Esc Back
+```
+
+- Focus the history strip to move by causal edit with arrows or a click. Show author, operation, parent and the exact selected revision. Disable movement at either end. Empty history offers no audition or fork. A single revision is selectable.
+- Reconstruct the exact historical track with its original patch, note, BPM, effects and numerical profile. A changed head cannot substitute for a missing dependency. Show the missing reference. Scrubbing alone makes no sound and leaves the live head intact.
+- **Hear this cut** explicitly requests one fresh audition. **F** asks for a child name and confirms the parent cut. Restore the branch’s permissions there. Commit the next edit on the child. Returning to the original reveals the unchanged later edits.
+- Exercise three commits in order. Add a bass part, a pad patch, then bell events. Selecting commit two must include the pad and exclude the bells. Reopen and compare its canonical TrackSpec with the original second commit. Move or delete a note and change BPM, a patch and an effect on a remix. Each edit must have its own recoverable cause.
+
+## Three related listening proposals
+
+These open planning issues have separate outcomes. The ordinary edit review above intentionally shows the author. Keep each experiment subject to its own decision.
+
+**[Blind comparison of saved takes · #65](https://github.com/flyingrobots/desk/issues/65).** Pin both revisions, identical tempo map, meter, passage length, frame rate and pre-roll. Preserve rests. Refuse mismatched timing in the first experiment. Render both in advance. Apply gain to monitoring only, attenuating to a common measured loudness with shared peak headroom. Disable matching when measurements are unreliable or a take is silent. Use a shared frame cursor and a short bounded crossfade for mid-phrase switching. If synchronized playback is unavailable, label ordinary sequential previews separately. Store A/B assignment, range, levels, render pins and private preference. Keep names out of labels, accessible descriptions, speech and filenames until explicit reveal. Keyboard A/B switches announce only the chosen letter. Reopen after both heads advance and verify the exact same takes.
+
+**[Last Bar · #103](https://github.com/flyingrobots/desk/issues/103).** For a first relay, fix meter, tempo, key and a monophonic instrument. Reject pickups, ties across cuts and hidden controller state. Four players each add four bars. The next receives only the final bar’s ordered relative events, agreed constraints and a blank four-bar canvas in a fresh context. Exclude project browsing, conversation, tool history, filenames and narration. Label any unisolated session open-book. Offer a text event list, preview, pass, branch from handoff and decline reveal. A confirmed reveal builds a separate arrangement from immutable takes. Verify identical handoff inputs for distinct hidden openings with identical final bars.
+
+**[One changed decision · #142](https://github.com/flyingrobots/desk/issues/142).** Follow [RFC 0017](../../rfcs/0017-listen-to-a-counterfactual.md). Pin the parent at the end of bar 16, including frame mapping, room context, sustained voices and effect state or reproducible pre-roll. Change just the drum mute. Start comparison at bar 15, identify the first changed event and verify the original after offline restart. If the band generates four new bars, label that result a new performance. It cannot isolate the mute decision.
+
 ## Delivery and proof
 
 | Increment | Demonstration | Keep disabled until verified |
 | --- | --- | --- |
 | 1. Read the score | Open a saved fixture in F8. Match every lane and occupied bar to its source, including a note crossing a bar. Resize without moving selection. | Invented patterns, unsourced meters and unsupported fields |
-| 2. Edit while stopped | Select one event, change its duration, restart Desk and undo. The old revision still reproduces. | Live replacement |
+| 2. Edit while stopped | Edit duration, patch and FX. Reopen, scrub to the second of three commits, audition on request and fork without moving the parent. | Live replacement |
 | 3. Compare with a Kitten | Request a change, preview both versions, accept one revision, then reproduce a same-event conflict. | Autonomous acceptance and unattended playback |
 | 4. Perform live | Demonstrate the bar 8 → 10 case, delayed acknowledgment, stop race and missing player. Repeat through UI and MCP. | Live switch on adapters without boundary evidence |
 

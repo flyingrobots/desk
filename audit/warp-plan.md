@@ -78,6 +78,8 @@ The table is Taskalisk RFC input. Bare row numbers identify proposed work. A has
 
 ## How to use the draft
 
+The [implementation checklist](warp-tasks.md) splits these rows into short tasks with local IDs. Use the table above for Taskalisk RFC input. The checklist links to existing issues and carries the detailed test plans.
+
 Run `taskalisk rfc --rfc audit/warp-plan.md --repo flyingrobots/desk` from the repository root. This previews the rows. A row ready for filing may still have open prerequisites. Only filed issues enter the live DAG. Preserve row references until real issue IDs are available.
 
 Rows 17–21 cover evidence, live dispatch and branching. Row 18 gates every new external release path, including setups and devices, before live activation. Earlier rows may run with inert adapters. Rows 22–23 prove the first authoring route. Apply the [lawpack verification plan](../docs/topics/sdk-and-lawpacks/warp-lawpacks.md#build-and-verification-plan) independently to each additional public operation before advertising it. Pure projections and private kernel rules do not depend on the room authoring experiment.
