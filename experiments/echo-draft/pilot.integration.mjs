@@ -481,6 +481,77 @@ for (const [where, keys, expected, reject] of [
   });
 }
 
+test('read-only recovery can scroll through a long draft without writing', async t => {
+  let ticks = 0;
+  const engine = openEchoDraftEngine(bindings, 'normal', () => {
+    if (++ticks === 2) throw Error('receipt unavailable');
+  });
+  const ctx = initDefaultContext();
+  let paste;
+  const app = createDeskApp(ctx, engine, undefined, undefined, [], undefined, 0,
+    undefined, emit => { paste = emit; return { dispose() {} }; });
+  const runtime = await testRuntime(app, { ctx, pulseFps: false });
+  t.after(async () => { await runtime.teardown(); engine.dispose(); });
+  await runtime.resize(100, 24);
+  const text = 'prefix\nb\nc\nd\ne\nf\ng\nh';
+  paste(text);
+  await runtime.settle();
+  await runtime.press('\r');
+  await runtime.pulse(7);
+  const frame = () => Array.from({ length: 24 }, (_, y) => runtime.frame.getRow(y).map(c => c.char).join('')).join('\n');
+  assert.match(frame(), /Echo unavailable/u);
+  assert.doesNotMatch(frame(), /prefix/u);
+  for (const _ of text) await runtime.press('\x1b[D');
+  assert.match(frame(), /prefix/u);
+  assert.equal(runtime.model.cursor, 0);
+  await runtime.press('\x1b[C');
+  assert.equal(runtime.model.cursor, 1);
+  assert.equal(runtime.model.text, text);
+  assert.equal(ticks, 2);
+});
+
+for (const committed of [false, true]) {
+  test(`failed pilot readback stops the adapter, committed=${committed}`, async t => {
+    const ticks = [];
+    const module = {
+      PilotDraft: class extends bindings.PilotDraft {
+        submitPrompt(...args) {
+          if (committed) super.submitPrompt(...args)?.free();
+          throw Error('pilot could not confirm the outcome');
+        }
+      },
+    };
+    const engine = openEchoDraftEngine(module, 'normal', tick => ticks.push(tick), true);
+    let draft;
+    const sub = engine.subscribeToDraft(event => { draft = event; });
+    // At the rotation boundary a new edit could otherwise open a fresh pilot.
+    for (let n = 1; n <= 255; n++) {
+      engine.dispatch({ type: 'draft.replace', basis: draft.basis, text: String(n) });
+    }
+    const before = draft;
+    const calls = [];
+    const ctx = initDefaultContext();
+    const app = createDeskApp(ctx, engine, undefined, {
+      profiles: [{ id: 'ada', command: 'ada', args: [], input: 'stdin' }],
+      async recordUserTurn() { calls.push('record'); },
+      start() { calls.push('start'); return { dispose() {} }; },
+    });
+    const runtime = await testRuntime(app, { ctx, pulseFps: false });
+    t.after(async () => { await runtime.teardown(); sub.dispose(); engine.dispose(); });
+    await runtime.resize(100, 24);
+    await runtime.press('i');
+    await runtime.press('\r');
+    await runtime.pulse(1);
+    assert.equal(engine.unavailable, true);
+    assert.match(runtime.frame.getRow(0).map(c => c.char).join(''), /Echo unavailable/u);
+    assert.throws(() => engine.dispatch({ type: 'draft.replace', basis: draft.basis, text: 'later' }), /stopped/u);
+    assert.throws(() => engine.dispatch({ type: 'prompt.submit', text: 'later' }), /stopped/u);
+    assert.equal(ticks.length, committed ? 256 : 255);
+    assert.equal(draft, before);
+    assert.deepEqual(calls, []);
+  });
+}
+
 test('receipt delivery failure stops the pilot before it can release another prompt', t => {
   let calls = 0;
   const engine = openEchoDraftEngine(bindings, 'normal', () => {

@@ -52,7 +52,8 @@ and keeps the editor open. Shorten the draft before retrying. If you see
 **Prompt status unknown**, Echo may have committed before the receipt failed.
 Desk withholds the room request. Missing history cannot establish whether
 Echo committed. When Echo stops, Desk shows the last confirmed draft as
-read-only. Preserve its text before restarting. Restarting opens a new
+read-only. Use the left and right arrow keys to reveal earlier or later lines.
+Preserve the text before restarting. Restarting opens a new
 session and cannot resolve the earlier attempt. Paused dictation confirms
 the assembled draft in a separate edit before attempting submission.
 

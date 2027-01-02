@@ -77,12 +77,12 @@ export function openEchoDraftEngine(
       if (submit && (!command.text.isWellFormed() || command.text.trim() === '')) return;
       let basis = command.basis ?? (submit ? latest.basis : undefined);
       if (basis === undefined) throw new Error('An Echo edit requires an observed basis.');
+      if (basis !== latest.basis) throw new Error('Echo pilot refused a stale or foreign draft basis.');
       // Leave one attempt for submission or a clear. A nonempty replacement can start
       // a new Echo session without inventing a synthetic edit for the old text.
       const local = latest.revision > 0n && latest.commitId === undefined;
       const rotate = local ? Buffer.byteLength(command.text) <= 256 * 1024 : latest.revision - revisionBase >= 255n;
       if (!submit && continuous && rotate && command.text && command.text !== latest.text) {
-        if (basis !== latest.basis) throw new Error('Stale Echo draft basis.');
         const replacement = new PilotDraft();
         const initial = takeReading(replacement.read());
         if (initial.basis === undefined) {
@@ -96,6 +96,7 @@ export function openEchoDraftEngine(
         basis = initial.basis;
       }
       let next: DraftChanged | undefined;
+      let failed = false;
       try {
         const reading = submit
           ? pilot.submitPrompt(basis, command.text, command.clearDraft ?? command.text === latest.text)
@@ -110,9 +111,14 @@ export function openEchoDraftEngine(
           dropNext = false;
           next = Object.freeze({ ...takeReading(pilot.read()), recovered: true });
         }
+      } catch (error) {
+        failed = true;
+        throw error;
       } finally {
-        // Export committed evidence even if complete readback failed.
+        // A tick may survive a failed readback. Export that evidence, but
+        // never let successful delivery reopen a potentially stopped pilot.
         publishTick(basis, next);
+        if (failed) stopped = true;
       }
       const accepted = Object.freeze({ ...next, revision: next.revision + revisionBase });
       latest = accepted;

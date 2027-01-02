@@ -2149,7 +2149,9 @@ export function createCosmosRuntime(
         }]];
         return [{ ...model, editorLayer: undefined, focus: model.chat.open ? focusView(model.focus, 'chat') : model.focus }, []];
       }
-      if (engine.unavailable || typeof action !== 'object') return [model, []];
+      if (typeof action !== 'object') return [model, []];
+      // A read-only draft can span more rows than the composer shows.
+      if (engine.unavailable && !['left', 'right', 'home', 'end'].includes(action.key)) return [model, []];
 
       if (action.key === 'enter' && !action.ctrl && !action.alt && !action.shift) {
         if (model.text.trim() === '') {
