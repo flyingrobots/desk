@@ -59,6 +59,13 @@ Restarting opens a new
 session and cannot resolve the earlier attempt. Paused dictation confirms
 the assembled draft in a separate edit before attempting submission.
 
+If a CLI bidder cannot be stopped, Desk records the actor, turn, preparation
+epoch and a limited error code in a `desk.bid-stop.v1` project event when
+storage is available. A denied stop cannot count as a vote. On POSIX the
+host sends SIGKILL to the dedicated group while it still owns the leader.
+There is no grace period or delayed retry against a reused process ID.
+An escaped helper can outlive the group. A missing record cannot prove exit.
+
 The status command checks engine initialization. Its JSON Lines output
 points to the receipt and history segment. Pass `--human` for prose.
 

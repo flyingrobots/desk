@@ -314,9 +314,20 @@ export function createCosmosRuntime(
   const roomAgents: readonly RoomAgentPort[] = (agents?.profiles ?? []).map((profile): RoomAgentPort => ({
     id: profile.id,
     async bid(window, signal) {
-      if (!await pendingTurnChain || signal.aborted) return { pass: true, score: 0 };
+      const chain = pendingTurnChain;
+      if (!await chain || signal.aborted) return { pass: true, score: 0 };
       if (agents?.bid !== undefined) {
-        return await agents.bid(configuredAgent(profile, currentSettings), window, signal);
+        // The floor discards late ballots. Cleanup still belongs to this
+        // preparation, even if another post has since taken the floor.
+        const human = currentHuman;
+        const preparationEpoch = room.epoch;
+        const result = await agents.bid(configuredAgent(profile, currentSettings), window, signal);
+        if (signal.aborted && result.stopError !== undefined && human) {
+          void recordRoom({
+            kind: 'bidStopFailed', id: profile.id, human, preparationEpoch, code: result.stopError,
+          }, chain).catch(ledgerWriteFailed);
+        }
+        return result;
       }
       const preferred = agents?.defaultAgent ?? agents?.profiles[0]?.id;
       return profile.id === preferred ? { pass: false, score: 10 } : { pass: true, score: 0 };
@@ -439,9 +450,14 @@ export function createCosmosRuntime(
 
   async function recordRoom(fact: RoomFact, turn: Promise<string | undefined>) {
     const turnId = await turn;
+    if (fact.kind === 'bidStopFailed' && !agents?.recordRoom) throw Error('Missing room recorder.');
     const committed = agents?.recordRoom ? await agents.recordRoom(fact, turnId) : fact;
     roomEmit?.({ type: 'floor.ledger', lines: describeRoom(committed) });
     return committed;
+  }
+
+  function ledgerWriteFailed(): void {
+    roomEmit?.({ type: 'floor.ledger', lines: [{ text: 'Ledger write failed', tone: 'error' }] });
   }
 
   async function authorizeFloor(fact: Preparation | FloorDecision, chain: Promise<string | undefined>) {
@@ -471,9 +487,7 @@ export function createCosmosRuntime(
     const chain = fact.kind !== 'cancel' ? pendingTurnChain
       : pendingPost ? Promise.resolve(pendingPost.priorId)
       : currentBurstTurnId ? Promise.resolve(currentBurstTurnId) : evaluatingTurn;
-    void recordRoom(fact, turn ? Promise.resolve(turn) : chain).catch(() => {
-      roomEmit?.({ type: 'floor.ledger', lines: [{ text: 'Ledger write failed', tone: 'error' }] });
-    });
+    void recordRoom(fact, turn ? Promise.resolve(turn) : chain).catch(ledgerWriteFailed);
   }
 
   async function authorizeBids(intent: Preparation): Promise<Preparation> {
