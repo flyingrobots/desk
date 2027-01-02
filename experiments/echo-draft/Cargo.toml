@@ -10,6 +10,13 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+blake3 = { version = "1.0", default-features = false }
+echo-wasm-abi = { git = "https://github.com/flyingrobots/echo.git", rev = "845b53191fa487233b6e99f51af0c02551cdb06b", default-features = false, features = ["std"] }
+hex = { version = "0.4", default-features = false, features = ["alloc"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+unicode-segmentation = "1.13"
+warp-core = { git = "https://github.com/flyingrobots/echo.git", rev = "845b53191fa487233b6e99f51af0c02551cdb06b", default-features = false, features = ["trusted_runtime", "native_rule_bootstrap", "footprint_enforce_release"] }
 js-sys = "=0.3.107"
 warp-wasm = { git = "https://github.com/flyingrobots/echo.git", rev = "845b53191fa487233b6e99f51af0c02551cdb06b", default-features = false, features = ["trusted-edit-host"] }
 wasm-bindgen = "=0.2.130"

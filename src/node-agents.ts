@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { describeRoom, humanPostIndex, requireCurrentHuman } from './room-ledger.js';
+import { describeRoom, draftSubmissionId, humanPostIndex, requireCurrentHuman, type RoomRecord } from './room-ledger.js';
 import { listenerPrompt, parseInterjection, type Listen } from './interjection.js';
 import { speechPrefix, type StudioAction, type StudioAdmission } from './studio-bridge.js';
 import type { TickArtifactSink } from './echo-draft-engine.js';
@@ -17,7 +17,7 @@ import { appendChatMessage, assemblePromptWithContext, bidPromptWithContext, cha
 import { openPureTools, routeCompletedTurn, type PureTools, type StructuredReply } from './node-pure-tools.js';
 import { isToolCommand, object, toolRequest, TOOL_HELP } from './pure-tool-protocol.js';
 import { AGENT_OUTPUT_LIMIT, parseFloorBid, type AgentBidResult, type AgentEvent, type AgentProfile, type Agents } from './agents.js';
-import { RECENT_WINDOW_SIZE } from './group-chat.js';
+import { normalizeHumanInput, RECENT_WINDOW_SIZE } from './group-chat.js';
 import { syncKittensToWarp } from './kittens.js';
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -863,9 +863,35 @@ export async function openAgents(
   const start = startChatAgent(logPath, tools, capture, options?.sessionNonce);
   const bid = bidChatAgent(logPath);
   const roomSession = randomUUID();
+  // Emergency interlock only. The next submission must reconcile an uncertain
+  // Stop with the verified project before it can acquire any floor authority.
+  type Stop = RoomRecord & { fact: Extract<RoomRecord['fact'], { kind: 'cancel' }> };
+  const unconfirmedStops = new Set<Stop>();
+  let stopping: Promise<void> = Promise.resolve();
+  function queueStop<T>(operation: () => Promise<T>) {
+    const result = stopping.then(operation);
+    stopping = result.then(() => undefined, () => undefined);
+    return result;
+  }
+  function requireConfirmedStops() {
+    if (unconfirmedStops.size) throw Error('A Stop still needs reconciliation.');
+  }
+  async function reconcileStops() {
+    for (const room of unconfirmedStops) {
+      const state = await tools.project.read();
+      const recovery = { ...room, fact: { ...room.fact, recovered: true as const } };
+      const found = state.activity.some((row, index) => row.actor === 'desk'
+        && (isDeepStrictEqual(row.room, room) || isDeepStrictEqual(row.room, recovery))
+        && state.ticks[index]?.posture === 'committed' && !!state.ticks[index]?.commitId);
+      if (!found) await persistRoom(recovery);
+      unconfirmedStops.delete(room);
+    }
+  }
   const recordUserTurn: NonNullable<Agents['recordUserTurn']> = (
     prompt, agent = 'floor', turnId, submissionId = randomUUID(), mentions = [],
   ) => deliverSubmission(projection, submissionId, async () => {
+    if (unconfirmedStops.size) await queueStop(reconcileStops);
+    requireConfirmedStops();
     const turn = turnId ?? randomUUID();
     const fact = { kind: 'human', submissionId, agent, text: prompt, mentions: [...mentions], projection } as const;
     const room = { session: roomSession, recordedAtMs: Date.now(), turn, fact };
@@ -903,11 +929,13 @@ export async function openAgents(
       throw Error('Missing or conflicting human submission.');
     }
     const reference = { submissionId: post.submissionId, commitId };
+    requireConfirmedStops();
     requireCurrentHuman(state, roomSession, turn, reference);
     return reference;
   };
   const verifyRoomRelease: NonNullable<Agents['verifyRoomRelease']> = async (intent, turn) => {
     const state = await tools.project.read();
+    requireConfirmedStops();
     requireCurrentHuman(state, roomSession, turn, intent.human);
     const index = state.activity.findLastIndex(({ room }) => room?.session === roomSession
       && (room.fact.kind === 'prepare' || room.fact.kind === 'decision'));
@@ -918,16 +946,26 @@ export async function openAgents(
   };
   const abandonRecordedTurn: NonNullable<Agents['abandonRecordedTurn']> = () => {};
   const toolShelf = () => tools.shelf();
-  const recordRoom: NonNullable<Agents['recordRoom']> = async (fact, turn) => {
-    const room = { session: roomSession, recordedAtMs: Date.now(), ...(turn ? { turn } : {}), fact };
-    const detail = describeRoom(fact).map(row => row.text).join(' · ');
+  async function persistRoom(room: RoomRecord) {
+    const detail = describeRoom(room.fact).map(row => row.text).join(' · ');
     const state = await tools.project.change('desk', { action: 'activity', name: 'floor', detail, room }, roomSession);
-    const committed = state.activity.at(-1)?.room;
-    if (!committed || committed.session !== roomSession || committed.turn !== turn
-      || !isDeepStrictEqual(committed.fact, fact)) {
-      throw new Error('Missing room ledger receipt.');
-    }
-    return committed.fact;
+    const committed = state.activity.at(-1);
+    const tick = state.ticks.at(-1);
+    if (committed?.actor !== 'desk' || !committed.room || !isDeepStrictEqual(committed.room, room)
+      || tick?.posture !== 'committed' || !tick.commitId) throw Error('Missing room ledger receipt.');
+    return committed.room.fact;
+  }
+  const recordRoom: NonNullable<Agents['recordRoom']> = async (fact, turn) => {
+    const basis = { session: roomSession, recordedAtMs: Date.now(), ...(turn ? { turn } : {}) };
+    if (fact.kind === 'prepare' || fact.kind === 'decision') requireConfirmedStops();
+    if (fact.kind !== 'cancel') return persistRoom({ ...basis, fact });
+    const stop = { ...basis, fact };
+    unconfirmedStops.add(stop);
+    return queueStop(async () => {
+      const committed = await persistRoom(stop);
+      unconfirmedStops.delete(stop);
+      return committed;
+    });
   };
   const xdg = process.env['XDG_CONFIG_HOME'];
   const root = xdg && isAbsolute(xdg) ? xdg : join(homedir(), '.config');
@@ -948,6 +986,40 @@ export async function openAgents(
     }
     const agents: Agents = {
       profiles, recordRoom, verifyHumanPost, verifyRoomRelease,
+      async postDraft(entry, source, text, submitted) {
+        const { session, commitId: bindingId, binding } = structuredClone(entry);
+        const submissionId = draftSubmissionId(bindingId, source);
+        const draft = structuredClone(submitted);
+        let state = await tools.project.read();
+        const owner = state.roomBindings?.get(session) ?? -1;
+        const bound = state.activity[owner]?.room?.fact;
+        if (bound?.kind !== 'bind' || !isDeepStrictEqual(bound.binding, binding)
+          || state.ticks[owner]?.commitId !== bindingId) throw Error('Conflicting room binding.');
+        let index = humanPostIndex(state.activity, submissionId);
+        if (draft && index === -1) {
+          requireConfirmedStops();
+          if (session !== roomSession || draft.source !== source || draft.bindingId !== bindingId) {
+            throw Error('Conflicting draft submission.');
+          }
+          const { mentions } = normalizeHumanInput(text, profiles.map(profile => profile.id));
+          const fact = { kind: 'human', submissionId, agent: 'floor', text, mentions, projection, draft } as const;
+          await tools.project.change('human:local', {
+            action: 'activity', name: 'turn', detail: 'Message sent',
+            room: { session, recordedAtMs: Date.now(), turn: randomUUID(), fact },
+          }, submissionId).catch(() => undefined);
+          state = await tools.project.read();
+          index = humanPostIndex(state.activity, submissionId);
+        }
+        // A lost acknowledgement and a cold duplicate use the same read-only lookup.
+        const row = state.activity[index];
+        const fact = row?.room?.fact;
+        const tick = state.ticks[index];
+        if (binding.ownerEpoch !== state.roomBindings?.size || row?.actor !== 'human:local'
+          || row.room?.session !== session || !row.room.turn || fact?.kind !== 'human' || !fact.draft
+          || fact.projection !== projection || fact.text !== text || (draft && !isDeepStrictEqual(fact.draft, draft))
+          || tick?.posture !== 'committed' || !tick.commitId) throw Error('Missing or conflicting draft post.');
+        return { submissionId, turn: row.room.turn, commitId: tick.commitId, draft: fact.draft };
+      },
       async bindRoom(binding, resume) {
         const fact = { kind: 'bind', binding: structuredClone(binding), projection, profiles: profiles.map(p => p.id) } as const;
         const retained = structuredClone(resume);

@@ -1,3 +1,4 @@
+import { openInspection, type PilotInspection } from './draft-inspection.js';
 import { createEventBus } from '@flyingrobots/bijou-tui';
 import type { DeskEngine, DraftChanged } from './desk-engine.js';
 import { DeskEchoTickSchema } from './generated/cli/cli.zod.js';
@@ -16,6 +17,7 @@ interface PilotReading {
 }
 
 interface PilotDraft {
+  openInspection(basis: string): PilotInspection | undefined;
   read(): PilotReading;
   replace(basis: string, text: string): PilotReading;
   tickArtifact(index: number): unknown;
@@ -34,11 +36,21 @@ export function openEchoDraftEngine(
   if (!hasPilotDraft(module)) throw new Error('The Echo draft pilot bindings are incompatible.');
   const { PilotDraft } = module;
   let pilot = new PilotDraft();
+  // A rotating edit opens a new session before its receipt can be checked.
+  // Keep the last confirmed session available only as an inspection source.
+  let retained: PilotDraft | undefined;
+  function releaseRetained() {
+    retained?.free();
+    retained = undefined;
+  }
   let revisionBase = 0n;
   const bus = createEventBus<DraftChanged>();
   let latest: DraftChanged;
   let tickIndex = 0;
   let stopped = false;
+  let publishing = false;
+  let disposed = false;
+  let inspection: ReturnType<typeof openInspection> | undefined;
   let dropNext = publications === 'drop-first';
 
   try {
@@ -70,31 +82,42 @@ export function openEchoDraftEngine(
   }
 
   return {
+    get unavailable() { return stopped; },
+    inspect(command) {
+      if (!stopped || publishing || disposed || !latest.basis) return;
+      if (!inspection) {
+        const view = (retained ?? pilot).openInspection(latest.basis);
+        if (!view) return;
+        inspection = openInspection(view);
+      }
+      return inspection.move(command);
+    },
     dispatch(command) {
       if (stopped) throw new Error('Echo pilot stopped.');
       const submit = command.type === 'prompt.submit';
       if (submit && (!command.text.isWellFormed() || command.text.trim() === '')) return;
       let basis = command.basis ?? (submit ? latest.basis : undefined);
       if (basis === undefined) throw new Error('An Echo edit requires an observed basis.');
+      if (basis !== latest.basis) throw new Error('Echo pilot refused a stale or foreign draft basis.');
       // Leave one attempt for submission or a clear. A nonempty replacement can start
       // a new Echo session without inventing a synthetic edit for the old text.
       const local = latest.revision > 0n && latest.commitId === undefined;
       const rotate = local ? Buffer.byteLength(command.text) <= 256 * 1024 : latest.revision - revisionBase >= 255n;
       if (!submit && continuous && rotate && command.text && command.text !== latest.text) {
-        if (basis !== latest.basis) throw new Error('Stale Echo draft basis.');
         const replacement = new PilotDraft();
         const initial = takeReading(replacement.read());
         if (initial.basis === undefined) {
           replacement.free();
           throw new Error('Missing initial Echo draft basis.');
         }
-        pilot.free();
+        retained = pilot;
         pilot = replacement;
         revisionBase = latest.revision;
         tickIndex = 0;
         basis = initial.basis;
       }
       let next: DraftChanged | undefined;
+      let failed = false;
       try {
         const reading = submit
           ? pilot.submitPrompt(basis, command.text, command.clearDraft ?? command.text === latest.text)
@@ -109,12 +132,26 @@ export function openEchoDraftEngine(
           dropNext = false;
           next = Object.freeze({ ...takeReading(pilot.read()), recovered: true });
         }
+      } catch (error) {
+        failed = true;
+        throw error;
       } finally {
-        // Export committed evidence even if complete readback failed.
-        publishTick(basis, next);
+        // A tick may survive a failed readback. Export that evidence, but
+        // never let successful delivery reopen a potentially stopped pilot.
+        publishing = true;
+        try {
+          publishTick(basis, next);
+        } finally {
+          publishing = false;
+          if (failed || disposed) stopped = true;
+        }
       }
-      const accepted = Object.freeze({ ...next, revision: next.revision + revisionBase });
+      const accepted = Object.freeze({
+        ...next, revision: next.revision + revisionBase,
+        ...(submit && next.commitId && next.text === command.text ? { submittedFrom: basis } : {}),
+      });
       latest = accepted;
+      releaseRetained();
       bus.emit(accepted);
       if (!submit) return;
       if (!accepted.commitId || !accepted.basis) throw new Error('Missing Echo submission receipt.');
@@ -133,7 +170,11 @@ export function openEchoDraftEngine(
       return subscription;
     },
     dispose() {
+      if (disposed) return;
+      disposed = true;
       stopped = true;
+      inspection?.dispose();
+      releaseRetained();
       bus.dispose();
       pilot.free();
     },
@@ -162,6 +203,7 @@ function hasPilotDraft(module: unknown): module is { PilotDraft: new () => Pilot
     && 'read' in prototype && typeof prototype.read === 'function'
     && 'replace' in prototype && typeof prototype.replace === 'function'
     && 'tickArtifact' in prototype && typeof prototype.tickArtifact === 'function'
+    && 'openInspection' in prototype && typeof prototype.openInspection === 'function'
     && 'submitPrompt' in prototype && typeof prototype.submitPrompt === 'function'
     && 'free' in prototype && typeof prototype.free === 'function';
 }
