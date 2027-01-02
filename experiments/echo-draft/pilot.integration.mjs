@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { deskWindowMain } from '../../scripts/desk-cli.mjs';
+import { DeskEchoTickSchema } from '../../dist/generated/cli/cli.zod.js';
 import { setImmediate } from 'node:timers/promises';
 import { createRequire } from 'node:module';
 import test from 'node:test';
@@ -100,7 +104,7 @@ test('replaying the same synthetic edits in fresh sessions reproduces commit IDs
   assert.deepEqual(replay(), replay());
 });
 
-test('a prompt beyond the Echo budget remains editable and submits through Rust without a tick artifact', () => {
+test('a prompt beyond the Echo budget stays editable but cannot bypass Echo', () => {
   const artifacts = [];
   const engine = openEchoDraftEngine(bindings, 'normal', (artifact) => artifacts.push(artifact));
   let reading;
@@ -110,7 +114,7 @@ test('a prompt beyond the Echo budget remains editable and submits through Rust 
     engine.dispatch({ type: 'draft.replace', basis: reading.basis, text });
     assert.equal(reading.text, text);
     assert.equal(reading.commitId, undefined);
-    assert.deepEqual(engine.dispatch({ type: 'prompt.submit', text: reading.text }), { type: 'prompt.submitted', text });
+    assert.equal(engine.dispatch({ type: 'prompt.submit', text: reading.text }), undefined);
     engine.dispatch({ type: 'draft.replace', basis: reading.basis, text: '' });
     assert.equal(reading.text, '');
     assert.deepEqual(artifacts, []);
@@ -231,4 +235,112 @@ test('the Desk Wasm pilot retains A’s tick identity but has no historical text
   } finally {
     draft.free();
   }
+});
+
+test('Echo commits prompt content, clears an active draft and preserves queued input', t => {
+  const ticks = [];
+  const engine = openEchoDraftEngine(bindings, 'normal', tick => ticks.push(tick));
+  t.after(() => engine.dispose());
+  let draft;
+  engine.subscribeToDraft(value => { draft = value; });
+  const stale = draft.basis;
+  const text = 'Café 🌱\nline 2';
+  engine.dispatch({ type: 'draft.replace', text, basis: stale });
+  assert.equal(engine.dispatch({ type: 'prompt.submit', text: ' \t\n' }), undefined);
+  assert.throws(() => engine.dispatch({ type: 'prompt.submit', text, basis: stale }), /stale/u);
+  assert.equal(ticks.length, 1);
+  const submitted = engine.dispatch({ type: 'prompt.submit', text });
+  assert.equal(ticks.length, 2);
+  assert.equal(draft.text, '');
+  assert.equal(ticks[1].worldlineTickAfter, '2');
+  assert.equal(ticks[1].basisDigestBefore, ticks[0].basisDigestAfter);
+  assert.ok(ticks[1].insertedBytes >= Buffer.byteLength(text));
+  assert.deepEqual(submitted, { type: 'prompt.submitted', text, basis: draft.basis, commitId: ticks[1].commitId });
+  assert.equal(draft.commitId, submitted.commitId);
+  const retained = '\0prompt.submit:1:2:hi\nnew';
+  for (let i = 0; i < 20; i++) {
+    const next = retained + i;
+    engine.dispatch({ type: 'draft.replace', text: next, basis: draft.basis });
+    const queued = engine.dispatch({ type: 'prompt.submit', text, basis: draft.basis });
+    assert.equal(draft.text, next);
+    assert.equal(queued.basis, draft.basis);
+    assert.equal(queued.commitId, ticks.at(-1).commitId);
+    assert.equal(ticks.at(-1).basisDigestBefore, ticks.at(-2).basisDigestAfter);
+    assert.equal(ticks.at(-1).worldlineTickAfter, String(4 + i * 2));
+  }
+  const duplicate = draft.text;
+  engine.dispatch({ type: 'prompt.submit', text: duplicate, clearDraft: false, basis: draft.basis });
+  assert.equal(draft.text, duplicate);
+  assert.equal(ticks.length, 43);
+});
+
+test('different queued prompts of identical length commit different Echo states', () => {
+  function submit(text) {
+    const ticks = [];
+    const engine = openEchoDraftEngine(bindings, 'normal', tick => ticks.push(tick));
+    try {
+      engine.dispatch({ type: 'prompt.submit', text });
+      assert.equal(ticks.length, 1);
+      return ticks[0].stateRootAfter;
+    } finally {
+      engine.dispose();
+    }
+  }
+  assert.notEqual(submit('one'), submit('two'));
+});
+
+test('Desk sends normalized input with one correlated prompt tick in Parley history', async t => {
+  const cwd = process.cwd();
+  const dir = mkdtempSync(join(tmpdir(), 'desk-submit-'));
+  const history = join(dir, 'history');
+  t.after(() => {
+    process.chdir(cwd);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  process.chdir(dir);
+  const input = '@ada hello';
+  let submitted;
+  const status = await deskWindowMain(history, async emit => {
+    const engine = openEchoDraftEngine(bindings, 'normal', emit, true);
+    const ctx = initDefaultContext();
+    const agents = {
+      profiles: [{ id: 'ada', command: 'ada', args: [], input: 'stdin' }],
+      async recordUserTurn(_text, _agent, priorId) { return priorId ?? 'turn-1'; },
+      start() { return { dispose() {} }; },
+    };
+    const app = createDeskApp(ctx, engine, undefined, agents);
+    const runtime = await testRuntime(app, { ctx, pulseFps: false });
+    try {
+      for (const key of ['i', ...input, '\r']) await runtime.press(key);
+      submitted = runtime.messages.find(message => message.type === 'prompt.submitted');
+      assert.equal(runtime.model.text, '');
+      assert.equal(runtime.model.basis, submitted.basis);
+    } finally {
+      await runtime.teardown();
+      engine.dispose();
+    }
+  });
+  assert.equal(status, 0);
+  assert.equal(submitted.text, 'hello');
+  const records = readdirSync(history).flatMap(file => readFileSync(join(history, file), 'utf8').trim().split('\n').map(JSON.parse));
+  const ticks = records.filter(record => record._schema?.id === 'desk.echo.tick');
+  assert.equal(ticks.length, input.length + 1);
+  const last = DeskEchoTickSchema.parse(ticks.at(-1));
+  assert.equal(last.commitId, submitted.commitId);
+  assert.equal(last.worldlineTickAfter, String(input.length + 1));
+  assert.equal(last.basisDigestBefore, ticks.at(-2).basisDigestAfter);
+  assert.ok(!JSON.stringify(ticks).includes('hello'));
+});
+
+test('receipt delivery failure stops the pilot before it can release another prompt', t => {
+  let calls = 0;
+  const engine = openEchoDraftEngine(bindings, 'normal', () => {
+    calls++;
+    throw new Error('receipt unavailable');
+  });
+  t.after(() => engine.dispose());
+  const submit = () => engine.dispatch({ type: 'prompt.submit', text: 'one' });
+  assert.throws(submit, /receipt unavailable/u);
+  assert.throws(submit, /stopped/u);
+  assert.equal(calls, 1);
 });

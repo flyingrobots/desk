@@ -158,6 +158,7 @@ export function validateTrackSpec(raw: unknown): TrackSpecInput | undefined {
 
 export function serializeTrackSpec(spec: TrackSpecInput): string {
   const lines: string[] = [
+    `DESK-TRACK/1 patches=${spec.patches.length} notes=${spec.notes.length}`,
     `TRACK bpm=${spec.bpm} ticks_per_beat=${spec.ticksPerBeat}`,
     `DELAY left_ms=${spec.delay.leftMs} right_ms=${spec.delay.rightMs} feedback=${spec.delay.feedback} damp=${spec.delay.damp} mix=${spec.delay.mix}`,
     `REVERB room_size=${spec.reverb.roomSize} damp=${spec.reverb.damp} mix=${spec.reverb.mix}`,
@@ -179,6 +180,8 @@ export function serializeTrackSpec(spec: TrackSpecInput): string {
 function parseActionObject(raw: unknown): StudioAction | undefined {
   if (!isRecord(raw)) return undefined;
   const op = raw['op'] ?? raw['action'] ?? raw['type'];
+  // A JSONL directive cannot acquire Studio authority through a second tag.
+  if ('type' in raw && raw['type'] !== op) return undefined;
   if (op === 'ambient.stop') return { type: 'ambient.stop' };
   if (op === 'ambient.start') return { type: 'ambient.start' };
   if (op === 'studio.exit') return { type: 'studio.exit' };

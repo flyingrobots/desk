@@ -1,0 +1,6 @@
+TRACK bpm=120 ticks_per_beat=4
+DELAY left_ms=10 right_ms=10 feedback=0 damp=0 mix=0
+REVERB room_size=0 damp=0.3 mix=0
+PATCH waveform=0 detune=0 cutoff=1200 resonance=0 attack=1 decay=5 sustain=0 release=10
+NOTE channel=0 midi=0 start=0 dur=1 vel=0
+END

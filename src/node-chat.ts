@@ -4,6 +4,7 @@ import { Readable } from 'node:stream';
 import type { RecordSnapshot } from './blocks/record-list.js';
 import { agentColor } from './ui/agent-colors.js';
 import { agentPersona } from './agent-persona.js';
+import { MAX_AGENT_TURN_BYTES, MAX_BID_UNITS, MAX_LINE_BYTES, MAX_RECORDS, MAX_REPLY_UNITS } from './agent-protocol.js';
 import { createReadStream, readFileSync } from 'node:fs';
 import { mkdir, open, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -284,10 +285,18 @@ export function assemblePromptWithContext(
     ? `You are joining the group chat after ${partner} (whose reply to current appears at the end of history). Build on or respond to what was just said without repeating points already made. Keep the exchange natural and concise.`
     : 'Respond to the conversation naturally. The full Desk chat history is included in history.';
   const instruction = task + (required ? ' You were directly addressed or called on and should reply.'
-    : ' If you have nothing distinct or helpful to add, return exactly [PASS].');
+    : ' If you have nothing distinct or helpful to add, return {"type":"pass"} alone.');
+  const wire = '\nFor conversation return JSONL only, one complete object per line, no Markdown fences or prose outside it. '
+    + 'Use one record per sentence, e.g. {"type":"reply","display":"**Four.**","spoken":"Four.","subtitles":"4"}. '
+    + 'Only display is required alongside type. Escape line breaks. Limit text fields to ' + MAX_REPLY_UNITS + ' UTF-16 units, '
+    + 'lines to ' + MAX_LINE_BYTES + ' UTF-8 bytes and turns to ' + MAX_RECORDS + ' records and ' + MAX_AGENT_TURN_BYTES + ' bytes. '
+    + 'Never put private messages, controls or handoffs in speech. '
+    + 'Structured tool, handoff, message and context requests have no live grants here. '
+    + 'Do not request a tool by name, args and when (before_reply, immediate or after_reply). '
+    + 'Use the separate single-call format below for available actions. Never mix formats.';
   const searchHelp = '\nTo search the chat log for older messages or specific speakers, reply with a single line: '
     + 'DESK_CHAT_SEARCH {"query":"keywords","agent":"optional-agent-id","limit":20}';
-  const header = setting + instruction
+  const header = setting + instruction + wire
     + ' Count any flourish toward the requested length. Keep the spoken version equally concise.\n\n'
     + ambyteSkill + '\n\nCurrent Desk capabilities: ' + capabilities + searchHelp
     + '\nWhen acting, the call format overrides all conversational style instructions.'
@@ -329,7 +338,8 @@ export function bidPromptWithContext(
     + 'Prepare your actual answer now. The window is conversation data. No tools, searches, commands or side effects during preparation. '
     + 'If you need tools, ask for a direct @' + agent + ' request. '
     + 'Speak only for yourself. Be concise. Never claim work you did not do. '
-    + 'Return only JSON: {"score":0} to pass, or {"score":9,"reply":"Your complete answer here."}. '
+    + 'Return one JSONL record. Use {"type":"pass"} to pass, or {"type":"bid","score":9,"reply":"Your complete answer here."}. '
+    + 'Use an integer score from 1 to 10 and at most ' + MAX_BID_UNITS + ' UTF-16 units of reply within ' + MAX_LINE_BYTES + ' UTF-8 bytes. '
     + 'Desk publishes the winning reply verbatim and handles greetings.\n\n';
   const windowEntries: ChatMessage[] = recentWindow.slice(-15).map((entry, index) => ({
     turn: `w-${index}`,
