@@ -3,8 +3,6 @@
 
 use std::cell::Cell;
 
-use desk_core::{Command, Desk};
-
 use warp_wasm::trusted_edit_host::{Basis, EditSession, MAX_TEXT_BYTES, Refusal, View};
 use wasm_bindgen::prelude::*;
 
@@ -53,7 +51,6 @@ struct LocalDraft {
 #[wasm_bindgen]
 pub struct PilotDraft {
     session: EditSession,
-    prompts: Desk,
     session_id: u64,
     attempts: u32,
     local_draft: Option<LocalDraft>,
@@ -89,7 +86,6 @@ impl PilotDraft {
         read_complete(&session)?;
         Ok(Self {
             session,
-            prompts: Desk::default(),
             session_id,
             attempts: 0,
             local_draft: None,
@@ -98,9 +94,36 @@ impl PilotDraft {
     }
 
     #[wasm_bindgen(js_name = submitPrompt)]
-    pub fn submit_prompt(&mut self, text: String) -> Option<String> {
-        self.prompts.dispatch(Command::SubmitPrompt(text));
-        self.prompts.next_prompt()
+    pub fn submit_prompt(
+        &mut self,
+        basis: &str,
+        text: &str,
+        clear_draft: bool,
+    ) -> Result<Option<PilotReading>, JsError> {
+        let observed = self.read()?;
+        if observed.basis != basis {
+            return Err(stale_basis());
+        }
+        if text.trim().is_empty()
+            || text.len() > MAX_TEXT_BYTES
+            || self.local_draft.is_some()
+            || self.attempts >= ATTEMPT_LIMIT
+        {
+            return Ok(None);
+        }
+        // Echo's pinned text host has one atom. Bind the actual submission
+        // and remaining editor text in one rewrite, even for repeated sends.
+        let current = read_complete(&self.session)?;
+        let draft = if clear_draft { "" } else { &observed.text };
+        let atom = format!(
+            "\0prompt.submit:{}:{}:{text}{draft}",
+            current.basis.worldline_tick,
+            text.len()
+        );
+        if atom.len() > MAX_TEXT_BYTES {
+            return Ok(None);
+        }
+        self.commit(current, &atom).map(Some)
     }
 
     pub fn read(&self) -> Result<PilotReading, JsError> {
@@ -139,7 +162,7 @@ impl PilotDraft {
         };
         Ok(PilotReading {
             basis: self.basis_token(&view.basis),
-            text: view.text,
+            text: draft_text(&view.text)?.to_owned(),
             revision,
             commit_id,
         })
@@ -217,10 +240,18 @@ impl PilotDraft {
         if self.basis_token(&current.basis) != basis {
             return Err(stale_basis());
         }
-        if current.text == text {
+        if draft_text(&current.text)? == text {
             return self.read();
         }
-        if text.len() > MAX_TEXT_BYTES || self.attempts >= ATTEMPT_LIMIT {
+        // Escape the reserved prefix so user text cannot pose as a submission.
+        let escaped;
+        let atom = if text.starts_with('\0') {
+            escaped = format!("\0{text}");
+            &escaped
+        } else {
+            text
+        };
+        if atom.len() > MAX_TEXT_BYTES || self.attempts >= ATTEMPT_LIMIT {
             // Echo's experiment is bounded. Keep accepting edits in Desk's Rust session
             // after that boundary without creating or claiming additional Echo ticks.
             let revision = u64::try_from(self.session.history().len()).map_err(js_error)?;
@@ -230,11 +261,17 @@ impl PilotDraft {
             });
             return self.read();
         }
+        self.commit(current, atom)
+    }
+}
+
+impl PilotDraft {
+    fn commit(&mut self, current: View, atom: &str) -> Result<PilotReading, JsError> {
         self.attempts += 1;
 
         let commit = match self
             .session
-            .propose(&current.basis, 0, current.total_len, text)
+            .propose(&current.basis, 0, current.total_len, atom)
         {
             Ok(commit) => commit,
             Err(error) => {
@@ -245,7 +282,7 @@ impl PilotDraft {
             }
         };
         let reading = self.read().and_then(|reading| {
-            if reading.text != text
+            if read_complete(&self.session)?.text != atom
                 || reading.commit_id.as_deref() != Some(&commit.receipt.commit_id)
             {
                 return Err(JsError::new("Echo commit and complete readback disagree"));
@@ -257,9 +294,7 @@ impl PilotDraft {
         }
         reading
     }
-}
 
-impl PilotDraft {
     fn basis_token(&self, basis: &Basis) -> String {
         format!(
             "{}:{}:{}",
@@ -280,4 +315,16 @@ fn next_local_revision(revision: u64) -> Result<u64, JsError> {
 
 fn local_basis(session_id: u64, revision: u64) -> String {
     format!("{session_id}:local:{revision}")
+}
+
+// Length in UTF-8 bytes keeps every delimiter legal inside either text.
+fn draft_text(atom: &str) -> Result<&str, JsError> {
+    let Some(frame) = atom.strip_prefix("\0prompt.submit:") else {
+        return Ok(atom.strip_prefix('\0').unwrap_or(atom));
+    };
+    let invalid = || JsError::new("invalid Echo submission frame");
+    let (_, payload) = frame.split_once(':').ok_or_else(invalid)?;
+    let (len, body) = payload.split_once(':').ok_or_else(invalid)?;
+    let offset = len.parse::<usize>().map_err(|_| invalid())?;
+    body.get(offset..).ok_or_else(invalid)
 }

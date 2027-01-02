@@ -1,5 +1,11 @@
 import { createEventBus } from '@flyingrobots/bijou-tui';
 import type { DeskEngine, DraftChanged } from './desk-engine.js';
+import { DeskEchoTickSchema } from './generated/cli/cli.zod.js';
+
+// The Parley writer adds its envelope after validating the committed payload.
+const tickPayload = DeskEchoTickSchema.omit({
+  event: true, _schema: true, t: true, seq: true, run: true, session: true, producer: true,
+});
 
 interface PilotReading {
   readonly text: string;
@@ -13,7 +19,7 @@ interface PilotDraft {
   read(): PilotReading;
   replace(basis: string, text: string): PilotReading;
   tickArtifact(index: number): unknown;
-  submitPrompt(text: string): string | undefined;
+  submitPrompt(basis: string, text: string, clearDraft: boolean): PilotReading | undefined;
   free(): void;
 }
 
@@ -32,6 +38,7 @@ export function openEchoDraftEngine(
   const bus = createEventBus<DraftChanged>();
   let latest: DraftChanged;
   let tickIndex = 0;
+  let stopped = false;
   let dropNext = publications === 'drop-first';
 
   try {
@@ -42,19 +49,38 @@ export function openEchoDraftEngine(
     throw error;
   }
 
+  function publishTick(basis: string, expected?: DraftChanged) {
+    stopped = true;
+    const raw = pilot.tickArtifact(tickIndex);
+    if (raw === undefined && expected?.commitId === undefined) {
+      stopped = false;
+      return;
+    }
+    const tick = tickPayload.parse(raw);
+    if (expected && (tick.commitId !== expected.commitId
+      || tick.worldlineTickAfter !== String(expected.revision)
+      || tick.basisTickBefore !== String(tickIndex)
+      || !basis.endsWith(':' + tick.basisTickBefore + ':' + tick.basisDigestBefore)
+      || !expected.basis?.endsWith(':' + tick.worldlineTickAfter + ':' + tick.basisDigestAfter))) {
+      throw new Error('Echo receipt and draft basis disagree.');
+    }
+    tickIndex += 1;
+    emitTick?.(tick);
+    stopped = false;
+  }
+
   return {
     dispatch(command) {
-      if (command.type === 'prompt.submit') {
-        const text = pilot.submitPrompt(command.text);
-        return text === undefined ? undefined : { type: 'prompt.submitted', text };
-      }
-      if (command.basis === undefined) throw new Error('An Echo edit requires an observed basis.');
-      let basis = command.basis;
-      // Leave one attempt for a clear. A nonempty replacement can start
+      if (stopped) throw new Error('Echo pilot stopped.');
+      const submit = command.type === 'prompt.submit';
+      if (submit && (!command.text.isWellFormed() || command.text.trim() === '')) return;
+      let basis = command.basis ?? (submit ? latest.basis : undefined);
+      if (basis === undefined) throw new Error('An Echo edit requires an observed basis.');
+      // Leave one attempt for submission or a clear. A nonempty replacement can start
       // a new Echo session without inventing a synthetic edit for the old text.
       const local = latest.revision > 0n && latest.commitId === undefined;
       const rotate = local ? Buffer.byteLength(command.text) <= 256 * 1024 : latest.revision - revisionBase >= 255n;
-      if (continuous && rotate && command.text && command.text !== latest.text) {
+      if (!submit && continuous && rotate && command.text && command.text !== latest.text) {
         if (basis !== latest.basis) throw new Error('Stale Echo draft basis.');
         const replacement = new PilotDraft();
         const initial = takeReading(replacement.read());
@@ -68,27 +94,31 @@ export function openEchoDraftEngine(
         tickIndex = 0;
         basis = initial.basis;
       }
+      let next: DraftChanged | undefined;
       try {
-        let next = takeReading(pilot.replace(basis, command.text));
-        if (next.revision + revisionBase === latest.revision) return;
+        const reading = submit
+          ? pilot.submitPrompt(basis, command.text, command.clearDraft ?? command.text === latest.text)
+          : pilot.replace(basis, command.text);
+        if (!reading) return;
+        next = takeReading(reading);
+        if (next.revision + revisionBase === latest.revision) {
+          next = undefined;
+          return;
+        }
         if (dropNext) {
           dropNext = false;
-          // Simulate a known publication gap. A fresh read repairs delivery.
           next = Object.freeze({ ...takeReading(pilot.read()), recovered: true });
         }
-        latest = Object.freeze({ ...next, revision: next.revision + revisionBase });
-        bus.emit(latest);
       } finally {
-        // Export committed evidence even if draft readback or publication fails.
-        if (emitTick !== undefined) {
-          const artifact = pilot.tickArtifact(tickIndex);
-          if (artifact !== undefined) {
-            tickIndex += 1;
-            emitTick(artifact);
-          }
-        }
+        // Export committed evidence even if complete readback failed.
+        publishTick(basis, next);
       }
-      return undefined;
+      const accepted = Object.freeze({ ...next, revision: next.revision + revisionBase });
+      latest = accepted;
+      bus.emit(accepted);
+      if (!submit) return;
+      if (!accepted.commitId || !accepted.basis) throw new Error('Missing Echo submission receipt.');
+      return { type: 'prompt.submitted', text: command.text, commitId: accepted.commitId, basis: accepted.basis };
     },
     subscribeToDraft(handler) {
       const subscription = bus.on((event) => {
@@ -103,6 +133,7 @@ export function openEchoDraftEngine(
       return subscription;
     },
     dispose() {
+      stopped = true;
       bus.dispose();
       pilot.free();
     },
