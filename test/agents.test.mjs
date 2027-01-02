@@ -7,6 +7,7 @@ import test from 'node:test';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { mousePress, testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from '../dist/desk-app.js';
+import { silentTrack } from './studio-fixture.mjs';
 import { openAgents, parseAgentProfiles } from '../dist/node-agents.js';
 import { parseWaveLine, selectTelemetrySlice } from '../dist/node-ambient.js';
 import { promptWithContext } from '../dist/node-chat.js';
@@ -496,7 +497,7 @@ test('Studio starts the resolved loop once and Space stops the custom track', as
   for (const key of ['i', 'x', '\r']) await runtime.press(key);
   await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Listen.', studioActions: [
-    { type: 'synth.play', track: { loop: true, patches: [] } },
+    { type: 'synth.play', track: silentTrack(1, { loop: true }) },
   ] });
   await runtime.settle();
   assert.equal(runtime.model.studio.looping, true);
@@ -610,7 +611,7 @@ test('Rejected playTrack preserves ambientMusic while replacement failure clears
   for (const key of ['i', 'x', '\r']) await runtime.press(key);
   await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Try track.', studioActions: [
-    { type: 'synth.play', track: { loop: true, patches: [] } },
+    { type: 'synth.play', track: silentTrack(1, { loop: true }) },
   ] });
   await runtime.settle();
   assert.equal(runtime.model.settings.ambientMusic, true);
@@ -621,7 +622,7 @@ test('Rejected playTrack preserves ambientMusic while replacement failure clears
   for (const key of ['i', 'y', '\r']) await runtime.press(key);
   await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Replace ambient.', studioActions: [
-    { type: 'synth.play', track: { loop: true, patches: [] } },
+    { type: 'synth.play', track: silentTrack(1, { loop: true }) },
   ] });
   await runtime.settle();
   assert.equal(runtime.model.settings.ambientMusic, false);
@@ -665,7 +666,7 @@ test('Track errors notify via toast without replacing active speech flash', asyn
   for (const key of ['i', 'x', '\r']) await runtime.press(key);
   await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Spoken reply.', studioActions: [
-    { type: 'synth.play', track: { loop: false, patches: [] } },
+    { type: 'synth.play', track: silentTrack(1, { loop: false }) },
   ] });
   await runtime.settle();
 
@@ -733,7 +734,7 @@ test('Enabling Background music in Settings clears custom-track state so Space p
   for (const key of ['i', 'x', '\r']) await runtime.press(key);
   await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Loop.', studioActions: [
-    { type: 'synth.play', track: { name: 'Custom Loop', loop: true, patches: [{ waveform: 0, cutoffHz: 400 }] } },
+    { type: 'synth.play', track: silentTrack(1, { name: 'Custom Loop', loop: true }) },
   ] });
   await runtime.settle();
   assert.equal(runtime.model.studio.customTrackPlaying, true);
@@ -814,6 +815,7 @@ test('Multi-play batches, play+stop, and sync error+false preserve ambient state
   const ctx = initDefaultContext();
   let send;
   let playBehavior = 'reject-sync';
+  let stopCalls = 0;
   const agents = {
     profiles: [{ id: 'codex', command: '', args: [], input: 'stdin' }],
     recordUserTurn: fakeTurnRecorder(),
@@ -825,7 +827,7 @@ test('Multi-play batches, play+stop, and sync error+false preserve ambient state
     start() {},
     stop() {},
     setParams() {},
-    stopTrack() {},
+    stopTrack() { stopCalls++; },
     playTrack(_track, onEnded) {
       if (playBehavior === 'reject-sync') {
         onEnded?.('desk-synth missing');
@@ -849,8 +851,8 @@ test('Multi-play batches, play+stop, and sync error+false preserve ambient state
   for (const key of ['i', 'a', '\r']) await runtime.press(key);
   await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Try.', studioActions: [
-    { type: 'synth.play', track: { name: 'Track A', patches: [] } },
-    { type: 'synth.play', track: { name: 'Night Drive', patches: [] } },
+    { type: 'synth.play', track: silentTrack(1, { name: 'Track A' }) },
+    { type: 'synth.play', track: silentTrack(1, { name: 'Night Drive' }) },
   ] });
   await runtime.settle();
   assert.equal(runtime.model.settings.ambientMusic, true);
@@ -861,7 +863,7 @@ test('Multi-play batches, play+stop, and sync error+false preserve ambient state
   for (const key of ['i', 'b', '\r']) await runtime.press(key);
   await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Cancel.', studioActions: [
-    { type: 'synth.play', track: { name: 'Cancelled', patches: [] } },
+    { type: 'synth.play', track: silentTrack(1, { name: 'Cancelled' }) },
     { type: 'synth.stop' },
   ] });
   await runtime.settle();
@@ -873,7 +875,7 @@ test('Multi-play batches, play+stop, and sync error+false preserve ambient state
   for (const key of ['i', 'c', '\r']) await runtime.press(key);
   await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Play.', studioActions: [
-    { type: 'synth.play', track: { name: 'Night Drive', patches: [] } },
+    { type: 'synth.play', track: silentTrack(1, { name: 'Night Drive' }) },
   ] });
   await runtime.settle();
   assert.equal(runtime.model.studio.customTrackPlaying, false);
@@ -883,12 +885,13 @@ test('Multi-play batches, play+stop, and sync error+false preserve ambient state
   for (const key of ['i', 'd', '\r']) await runtime.press(key);
   await runtime.pulse(4.5);
   send({ type: 'agent.ended', response: 'Play 2.', studioActions: [
-    { type: 'synth.play', track: { name: 'Night Drive', patches: [] } },
+    { type: 'synth.play', track: silentTrack(1, { name: 'Night Drive' }) },
   ] });
   await runtime.settle();
   assert.equal(runtime.model.studio.spec.activeTrackName, 'Night Drive');
   for (const key of ['i', 'e', '\r']) await runtime.press(key);
   await runtime.pulse(4.5);
+  const stopsBeforeConfigure = stopCalls;
   send({ type: 'agent.ended', response: 'Stop & rename.', studioActions: [
     { type: 'synth.stop' },
     { type: 'studio.configure', spec: { activeTrackName: 'Ambient Custom' } },
@@ -896,6 +899,7 @@ test('Multi-play batches, play+stop, and sync error+false preserve ambient state
   await runtime.settle();
   assert.equal(runtime.model.studio.customTrackPlaying, false);
   assert.equal(runtime.model.studio.spec.activeTrackName, 'Ambient Custom');
+  assert.equal(stopCalls - stopsBeforeConfigure, 1);
 });
 
 test('Studio keyboard mixer controls are disabled when mixerRow is hidden on short terminals', async t => {
@@ -935,13 +939,7 @@ test('Studio keyboard mixer controls are disabled when mixerRow is hidden on sho
 test('Studio hide actions after synth.play keep Studio hidden', async t => {
   const ctx = initDefaultContext();
   let emit;
-  const track = {
-    name: 'Hidden Groove',
-    bpm: 120,
-    loop: false,
-    patches: [{ waveform: 0, cutoffHz: 1800, gain: 0.2, attackMs: 5, decayMs: 40, sustain: 0.5, releaseMs: 80 }],
-    notes: [{ patch: 0, midi: 60, startBeat: 0, durationBeats: 0.5, velocity: 0.8 }],
-  };
+  const track = silentTrack(1, { name: 'Hidden Groove' });
   const player = {
     available: true,
     start() {},
@@ -1019,7 +1017,7 @@ test('Unreadable saved Studio track preserves conversational reply, speech, and 
   assert.equal(ended.error, undefined);
   assert.equal(ended.response, 'Here goes.');
   assert.equal(ended.spoken, 'Here goes.');
-  assert.deepEqual(ended.studioActions, []);
+  assert.equal(ended.studioActions, null);
   assert.match(ended.studioError ?? '', /missing\.json/u);
 
   const lines = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));

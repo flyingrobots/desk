@@ -35,6 +35,7 @@ test('parseStudioActions parses studio, ambient, and synth.play actions', () => 
 
   if (actions[3]?.type === 'synth.play') {
     const serialized = serializeTrackSpec(actions[3].track);
+    assert.match(serialized, /^DESK-TRACK\/1 patches=1 notes=1\n/);
     assert.match(serialized, /^TRACK bpm=66 ticks_per_beat=4/m);
     assert.match(serialized, /^PATCH waveform=5 /m);
     assert.match(serialized, /^NOTE channel=0 midi=38 start=0 dur=16 /m);
@@ -48,7 +49,7 @@ test('parseStudioActions ignores malformed or invalid blocks', () => {
 });
 
 test('Studio rejects notes beginning beyond the native render limit', () => {
-  const track = { bpm: 60, ticksPerBeat: 1, patches: [{}], notes: [{ startTick: 400 }] };
+  const track = { bpm: 60, ticksPerBeat: 1, patches: [{ waveform: 'sine' }], notes: [{ startTick: 400, velocity: 0 }] };
   assert.deepEqual(parseStudioActions('```desk-studio\n' + JSON.stringify({ op: 'synth.play', track }) + '\n```'), []);
 });
 

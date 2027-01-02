@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { describeRoom, humanPostIndex, requireCurrentHuman } from './room-ledger.js';
 import { listenerPrompt, parseInterjection, type Listen } from './interjection.js';
-import { studioReply, type StudioAction } from './studio-bridge.js';
+import { studioReply, type StudioAction, type StudioBatch } from './studio-bridge.js';
 import type { TickArtifactSink } from './echo-draft-engine.js';
 import { StringDecoder } from 'node:string_decoder';
 import type { CaptureInvocation, FrozenContext, InvocationObserver } from './invocation-capture.js';
@@ -488,14 +488,14 @@ function startChatAgent(
         + entry.instruction;
 
       const publishReply = async (
-        parts: ReturnType<typeof splitAgentReply> | StructuredReply, actions: StudioAction[] = [],
+        parts: ReturnType<typeof splitAgentReply> | StructuredReply, batch?: StudioBatch,
       ): Promise<void> => {
         const display = signReply(agent, parts.display);
         const spoken = signReply(agent, parts.spoken ?? plainSpeech(parts.display));
-        let studioActions: readonly StudioAction[] = [];
+        let studioActions: readonly StudioAction[] | null = null;
         let studioError: string | undefined;
         try {
-          if (actions.length) studioActions = await session.resolveStudio(actions);
+          if (batch && batch.actions.length > 0) studioActions = await session.resolveStudio(batch.actions);
         } catch (error) {
           studioError = error instanceof Error ? error.message : 'Studio track could not load.';
         }
@@ -515,6 +515,7 @@ function startChatAgent(
         if (!cancelled) emit({
           type: 'agent.ended', response: display, spoken, studioActions,
           ...('subtitles' in parts ? { subtitles: parts.subtitles } : {}),
+          ...(batch?.refusal === undefined ? {} : { studioRefusal: batch.refusal }),
           ...(studioError === undefined ? {} : { studioError }),
         });
       };
@@ -616,10 +617,9 @@ function startChatAgent(
             })().catch(reportError);
             return;
           }
-          if (heldOutput) emit({ type: 'agent.output', text: heldOutput, replyDelta: '' });
-          const studio = event.result || event.declined
-            ? { display: event.response, actions: [] } : studioReply(event.response);
-          await publishReply(splitAgentReply(studio.display), studio.actions);
+          const studio = event.result || event.declined || event.error !== undefined ? undefined : studioReply(event.response);
+          if (heldOutput && studio?.refusal === undefined) emit({ type: 'agent.output', text: heldOutput, replyDelta: '' });
+          await publishReply(splitAgentReply(studio?.display ?? event.response), studio);
         };
         child = startAgent(profile, currentPrompt, event => { void receive(event).catch(reportError); }, activeObserver);
       };

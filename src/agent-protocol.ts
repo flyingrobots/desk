@@ -92,7 +92,8 @@ function framed(raw: string): boolean {
   if (frameStart.test(raw.trimStart())) return true;
   if (!/^[ \t]*(?:\{|\[\s*\{|\x60{3}jsonl?\b)/imu.test(raw)) return false;
   if (/^\s*DESK_/u.test(raw)) return true;
-  const { display } = studioReply(raw);
+  const { display, rejectedTaggedBatch } = studioReply(raw);
+  if (rejectedTaggedBatch) return true;
   for (const line of display.split(/\r?\n/u)) {
     if (!frameStart.test(line.trimStart())) continue;
     if (!line.trimStart().startsWith('{')) return true;
