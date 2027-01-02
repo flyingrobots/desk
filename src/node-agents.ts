@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { describeRoom } from './room-ledger.js';
+import { describeRoom, humanPostIndex, requireCurrentHuman } from './room-ledger.js';
 import { listenerPrompt, parseInterjection, type Listen } from './interjection.js';
 import { studioReply, type StudioAction } from './studio-bridge.js';
 import type { TickArtifactSink } from './echo-draft-engine.js';
@@ -12,8 +12,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
-import { appendChatMessage, assemblePromptWithContext, bidPromptWithContext, chatLogPath, MAX_ARGUMENT_PROMPT_BYTES, readChatContext, searchChatHistory } from './node-chat.js';
+import { isAbsolute, join, resolve } from 'node:path';
+import { appendChatMessage, assemblePromptWithContext, bidPromptWithContext, chatLogPath, deliverSubmission, MAX_ARGUMENT_PROMPT_BYTES, readChatContext, searchChatHistory } from './node-chat.js';
 import { openPureTools, routeAgentTurn, type PureTools, type StructuredReply } from './node-pure-tools.js';
 import { isToolCommand, object, toolRequest, TOOL_HELP } from './pure-tool-protocol.js';
 import { AGENT_OUTPUT_LIMIT, parseFloorBid, type AgentBidResult, type AgentEvent, type AgentProfile, type Agents } from './agents.js';
@@ -777,17 +777,66 @@ export async function openAgents(
   options?: { readonly sessionNonce?: string; readonly signal?: AbortSignal },
 ): Promise<Agents> {
   const tools = openPureTools(emitTick);
-  const logPath = chatLogPath();
+  const logPath = resolve(chatLogPath());
+  const projection = tools.project.chatProjection(logPath);
   const start = startChatAgent(logPath, tools, capture, options?.sessionNonce);
   const bid = bidChatAgent(logPath);
-  const recordUserTurn: NonNullable<Agents['recordUserTurn']> = async (prompt, agent = 'floor', turnId) => {
+  const roomSession = randomUUID();
+  const recordUserTurn: NonNullable<Agents['recordUserTurn']> = (
+    prompt, agent = 'floor', turnId, submissionId = randomUUID(), mentions = [],
+  ) => deliverSubmission(projection, submissionId, async () => {
     const turn = turnId ?? randomUUID();
-    await appendChatMessage(logPath, { turn, role: 'user', agent, text: prompt });
-    return turn;
+    const fact = { kind: 'human', submissionId, agent, text: prompt, mentions: [...mentions], projection } as const;
+    const room = { session: roomSession, recordedAtMs: Date.now(), turn, fact };
+    let published = true;
+    const state = await tools.project.change('human:local', {
+      action: 'activity', name: 'turn', detail: 'Message sent', room,
+    }, submissionId).catch(async () => {
+      // An acknowledgement can be lost after Echo has durably published the post.
+      published = false;
+      return tools.project.read();
+    });
+    const index = humanPostIndex(state.activity, submissionId);
+    const activity = state.activity[index];
+    const committed = activity?.room;
+    const tick = state.ticks[index];
+    if (activity?.actor !== 'human:local' || !committed?.turn || !isDeepStrictEqual(committed.fact, fact)
+      || (published && !isDeepStrictEqual(committed, room)) || (turnId !== undefined && committed.turn !== turnId)
+      || tick?.posture !== 'committed' || !tick.commitId) {
+      throw Error('Missing or conflicting human post receipt.');
+    }
+    try {
+      await appendChatMessage(logPath, { turn: committed.turn, role: 'user', agent, text: prompt, projection, submissionId }, !published);
+    } catch {
+      // The context copy cannot revoke a committed human post.
+      process.emitWarning('Desk could not copy the committed message to the chat log.');
+    }
+    return committed.turn;
+  });
+  const verifyHumanPost: NonNullable<Agents['verifyHumanPost']> = async (post, turn) => {
+    const state = await tools.project.read();
+    const index = humanPostIndex(state.activity, post.submissionId);
+    const fact = state.activity[index]?.room?.fact;
+    const commitId = state.ticks[index]?.commitId;
+    if (!commitId || !isDeepStrictEqual(fact, { kind: 'human', ...post, projection })) {
+      throw Error('Missing or conflicting human submission.');
+    }
+    const reference = { submissionId: post.submissionId, commitId };
+    requireCurrentHuman(state, roomSession, turn, reference);
+    return reference;
+  };
+  const verifyRoomRelease: NonNullable<Agents['verifyRoomRelease']> = async (intent, turn) => {
+    const state = await tools.project.read();
+    requireCurrentHuman(state, roomSession, turn, intent.human);
+    const index = state.activity.findLastIndex(({ room }) => room?.session === roomSession
+      && (room.fact.kind === 'prepare' || room.fact.kind === 'decision'));
+    const entry = state.activity[index];
+    const tick = state.ticks[index];
+    if (entry?.actor !== 'desk' || entry.room?.turn !== turn || !isDeepStrictEqual(entry.room.fact, intent)
+      || tick?.posture !== 'committed' || !tick.commitId) throw Error('Missing or stale floor release.');
   };
   const abandonRecordedTurn: NonNullable<Agents['abandonRecordedTurn']> = () => {};
   const toolShelf = () => tools.shelf();
-  const roomSession = randomUUID();
   const recordRoom: NonNullable<Agents['recordRoom']> = async (fact, turn) => {
     const room = { session: roomSession, recordedAtMs: Date.now(), ...(turn ? { turn } : {}), fact };
     const detail = describeRoom(fact).map(row => row.text).join(' · ');
@@ -817,7 +866,7 @@ export async function openAgents(
       }
     }
     const agents: Agents = {
-      profiles, recordRoom,
+      profiles, recordRoom, verifyHumanPost, verifyRoomRelease,
       interject,
       recordPrepared: (turn, agent, text) => appendChatMessage(logPath, { turn, agent, role: 'assistant', text, spoken: plainSpeech(text) }),
       recordInterjection: (turn, agent, text) => appendChatMessage(logPath, { turn, agent, role: 'assistant', text }),

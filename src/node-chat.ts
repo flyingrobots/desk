@@ -8,7 +8,7 @@ import { MAX_AGENT_TURN_BYTES, MAX_BID_UNITS, MAX_LINE_BYTES, MAX_RECORDS, MAX_R
 import { createReadStream, readFileSync } from 'node:fs';
 import { mkdir, open, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
 export const MAX_HISTORY_CHARS = 120_000;
@@ -18,6 +18,8 @@ const ambyteSkill = readFileSync(new URL('../skills/desk-ambyte/SKILL.md', impor
 
 export interface ChatMessage {
   readonly turn: string;
+  readonly submissionId?: string;
+  readonly projection?: string;
   readonly role: 'user' | 'assistant';
   readonly agent: string;
   readonly text: string;
@@ -42,6 +44,8 @@ export interface ChatSearchOptions {
 function isChatMessage(value: unknown): value is ChatMessage {
   return typeof value === 'object' && value !== null
     && 'turn' in value && typeof value.turn === 'string'
+    && (!('submissionId' in value) || typeof value.submissionId === 'string')
+    && (!('projection' in value) || typeof value.projection === 'string')
     && 'role' in value && (value.role === 'user' || value.role === 'assistant')
     && 'agent' in value && typeof value.agent === 'string'
     && 'text' in value && typeof value.text === 'string';
@@ -145,7 +149,56 @@ export async function searchChatHistory(path: string, options: ChatSearchOptions
   return matches.slice(-limit);
 }
 
-export async function appendChatMessage(path: string, message: ChatMessage): Promise<void> {
+// Serialize overlapping deliveries of one ID from commit through projection.
+// Unrelated posts share only the much shorter per-log append queue.
+const writers = new Map<string, Promise<void>>();
+
+function serialize<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  const previous = writers.get(key) ?? Promise.resolve();
+  const write = previous.then(operation);
+  const release = () => { if (writers.get(key) === pending) writers.delete(key); };
+  const pending = write.then(release, release);
+  writers.set(key, pending);
+  return write;
+}
+
+export function deliverSubmission(projection: string, id: string, operation: () => Promise<string>): Promise<string> {
+  return serialize('post:' + projection + ':' + id, operation);
+}
+
+export function appendChatMessage(path: string, message: ChatMessage, recovered = false): Promise<void> {
+  const key = resolve(path);
+  return serialize(key, () => writeChatMessage(key, message, recovered));
+}
+
+// A lost acknowledgement or sync error can leave a complete row behind.
+// Stream the log on recovery only, retaining no transcript-sized buffer.
+async function hasProjection(path: string, message: ChatMessage): Promise<boolean> {
+  const input = createReadStream(path, { encoding: 'utf8' });
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      if (!line) continue;
+      const existing: unknown = JSON.parse(line);
+      if (!isChatMessage(existing) || existing.role !== 'user' || existing.projection !== message.projection
+        || existing.submissionId !== message.submissionId) continue;
+      if (existing.turn !== message.turn || existing.agent !== message.agent || existing.text !== message.text) {
+        throw Error('Conflicting chat projection.');
+      }
+      return true;
+    }
+    return false;
+  } catch (error) {
+    if (isMissing(error)) return false;
+    throw error;
+  } finally {
+    lines.close();
+    input.destroy();
+  }
+}
+
+async function writeChatMessage(path: string, message: ChatMessage, recovered: boolean): Promise<void> {
+  if (recovered && message.submissionId && message.projection && await hasProjection(path, message)) return;
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const record = Buffer.from(JSON.stringify(message) + '\n');
   const file = await open(path, 'a', 0o600);
