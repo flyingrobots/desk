@@ -14,6 +14,17 @@ export interface HumanReference {
   readonly commitId: string;
 }
 
+export interface DraftLink {
+  readonly bindingId: string;
+  readonly source: string;
+  readonly basis: string;
+  readonly commitId: string;
+}
+
+export function draftSubmissionId(bindingId: string, source: string) {
+  return 'draft:' + bindingId + ':' + source;
+}
+
 // A ballot records the outcome, never private model reasoning or provider output.
 export type Ballot =
   | { id: string; status: 'bid'; score: number; penalty: number }
@@ -69,7 +80,7 @@ export interface RoomEntry {
 export type RoomFact =
   | { kind: 'bind'; binding: RoomBinding; projection: string; profiles: readonly string[] }
   | Preparation
-  | (HumanSubmission & { kind: 'human'; projection?: string })
+  | (HumanSubmission & { kind: 'human'; projection?: string; draft?: DraftLink })
   | Warmup
   | FloorDecision
   | { kind: 'roster' | 'poll'; ids: readonly string[] }
@@ -198,6 +209,24 @@ export function admitRoom(state: ProjectState, room: RoomRecord, actor: string, 
       || (legacy ? fact.projection !== undefined : !fact.projection || !fact.text.trim() || !fact.agent
         || !Array.isArray(fact.mentions) || fact.mentions.some(id => typeof id !== 'string' || !id))) {
       throw Error('Invalid or duplicate human submission.');
+    }
+    if (fact.draft !== undefined) {
+      const index = state.roomBindings?.get(session) ?? -1;
+      const owner = state.activity[index]?.room?.fact;
+      const binding = state.ticks[index];
+      const { bindingId, source, basis, commitId } = fact.draft;
+      // The bounded draft pilot must still have one Echo edit left to clear on acceptance.
+      const cut = /^([1-9]\d{0,19}):([1-9]\d{0,2}):[a-f0-9]{64}$/u;
+      const before = cut.exec(source);
+      const after = cut.exec(basis);
+      if (legacy || fact.agent !== 'floor' || owner?.kind !== 'bind' || owner.binding.ownerEpoch !== state.roomBindings?.size
+        || owner.projection !== fact.projection || binding?.posture !== 'committed' || binding.commitId !== bindingId
+        || !before || !after || before[1] !== after[1] || Number(after[2]) !== Number(before[2]) + 1
+        || Number(after[2]) >= 256 || !/^[a-f0-9]{64}$/u.test(commitId)
+        || fact.submissionId !== draftSubmissionId(bindingId, source)) {
+        throw Error('Invalid draft or room binding.');
+      }
+      return 'desk.draft-post.v1';
     }
   } else {
     if (legacy) {

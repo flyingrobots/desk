@@ -1,4 +1,7 @@
-import { describeRoom, type FloorDecision, type HumanReference, type LedgerLine, type Preparation, type RoomFact } from './room-ledger.js';
+import {
+  describeRoom, draftSubmissionId, type DraftLink, type FloorDecision, type HumanReference,
+  type LedgerLine, type Preparation, type RoomEntry, type RoomFact,
+} from './room-ledger.js';
 import { roomLedger } from './ui/room-ledger.js';
 import { workspaceShortcuts } from './blocks/shortcuts.js';
 import { component, terminal, type Mount } from './blocks/view.js';
@@ -61,6 +64,46 @@ import { paintStarfieldBlock, STARFIELD_FRAME_SECONDS } from './ui/starfield.js'
 import { cycleView, dismissView, focusView, initialViewFocus, type ViewFocus } from './ui/view-focus.js';
 
 const SPEECH_START_IMPULSE = 12;
+
+function readDraft(engine: DeskEngine) {
+  let latest: DraftChanged | undefined;
+  engine.subscribeToDraft(event => { latest = event; }).dispose();
+  return latest;
+}
+
+// Isolated Chat route. Retrying a pending transfer reuses the verified submission.
+export async function submitChatDraft(engine: DeskEngine, agents: Agents, room: RoomEntry, observed: DraftChanged) {
+  const { text, commitId } = observed;
+  const source = observed.submittedFrom ?? observed.basis;
+  const entry = structuredClone(room);
+  if (!agents.postDraft || !source || !commitId) throw Error('Missing Echo draft or recorder.');
+  if (readDraft(engine)?.basis === source) {
+    if (!agents.bindRoom) throw Error('Missing room verifier.');
+    await agents.bindRoom(entry.binding, entry);
+  }
+  const current = readDraft(engine);
+  let draft: DraftLink | undefined;
+  if (current?.basis === source) {
+    if (current.submittedFrom || current.commitId !== commitId || current.text !== text) throw Error('Conflicting draft.');
+    const submitted = engine.dispatch({ type: 'prompt.submit', basis: source, text, clearDraft: false });
+    if (!submitted?.basis || !submitted.commitId || submitted.text !== text) throw Error('Missing Echo submission.');
+    draft = { bindingId: entry.commitId, source, basis: submitted.basis, commitId: submitted.commitId };
+  } else if (current?.submittedFrom === source && current.text === text && current.basis && current.commitId) {
+    draft = { bindingId: entry.commitId, source, basis: current.basis, commitId: current.commitId };
+  }
+  const receipt = await agents.postDraft(entry, source, text, draft);
+  if (!receipt.commitId || receipt.submissionId !== draftSubmissionId(entry.commitId, source)
+    || receipt.draft.source !== source || receipt.draft.bindingId !== entry.commitId
+    || (draft && (receipt.draft.basis !== draft.basis || receipt.draft.commitId !== draft.commitId))) {
+    throw Error('Conflicting draft receipt.');
+  }
+  const latest = readDraft(engine);
+  if (latest?.submittedFrom === source && latest.text === text
+    && latest.basis === receipt.draft.basis && latest.commitId === receipt.draft.commitId) {
+    engine.dispatch({ type: 'draft.replace', basis: latest.basis, text: '' });
+  }
+  return receipt;
+}
 
 type SpeechEvent =
   | { type: 'speech.aside'; id: number; line?: { speaker: string; text: string } }

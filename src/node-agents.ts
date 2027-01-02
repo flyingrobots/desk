@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { describeRoom, humanPostIndex, requireCurrentHuman, type RoomRecord } from './room-ledger.js';
+import { describeRoom, draftSubmissionId, humanPostIndex, requireCurrentHuman, type RoomRecord } from './room-ledger.js';
 import { listenerPrompt, parseInterjection, type Listen } from './interjection.js';
 import { speechPrefix, type StudioAction, type StudioAdmission } from './studio-bridge.js';
 import type { TickArtifactSink } from './echo-draft-engine.js';
@@ -17,7 +17,7 @@ import { appendChatMessage, assemblePromptWithContext, bidPromptWithContext, cha
 import { openPureTools, routeCompletedTurn, type PureTools, type StructuredReply } from './node-pure-tools.js';
 import { isToolCommand, object, toolRequest, TOOL_HELP } from './pure-tool-protocol.js';
 import { AGENT_OUTPUT_LIMIT, parseFloorBid, type AgentBidResult, type AgentEvent, type AgentProfile, type Agents } from './agents.js';
-import { RECENT_WINDOW_SIZE } from './group-chat.js';
+import { normalizeHumanInput, RECENT_WINDOW_SIZE } from './group-chat.js';
 import { syncKittensToWarp } from './kittens.js';
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -986,6 +986,40 @@ export async function openAgents(
     }
     const agents: Agents = {
       profiles, recordRoom, verifyHumanPost, verifyRoomRelease,
+      async postDraft(entry, source, text, submitted) {
+        const { session, commitId: bindingId, binding } = structuredClone(entry);
+        const submissionId = draftSubmissionId(bindingId, source);
+        const draft = structuredClone(submitted);
+        let state = await tools.project.read();
+        const owner = state.roomBindings?.get(session) ?? -1;
+        const bound = state.activity[owner]?.room?.fact;
+        if (bound?.kind !== 'bind' || !isDeepStrictEqual(bound.binding, binding)
+          || state.ticks[owner]?.commitId !== bindingId) throw Error('Conflicting room binding.');
+        let index = humanPostIndex(state.activity, submissionId);
+        if (draft && index === -1) {
+          requireConfirmedStops();
+          if (session !== roomSession || draft.source !== source || draft.bindingId !== bindingId) {
+            throw Error('Conflicting draft submission.');
+          }
+          const { mentions } = normalizeHumanInput(text, profiles.map(profile => profile.id));
+          const fact = { kind: 'human', submissionId, agent: 'floor', text, mentions, projection, draft } as const;
+          await tools.project.change('human:local', {
+            action: 'activity', name: 'turn', detail: 'Message sent',
+            room: { session, recordedAtMs: Date.now(), turn: randomUUID(), fact },
+          }, submissionId).catch(() => undefined);
+          state = await tools.project.read();
+          index = humanPostIndex(state.activity, submissionId);
+        }
+        // A lost acknowledgement and a cold duplicate use the same read-only lookup.
+        const row = state.activity[index];
+        const fact = row?.room?.fact;
+        const tick = state.ticks[index];
+        if (binding.ownerEpoch !== state.roomBindings?.size || row?.actor !== 'human:local'
+          || row.room?.session !== session || !row.room.turn || fact?.kind !== 'human' || !fact.draft
+          || fact.projection !== projection || fact.text !== text || (draft && !isDeepStrictEqual(fact.draft, draft))
+          || tick?.posture !== 'committed' || !tick.commitId) throw Error('Missing or conflicting draft post.');
+        return { submissionId, turn: row.room.turn, commitId: tick.commitId, draft: fact.draft };
+      },
       async bindRoom(binding, resume) {
         const fact = { kind: 'bind', binding: structuredClone(binding), projection, profiles: profiles.map(p => p.id) } as const;
         const retained = structuredClone(resume);

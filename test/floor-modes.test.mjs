@@ -12,7 +12,9 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { mousePress, testRuntime } from '@flyingrobots/bijou-tui';
-import { createDeskApp } from '../dist/desk-app.js';
+import { createDeskApp, submitChatDraft } from '../dist/desk-app.js';
+import { openEchoDraftEngine } from '../dist/echo-draft-engine.js';
+import bindings from '../target/desk-echo/index.cjs';
 import { createDeskApplication, enterChatRoom } from '../dist/desk-application.js';
 import genesis from '../src/room-genesis.json' with { type: 'json' };
 import { parseFloorBid } from '../dist/agents.js';
@@ -1202,11 +1204,11 @@ test('only accepted messages share the turn across a refused submission already 
 const humanPosts = state => state.activity.flatMap(({ room }, i) =>
   room?.fact.kind === 'human' ? [{ turn: room.turn, ...room.fact, tick: state.ticks[i].commitId }] : []);
 
-async function chatTitle(t) {
+async function chatTitle(t, engine = fakeDraftEngine()) {
   const { agents, ticks, env } = await openHumanRoom(t);
   const releases = [];
   const app = createDeskApplication(initDefaultContext(), {
-    boot: async () => ({ engine: fakeDraftEngine(), agents: {
+    boot: async () => ({ engine, agents: {
       ...agents, start: () => releases.push('start'), bid: () => releases.push('bid'),
     } }),
   });
@@ -1218,6 +1220,110 @@ async function chatTitle(t) {
   return { agents, ticks, releases, observed, env, submit: (observation = observed, resume) =>
     enterChatRoom(title, enter, observation, resume) };
 }
+
+async function chatDraft(t) {
+  const engine = openEchoDraftEngine(bindings);
+  t.after(() => engine.dispose());
+  const { agents, submit, ticks, releases, env } = await chatTitle(t, engine);
+  const entry = await submit();
+  let current;
+  engine.subscribeToDraft(value => { current = value; });
+  const edit = text => engine.dispatch({ type: 'draft.replace', basis: current.basis, text });
+  edit('@codex first 🌱');
+  const source = current;
+  const send = (observed = source, recorder = agents, room = entry) => submitChatDraft(engine, {
+    ...recorder, start: () => releases.push('start'), bid: () => releases.push('bid'),
+  }, room, observed);
+  return { agents, send, source, entry, edit, read: () => current, ticks, releases, env };
+}
+
+test('C02 lost acknowledgement and duplicate delivery recover one draft receipt across restart', async t => {
+  const { agents, send, source, entry, read, ticks, releases, env } = await chatDraft(t);
+  const publish = agents.project.change.bind(agents.project);
+  t.mock.method(agents.project, 'change', async (...args) => {
+    await publish(...args);
+    throw Error('acknowledgement lost');
+  });
+  const first = await send();
+  assert.deepEqual(await send(), first, 'duplicate delivery must return the original receipt');
+  assert.equal(read().text, '');
+  assert.deepEqual(ticks, [entry.commitId, first.commitId]);
+  const cold = await openAgents();
+  const replay = await cold.project.read();
+  assert.deepEqual(replay, await agents.project.read());
+  assert.deepEqual(await send(source, cold), first, 'cold lookup of the same submission');
+  const posts = humanPosts(replay);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].text, source.text);
+  assert.deepEqual(posts[0].mentions, ['codex']);
+  assert.equal(posts[0].submissionId, first.submissionId);
+  assert.notEqual(posts[0].turn, first.submissionId);
+  assert.equal(posts[0].draft.source, source.basis);
+  assert.equal(posts[0].draft.bindingId, entry.commitId);
+  assert.equal(posts[0].draft.commitId, first.draft.commitId);
+  assert.deepEqual(releases, []);
+  await assert.rejects(readFile(env.DESK_CHAT_LOG), { code: 'ENOENT' });
+  t.diagnostic('C02 draft ' + first.draft.commitId + ' → ' + first.submissionId + ' → ' + first.commitId);
+});
+
+test('C02 a conflicting redelivery is refused and late acknowledgement preserves a newer edit', async t => {
+  const { agents, send, source, edit, read, ticks, releases } = await chatDraft(t);
+  const publish = agents.project.change.bind(agents.project);
+  let pending;
+  t.mock.method(agents.project, 'change', async (...args) => {
+    const result = await publish(...args);
+    pending = read();
+    edit('newer');
+    edit(source.text);
+    return result;
+  }, { times: 1 });
+  const receipt = await send();
+  assert.equal(pending.text, source.text, 'keep the draft until the room acknowledges it');
+  assert.equal(receipt.draft.basis, pending.basis);
+  assert.equal(receipt.draft.commitId, pending.commitId);
+  const newer = read();
+  assert.equal(newer.text, source.text, 'the same text at another revision must survive');
+  await assert.rejects(send({ ...source, text: 'different' }), /conflicting/u);
+  assert.deepEqual(await send(), receipt);
+  assert.deepEqual(read(), newer);
+  assert.equal(ticks.length, 2);
+  assert.deepEqual(releases, []);
+});
+
+test('C02 Enter on a retained submission tick cannot issue another message', async t => {
+  const { agents, send, read, ticks } = await chatDraft(t);
+  const publish = agents.project.change.bind(agents.project);
+  let duplicate;
+  t.mock.method(agents.project, 'change', async (...args) => {
+    const result = await publish(...args);
+    duplicate = send(read());
+    return result;
+  }, { times: 1 });
+  const receipt = await send();
+  assert.deepEqual(await duplicate, receipt, 'pending Enter must recover the original draft post');
+  assert.equal(ticks.length, 2);
+});
+
+test('C02 a substituted room cannot consume a draft', async t => {
+  const { agents, entry, send, read, source, ticks } = await chatDraft(t);
+  await assert.rejects(send(source, agents, { ...entry, binding: { ...entry.binding, participant: 'other' } }));
+  assert.deepEqual(ticks, [entry.commitId], 'reject before appending to the room');
+  assert.deepEqual(read(), source);
+});
+
+test('C02 a refused append retries the verified submission without another draft tick', async t => {
+  const { agents, send, read, source, ticks, releases } = await chatDraft(t);
+  t.mock.method(agents.project, 'change', async () => { throw Error('write refused'); }, { times: 1 });
+  await assert.rejects(send(), /Missing or conflicting/u);
+  const retained = read();
+  assert.equal(retained.text, source.text);
+  assert.equal(ticks.length, 1);
+  const receipt = await send();
+  assert.equal(receipt.draft.commitId, retained.commitId);
+  assert.equal(read().text, '');
+  assert.equal(ticks.length, 2);
+  assert.deepEqual(releases, []);
+});
 
 test('C01 duplicate Enter and resume resolve one verified room across replay', async t => {
   const { agents, ticks, releases, observed, submit } = await chatTitle(t);

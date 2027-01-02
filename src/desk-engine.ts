@@ -5,6 +5,8 @@ export interface DraftChanged {
   readonly text: string;
   readonly revision: bigint;
   readonly basis?: string | undefined;
+  /** Verified pre-submit basis when the current Echo tick retained the submitted draft. */
+  readonly submittedFrom?: string;
   readonly commitId?: string | undefined;
   readonly recovered?: true;
 }

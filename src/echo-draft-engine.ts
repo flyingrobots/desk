@@ -146,7 +146,10 @@ export function openEchoDraftEngine(
           if (failed || disposed) stopped = true;
         }
       }
-      const accepted = Object.freeze({ ...next, revision: next.revision + revisionBase });
+      const accepted = Object.freeze({
+        ...next, revision: next.revision + revisionBase,
+        ...(submit && next.commitId && next.text === command.text ? { submittedFrom: basis } : {}),
+      });
       latest = accepted;
       releaseRetained();
       bus.emit(accepted);
