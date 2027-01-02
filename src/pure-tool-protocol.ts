@@ -1,5 +1,6 @@
 import type { Collaboration } from './project.js';
 export const TOOL_NAME = /^[a-z][a-z0-9-]{0,31}$/u;
+export const TOOL_TIMINGS = ['immediate', 'before_reply', 'after_reply'] as const;
 export const RELEASE_HASH = /^[a-f0-9]{64}$/u;
 export const BYTE_HEX = /^(?:[a-fA-F0-9]{2}){0,16384}$/u;
 
