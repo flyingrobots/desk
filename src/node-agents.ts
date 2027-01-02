@@ -247,18 +247,36 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
   let closed = false;
   let cancelled = false;
   let captureFailed = false;
+  let stopError: string | undefined;
+  let escalation: ReturnType<typeof setTimeout> | undefined;
 
-  function terminate(signal: NodeJS.Signals): void {
+  function terminate(signal: NodeJS.Signals): boolean {
     const pid = child.pid;
-    if (pid === undefined) return;
-    if (!ownProcessGroup) {
-      if (!closed) child.kill(signal);
-      return;
+    // An inherited pipe can keep close pending after the group leader has
+    // exited. Its numeric PID no longer identifies a live attempt then.
+    if (stopError || closed || child.exitCode !== null || child.signalCode !== null || pid === undefined || pid <= 0) return false;
+    try {
+      return ownProcessGroup ? process.kill(-pid, signal) : child.kill(signal);
+    } catch (error) {
+      const code = error instanceof Error && 'code' in error ? error.code : undefined;
+      if (code === 'ESRCH') return false;
+      // Never throw through an abort listener or retry a denied signal.
+      // Preserve the uncertainty without exposing host diagnostics.
+      const reason = code === 'EPERM' || code === 'EACCES' ? code : 'signal failed';
+      stopError = 'Could not confirm agent stop (' + reason + ').';
+      process.emitWarning(stopError);
+      return false;
     }
-    try { process.kill(-pid, signal); }
-    catch (error) {
-      if (!(error instanceof Error) || !('code' in error) || error.code !== 'ESRCH') throw error;
-    }
+  }
+
+  function requestStop(): void {
+    if (escalation !== undefined || !terminate('SIGTERM')) return;
+    escalation = setTimeout(() => terminate('SIGKILL'), 2000);
+    escalation.unref();
+  }
+
+  function cancelEscalation(): void {
+    if (escalation !== undefined) clearTimeout(escalation);
   }
 
   function record(channel: 'stdout' | 'stderr', bytes: Buffer): void {
@@ -267,8 +285,7 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
     catch {
       captureFailed = true;
       failure = 'Invocation capture failed.';
-      terminate('SIGTERM');
-      setTimeout(() => terminate('SIGKILL'), 2000).unref();
+      requestStop();
     }
   }
 
@@ -309,8 +326,10 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
   child.stdin.on('error', (error) => {
     if (!('code' in error) || error.code !== 'EPIPE') failure = error.message;
   });
+  child.once('exit', cancelEscalation);
   child.on('close', (code, signal) => {
     closed = true;
+    cancelEscalation();
     const remaining = stdoutDecoder.end();
     response.push(remaining);
     live += remaining;
@@ -318,7 +337,7 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
     if (tail !== '') append(tail);
     if (flushTimer !== undefined) clearTimeout(flushTimer);
     flush();
-    let outcome = cancelled ? 'Stopped' : failure ?? (code === 0 ? undefined : `Agent exited with ${signal ?? code}.`);
+    let outcome = cancelled ? stopError ?? 'Stopped' : failure ?? (code === 0 ? undefined : `Agent exited with ${signal ?? code}.`);
     try { observer?.ended({ code, signal, failure: outcome }); }
     catch (error) { outcome = error instanceof Error ? error.message : 'Invocation capture failed.'; }
     emit({
@@ -331,8 +350,8 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
     dispose() {
       if (closed || cancelled) return;
       cancelled = true;
-      terminate('SIGTERM');
-      setTimeout(() => terminate('SIGKILL'), 2000).unref();
+      requestStop();
+      return stopError;
     },
   };
 }
@@ -733,8 +752,10 @@ function bidChatAgent(path: string): NonNullable<Agents['bid']> {
           resolve(result);
         };
         const onAbort = (): void => {
-          child?.dispose();
-          finish({ pass: true, score: 0 });
+          const diagnostic = child?.dispose();
+          finish(typeof diagnostic === 'string'
+            ? { pass: true, score: 0, error: diagnostic }
+            : { pass: true, score: 0 });
         };
         signal?.addEventListener('abort', onAbort, { once: true });
         child = startAgent(profile, assembled, (event) => {
