@@ -29,16 +29,26 @@ or `~/.local/state/parley-vous/history` on first use. An absolute directory
 in `PARLEY_VOUS_HISTORY` relocates the stream. Values like `off` select
 the default directory. The writer applies Parley-vous retention.
 
-The workspace records new Echo draft and project commits in both the live
+The workspace records new Echo draft, prompt submission and project commits in both the live
 receipt under `.parley-vous/receipts/` and shared history. Each
 [`desk.echo.tick@1.0.0`](../../../schemas/desk.echo.tick.v1.json) record carries the
 commit ID, state roots, basis digests, worldline ticks and byte counts.
-Draft and project text stay out of these records. Replaying a project or
+Draft, prompt and project text stay out of these records. Replaying a project or
 recovering a missed notification does not publish duplicate ticks.
+
+When you press Enter, the Echo pilot commits the submitted text and the
+resulting draft in one tick. The returned `prompt.submitted` event carries
+the same `commitId` as the receipt and the editor's new `basis`. A queued
+submission preserves the active draft. The byte counts describe the encoded
+Echo atom, including the submission marker and any retained draft.
+Blank input, a stale basis or a stopped session cannot commit a prompt.
 
 The editor starts fresh Echo sessions as each edit budget fills. Tick
 numbers are session-local. Drafts larger than 256 KiB stay editable locally.
 Recording resumes with the next nonempty edit that fits the budget.
+Submission requires an available Echo tick and a complete encoded atom that
+fits in 256 KiB. If either limit is exceeded, Desk declines the submission
+and keeps the draft. Shorten the draft before retrying.
 
 The status command checks engine initialization. Its JSON Lines output
 points to the receipt and history segment. Pass `--human` for prose.
