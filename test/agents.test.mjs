@@ -1,3 +1,4 @@
+import { fakeTurnRecorder } from './turn-recorder.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -237,6 +238,7 @@ test('Desk shows active generation, respects an @agent handoff after speech, and
   };
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles, defaultAgent: 'codex',
+    recordUserTurn: fakeTurnRecorder(),
     start(profile, prompt, emit, priorTurn, required) {
       const turnId = priorTurn ?? String(calls.length + 1);
       calls.push({ id: profile.id, prompt, priorTurn, required, turnId, emit });
@@ -320,6 +322,7 @@ test('@both requests one reply from each agent even without an explicit handoff'
   const calls = [];
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles: ['codex', 'agy'].map(id => ({ id, command: id, args: [], input: 'stdin' })),
+    recordUserTurn: fakeTurnRecorder(),
     defaultAgent: 'codex',
     start(profile, _prompt, emit, priorTurn, required) {
       calls.push({ id: profile.id, required });
@@ -341,6 +344,7 @@ test('ordinary turns stay solo and the avatar button opens a live project drawer
   const calls = [];
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles: ['codex','agy'].map(id => ({ id, command: id, args: [], input: 'stdin' })),
+    recordUserTurn: fakeTurnRecorder(),
     defaultAgent: 'codex',
     start(profile, prompt, emit) {
       calls.push(emit);
@@ -415,6 +419,7 @@ for (const [outcome, expected] of [
     const profiles = [{ id: 'local', command: '', args: [], input: 'stdin' }];
     const agents = {
       profiles, defaultAgent: 'local',
+      recordUserTurn: fakeTurnRecorder(),
       start(_profile, _prompt, emit) { send = emit; return { dispose() {} }; },
     };
     const ambient = { available: true, start() {}, stop() { stops++; }, setParams() {} };
@@ -476,6 +481,7 @@ test('Studio starts the resolved loop once and Space stops the custom track', as
   let send;
   const agents = {
     profiles: [{ id: 'local', command: '', args: [], input: 'stdin' }], defaultAgent: 'local',
+    recordUserTurn: fakeTurnRecorder(),
     start(_profile, _prompt, emit) { send = emit; return { dispose() {} }; },
   };
   const player = {
@@ -508,6 +514,7 @@ test('LM Studio participates in scored bidding with recency penalty and @local d
   const baseScores = { codex: 8.2, agy: 8.1, local: 8.0 };
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles, defaultAgent: 'codex',
+    recordUserTurn: fakeTurnRecorder(),
     async bid(profile) {
       const score = baseScores[profile.id];
       return score === undefined ? { pass: true, score: 0 } : { pass: false, score };
@@ -576,6 +583,7 @@ test('Rejected playTrack preserves ambientMusic while replacement failure clears
   let rejectNext = true;
   const agents = {
     profiles: [{ id: 'local', command: '', args: [], input: 'stdin' }],
+    recordUserTurn: fakeTurnRecorder(),
     defaultAgent: 'local',
     start(_profile, _prompt, emit) { send = emit; return { dispose() {} }; },
   };
@@ -635,6 +643,7 @@ test('Track errors notify via toast without replacing active speech flash', asyn
   };
   const agents = {
     profiles: [{ id: 'local', command: '', args: [], input: 'stdin' }],
+    recordUserTurn: fakeTurnRecorder(),
     defaultAgent: 'local',
     start(_profile, _prompt, emit) { send = emit; return { dispose() {} }; },
   };
@@ -704,6 +713,7 @@ test('Enabling Background music in Settings clears custom-track state so Space p
   let send;
   const agents = {
     profiles: [{ id: 'local', command: '', args: [], input: 'stdin' }],
+    recordUserTurn: fakeTurnRecorder(),
     defaultAgent: 'local',
     start(_profile, _prompt, emit) { send = emit; return { dispose() {} }; },
   };
@@ -806,6 +816,7 @@ test('Multi-play batches, play+stop, and sync error+false preserve ambient state
   let playBehavior = 'reject-sync';
   const agents = {
     profiles: [{ id: 'codex', command: '', args: [], input: 'stdin' }],
+    recordUserTurn: fakeTurnRecorder(),
     defaultAgent: 'codex',
     start(_profile, _prompt, emit) { send = emit; return { dispose() {} }; },
   };
@@ -941,6 +952,7 @@ test('Studio hide actions after synth.play keep Studio hidden', async t => {
   };
   const agents = {
     profiles: [{ id: 'codex', command: 'codex', args: [], input: 'stdin' }],
+    recordUserTurn: fakeTurnRecorder(),
     start(_profile, _prompt, onEvent) { emit = onEvent; return { turnId: 'hide-1', dispose() {} }; },
   };
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, agents,
@@ -1018,6 +1030,7 @@ test('Unreadable saved Studio track preserves conversational reply, speech, and 
   let emitUi;
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles: [{ id: 'codex', command: 'codex', args: [], input: 'stdin' }],
+    recordUserTurn: fakeTurnRecorder(),
     start(_p, _prompt, onEvent) { emitUi = onEvent; return { turnId: 'err-1', dispose() {} }; },
   }), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
@@ -1208,6 +1221,7 @@ test('Desk shows partial words and speaks completed sentences once before and af
   let send;
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles: [{ id: 'codex', command: 'codex', args: [], input: 'stdin' }], defaultAgent: 'codex',
+    recordUserTurn: fakeTurnRecorder(),
     start(_, prompt, emit) { send = emit; return { turnId: '1', dispose() {} }; },
   }, undefined, {
     engines: ['test'], canInstallKokoro: false,
@@ -1241,6 +1255,7 @@ test('Ctrl+X cancels active narration and drops queued sentences and late output
   let active;
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles: [{ id: 'codex', command: 'codex', args: [], input: 'stdin' }], defaultAgent: 'codex',
+    recordUserTurn: fakeTurnRecorder(),
     start(_, prompt, emit) { send = emit; return { turnId: '1', dispose() {} }; },
   }, undefined, {
     engines: ['test'], canInstallKokoro: false,
@@ -1275,6 +1290,7 @@ test('Natural mode pauses one speaker for one listener and resumes without repla
   let end;
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles,
+    recordUserTurn: fakeTurnRecorder(),
     start(_, prompt, emit) { send = emit; return { turnId: 'talk', dispose() {} }; },
     async interject(profile, context) {
       events.push([profile.id, context.speaker, context.text]);

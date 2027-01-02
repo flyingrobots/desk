@@ -27,6 +27,7 @@ export type Warmup = { kind: 'warmup'; id: string; state: 'warming' | 'ready' | 
 
 export type RoomFact =
   | Preparation
+  | { kind: 'human'; submissionId: string; agent: string; text: string; mentions: readonly string[] }
   | Warmup
   | FloorDecision
   | { kind: 'roster' | 'poll'; ids: readonly string[] }
@@ -48,6 +49,7 @@ export interface LedgerLine {
 const line = (text: string, tone: LedgerLine['tone'] = 'normal'): LedgerLine => ({ text, tone });
 export function describeRoom(fact: RoomFact): LedgerLine[] {
   switch (fact.kind) {
+    case 'human': return [line('Message sent', 'muted')];
     case 'warmup': {
       if (fact.state === 'warming') return [line(fact.id + ' warming up…', 'muted')];
       const elapsed = ((fact.elapsedMs ?? 0) / 1000).toFixed(1) + 's';
@@ -90,6 +92,10 @@ export function describeRoom(fact: RoomFact): LedgerLine[] {
     if (!fact.prepared) lines.push(line(speaker + ' is thinking…', 'muted'));
   }
   return lines;
+}
+
+export function humanPostIndex(history: readonly { room?: RoomRecord }[], submissionId: string): number {
+  return history.findIndex(({ room }) => room?.fact.kind === 'human' && room.fact.submissionId === submissionId);
 }
 
 // Admission runs both on append and during cold Echo replay. Each preparation
