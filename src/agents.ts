@@ -28,6 +28,8 @@ export type AgentEvent =
     readonly type: 'agent.ended';
     // Null means the adapter already checked the reply and found no batch.
     readonly studioActions?: readonly StudioAction[] | null;
+    // Structured proposals carry no live release authority.
+    readonly studioProposal?: readonly StudioAction[];
     readonly studioRefusal?: StudioRefusal;
     readonly studioError?: string | undefined;
     readonly response?: string;

@@ -8,10 +8,10 @@ import { studioReply, validateStudioBatch } from '../dist/studio-bridge.js';
 import { cli } from './agent-cli-fixture.mjs';
 
 function block(actions) {
-  return 'Studio request.\n```desk-studio\n' + JSON.stringify(actions) + '\n```';
+  return '```desk-studio\n' + JSON.stringify(actions) + '\n```';
 }
 
-async function studioRuntime(t, event, { canPlay = true } = {}) {
+async function studioRuntime(t, event, { canPlay = true, exitCode = 0 } = {}) {
   const ctx = initDefaultContext();
   let draft;
   const engine = {
@@ -24,7 +24,7 @@ async function studioRuntime(t, event, { canPlay = true } = {}) {
       draft({ type: 'draft.changed', text: command.text, revision: 1n });
     },
   };
-  const { agents: admitted } = await cli(t, event.response);
+  const { agents: admitted } = await cli(t, event.response, exitCode);
   const finished = Promise.withResolvers();
   const agents = {
     ...admitted,
@@ -47,8 +47,10 @@ async function studioRuntime(t, event, { canPlay = true } = {}) {
     setParams() { calls.push('setParams'); },
     ...(canPlay ? { playTrack(track) { calls.push(['playTrack', track.notes.length]); return true; } } : {}),
   };
+  const speech = [];
+  const voice = { canInstallKokoro: false, engines: ['test'], async speak(_id, text) { speech.push(text); } };
   const runtime = await testRuntime(createDeskApp(ctx, engine, undefined, agents,
-    [], undefined, 0, undefined, undefined, player), { ctx, pulseFps: false });
+    [], voice, 0, undefined, undefined, player), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
   assert.equal(playingAmbient, true, 'ambient fixture must be active before submitting a reply');
@@ -64,6 +66,7 @@ async function studioRuntime(t, event, { canPlay = true } = {}) {
     playingAmbient,
     ambientEnabled: runtime.model.settings.ambientMusic,
     calls: [...calls],
+    speech,
     flash: runtime.model.flash?.text,
     diagnostic: runtime.model.notifications.items.find((item) => item.title === 'Studio playback failed')?.message,
   };
@@ -87,8 +90,8 @@ test('a rejected resolved Studio batch leaves ambient and drawer unchanged with 
   assert.match(result.diagnostic, /^actions\[1\]\.spec/u);
 });
 
-test('a misnested configure in a standalone reply refuses the entire batch before an ambient stop', async (t) => {
-  const result = await studioRuntime(t, { response: block([
+test('a misnested configure after prose refuses the entire batch before an ambient stop', async (t) => {
+  const result = await studioRuntime(t, { response: 'Studio request.\n' + block([
     { op: 'ambient.stop' },
     { op: 'studio.configure', visible: true },
     { op: 'synth.play', track: silentTrack(0) },
@@ -110,6 +113,31 @@ test('a valid standalone stop followed by configure applies once', async (t) => 
   assert.deepEqual(result.calls, ['stop']);
   assert.equal(result.ambientEnabled, false);
   assert.deepEqual(result.after, { ...result.before, visible: true, title: 'Configured' });
+});
+
+test('completed CLI replies isolate release and narration at the rendered Desk ports', async t => {
+  const actions = [{ op: 'ambient.stop' }, { op: 'studio.configure', spec: { visible: true, title: 'Configured' } }];
+  const tool = JSON.stringify({ type: 'tool', name: 'studio', args: { actions }, when: 'immediate' });
+  const jsonl = tool + '\n{"type":"reply","display":"Ready."}';
+  for (const [label, raw, exitCode, words] of [
+    ['structured proposal', jsonl, 0, ['Ready.']],
+    ['failed after immediate', jsonl, 1, []],
+    ['failed standalone', block(actions), 1, []],
+    ['declined after immediate', tool + '\n{"type":"pass"}', 0, []],
+    ['bad tail after immediate', jsonl + '\n{', 0, []],
+    ['mixed stop and configure', 'Example.\n' + block(actions), 0, ['Example.']],
+    ['malformed control in spoken', JSON.stringify({ type: 'reply', display: 'Ready.', spoken: '```desk-studio\n{broken.' }), 0, []],
+  ]) {
+    await t.test(label, async t => {
+      const result = await studioRuntime(t, { response: raw }, { exitCode });
+      assert.deepEqual(result.calls, []);
+      assert.deepEqual(result.speech, words);
+      assert.deepEqual(result.after, result.before);
+      assert.equal(result.ambientEnabled, true);
+      if (label === 'structured proposal') assert.match(result.diagnostic, /verified.*unavailable/iu);
+      t.diagnostic(JSON.stringify({ label, dispatch: result.calls, speech: result.speech }));
+    });
+  }
 });
 
 test('valid 64-note silent score reaches the player intact', async (t) => {

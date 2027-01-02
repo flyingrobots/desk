@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { describeRoom, humanPostIndex, requireCurrentHuman } from './room-ledger.js';
 import { listenerPrompt, parseInterjection, type Listen } from './interjection.js';
-import { studioReply, type StudioAction, type StudioBatch } from './studio-bridge.js';
+import { speechPrefix, type StudioAction, type StudioAdmission } from './studio-bridge.js';
 import type { TickArtifactSink } from './echo-draft-engine.js';
 import { StringDecoder } from 'node:string_decoder';
 import type { CaptureInvocation, FrozenContext, InvocationObserver } from './invocation-capture.js';
@@ -14,7 +14,7 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { appendChatMessage, assemblePromptWithContext, bidPromptWithContext, chatLogPath, deliverSubmission, MAX_ARGUMENT_PROMPT_BYTES, readChatContext, searchChatHistory } from './node-chat.js';
-import { openPureTools, routeAgentTurn, type PureTools, type StructuredReply } from './node-pure-tools.js';
+import { openPureTools, routeCompletedTurn, type PureTools, type StructuredReply } from './node-pure-tools.js';
 import { isToolCommand, object, toolRequest, TOOL_HELP } from './pure-tool-protocol.js';
 import { AGENT_OUTPUT_LIMIT, parseFloorBid, type AgentBidResult, type AgentEvent, type AgentProfile, type Agents } from './agents.js';
 import { RECENT_WINDOW_SIZE } from './group-chat.js';
@@ -200,7 +200,7 @@ function startOpenAiAgent(
         let sseBuffer = '';
         let complete = false;
         let wireBytes = 0;
-        stream: for await (const rawChunk of res.body) {
+        for await (const rawChunk of res.body) {
           if (cancelled) break;
           wireBytes += rawChunk.byteLength;
           if (limits && wireBytes > limits.maxWireBytes) throw new InvalidProviderOutput('Bid response exceeded its limit.');
@@ -213,9 +213,10 @@ function startOpenAiAgent(
             if (!line.startsWith('data:')) continue;
             const payload = line.slice(5).trim();
             if (!payload) continue;
+            if (complete) throw new InvalidProviderOutput('Invalid LM Studio frame after stream completion.');
             if (payload === '[DONE]') {
               complete = true;
-              break stream;
+              continue;
             }
             const parsed: unknown = JSON.parse(payload);
             if (!isObject(parsed)) throw new InvalidProviderOutput('Invalid LM Studio stream.');
@@ -231,7 +232,9 @@ function startOpenAiAgent(
           }
           if (sseBuffer.length > 1_000_000) throw new InvalidProviderOutput('LM Studio stream frame too large.');
         }
-        if (!complete || !responseBytes) throw new InvalidProviderOutput('Incomplete LM Studio stream.');
+        if (!complete || !responseBytes || (sseBuffer + decoder.end()).trim()) {
+          throw new InvalidProviderOutput('Incomplete LM Studio stream.');
+        }
       }
       if (!cancelled) {
         closed = true;
@@ -507,14 +510,17 @@ function startChatAgent(
         + entry.instruction;
 
       const publishReply = async (
-        parts: ReturnType<typeof splitAgentReply> | StructuredReply, batch?: StudioBatch,
+        parts: ReturnType<typeof splitAgentReply> | StructuredReply, batch?: StudioAdmission,
       ): Promise<void> => {
         const display = signReply(agent, parts.display);
-        const spoken = signReply(agent, parts.spoken ?? plainSpeech(parts.display));
+        const spoken = signReply(agent, parts.spoken === undefined ? plainSpeech(parts.display) : speechPrefix(parts.spoken));
         let studioActions: readonly StudioAction[] | null = null;
         let studioError: string | undefined;
         try {
-          if (batch && batch.actions.length > 0) studioActions = await session.resolveStudio(batch.actions);
+          if (batch?.kind === 'proposal') {
+            if ('sentences' in parts) studioError = 'Verified Studio release unavailable.';
+            else studioActions = await session.resolveStudio(batch.actions);
+          }
         } catch (error) {
           studioError = error instanceof Error ? error.message : 'Studio track could not load.';
         }
@@ -533,6 +539,7 @@ function startChatAgent(
         }
         if (!cancelled) emit({
           type: 'agent.ended', response: display, spoken, studioActions,
+          ...('sentences' in parts && batch?.kind === 'proposal' ? { studioProposal: batch.actions } : {}),
           ...('subtitles' in parts ? { subtitles: parts.subtitles } : {}),
           ...(batch?.refusal === undefined ? {} : { studioRefusal: batch.refusal }),
           ...(studioError === undefined ? {} : { studioError }),
@@ -551,11 +558,12 @@ function startChatAgent(
             } else emit(event);
             return;
           }
-          if (event.error) throw new Error(event.error);
+          if (event.error !== undefined) throw new Error(event.error);
+          if (event.declined || event.result) { emit(event); return; }
           if (!event.response?.trim()) throw new Error('Agent returned an empty reply.');
-          const route = await routeAgentTurn(event.response, { publish: publishReply }, cancellation.signal);
+          const route = await routeCompletedTurn(event.response, { publish: publishReply }, cancellation.signal);
           if (cancelled || route === 'published') return;
-          const reply = route === 'pass' ? '[PASS]' : event.response.trim();
+          const reply = event.response.trim();
           if (reply === 'DESK_CHAT_SEARCH' || reply.startsWith('DESK_CHAT_SEARCH ')) {
             if (searchRemaining <= 0) {
               reportError(new Error('Agent exceeded the 2-search chat log limit.'));
@@ -623,22 +631,24 @@ function startChatAgent(
             void session.finish(reply, { agent, invocation }, progress, cancellation.signal).then(publish).catch(reportError);
             return;
           }
-          if (reply === '[PASS]') {
+          if (route === 'pass' || reply === '[PASS]') {
             if (required) {
               reportError(new Error('The mentioned agent returned [PASS] instead of a reply.'));
               return;
             }
             void (async () => {
-              await recordTurn('Pass', reply);
+              await recordTurn('Pass', '[PASS]');
               if (cancelled) return;
               await appendChatMessage(path, { turn, role: 'assistant', agent, text: 'Declined to speak.', disposition: 'declined' });
               if (!cancelled) emit({ type: 'agent.ended', declined: true });
             })().catch(reportError);
             return;
           }
-          const studio = event.result || event.declined || event.error !== undefined ? undefined : studioReply(event.response);
-          if (heldOutput && studio?.refusal === undefined) emit({ type: 'agent.output', text: heldOutput, replyDelta: '' });
-          await publishReply(splitAgentReply(studio?.display ?? event.response), studio);
+          const studio = route;
+          if (heldOutput && studio.display === event.response) emit({ type: 'agent.output', text: heldOutput, replyDelta: '' });
+          const parts = splitAgentReply(studio.display);
+          await publishReply(studio.spoken === undefined || parts.spoken !== undefined
+            ? parts : { ...parts, spoken: studio.spoken }, studio);
         };
         child = startAgent(profile, currentPrompt, event => { void receive(event).catch(reportError); }, activeObserver);
       };
