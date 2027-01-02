@@ -1,4 +1,4 @@
-import { describeRoom, type LedgerLine, type Preparation, type RoomFact } from './room-ledger.js';
+import { describeRoom, type FloorDecision, type HumanReference, type LedgerLine, type Preparation, type RoomFact } from './room-ledger.js';
 import { roomLedger } from './ui/room-ledger.js';
 import { workspaceShortcuts } from './blocks/shortcuts.js';
 import { component, terminal, type Mount } from './blocks/view.js';
@@ -270,6 +270,7 @@ export function createCosmosRuntime(
   };
   let burstGeneration = 0;
   let currentBurstTurnId: string | undefined;
+  let currentHuman: HumanReference | undefined;
   let pendingTurnChain: Promise<string | undefined> = Promise.resolve(undefined);
   let activeBurstMessages: RoomMessage[] = [];
   let burstWindowOpen = false;
@@ -281,6 +282,7 @@ export function createCosmosRuntime(
     burstWindowOpen = false;
     activeBurstMessages = [];
     currentBurstTurnId = undefined;
+    currentHuman = undefined;
     pendingTurnChain = Promise.resolve(undefined);
   }
 
@@ -422,10 +424,24 @@ export function createCosmosRuntime(
   }));
 
   async function recordRoom(fact: RoomFact, turn: Promise<string | undefined>) {
+    if (fact.kind === 'cancel' && currentHuman) fact = { ...fact, human: currentHuman };
     const turnId = await turn;
     const committed = agents?.recordRoom ? await agents.recordRoom(fact, turnId) : fact;
     roomEmit?.({ type: 'floor.ledger', lines: describeRoom(committed) });
     return committed;
+  }
+
+  async function authorizeFloor(fact: Preparation | FloorDecision, chain: Promise<string | undefined>) {
+    const human = currentHuman;
+    const turn = await chain;
+    if (!agents?.recordRoom || !turn || !human || chain !== pendingTurnChain || !agents.verifyRoomRelease) {
+      throw Error('Missing human authority.');
+    }
+    const intent = { ...fact, human };
+    const committed = await recordRoom(intent, chain);
+    await agents.verifyRoomRelease(intent, turn);
+    if (committed.kind !== intent.kind || chain !== pendingTurnChain) throw Error('Stale floor receipt.');
+    return intent;
   }
 
   // A new submission replaces pendingTurnChain before it cancels the old round.
@@ -446,7 +462,7 @@ export function createCosmosRuntime(
         async onPrepare(intent: Preparation) {
           const turn = await evaluatingTurn;
           if (!agents.recordRoom || !turn || intent.epoch !== room.epoch) throw Error('Missing room authority.');
-          const committed = await recordRoom(intent, Promise.resolve(turn));
+          const committed = await authorizeFloor(intent, evaluatingTurn);
           if (committed.kind !== 'prepare') throw Error('Missing preparation receipt.');
           return committed;
         },
@@ -459,7 +475,7 @@ export function createCosmosRuntime(
           return;
         }
         const turn = pendingTurnChain;
-        return recordRoom(decision, turn).then(async committed => {
+        return authorizeFloor(decision, turn).then(async committed => {
           if (committed.kind !== 'decision') throw new Error('Wrong floor receipt.');
           if (committed.prepared) {
             const { id, text, epoch } = committed.prepared;
@@ -812,6 +828,7 @@ export function createCosmosRuntime(
         burstWindowOpen = true;
       }
       const myBurstGeneration = burstGeneration;
+      const submissionId = crypto.randomUUID();
       const message: RoomMessage = {
         sender: { id: 'earthling', isHuman: true },
         text: submitted.text,
@@ -825,9 +842,20 @@ export function createCosmosRuntime(
         const priorId = currentBurstTurnId;
         try {
           if (!agents.recordUserTurn) throw Error('Missing room recorder.');
-          const id = await agents.recordUserTurn(submitted.text, 'floor', priorId, undefined, normalized.mentions);
+          const id = await agents.recordUserTurn(submitted.text, 'floor', priorId, submissionId, normalized.mentions);
           if (burstGeneration !== myBurstGeneration) return undefined;
           if (!id || (priorId !== undefined && id !== priorId)) throw Error('Wrong turn receipt.');
+          if (agents.project || agents.recordRoom || agents.recordPrepared) {
+            if (!agents.verifyHumanPost || !agents.verifyRoomRelease || !agents.recordRoom || !agents.recordPrepared) {
+              throw Error('Missing human admission verifier.');
+            }
+            const human = await agents.verifyHumanPost({
+              submissionId, text: submitted.text, agent: 'floor', mentions: normalized.mentions,
+            }, id);
+            if (burstGeneration !== myBurstGeneration) return undefined;
+            if (human.submissionId !== submissionId || !human.commitId) throw Error('Wrong submission receipt.');
+            currentHuman = human;
+          }
           currentBurstTurnId = id;
           activeBurstMessages.push(message);
           emitFromRoom(submitted);
