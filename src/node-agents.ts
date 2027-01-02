@@ -533,15 +533,15 @@ function startChatAgent(
             return;
           }
           const studio = event.result || event.declined || event.error !== undefined
-            ? { display: event.response, actions: [] } : studioReply(event.response);
+            ? { display: event.response, actions: [], refusal: undefined } : studioReply(event.response);
           const replyParts = splitAgentReply(studio.display);
           const display = signReply(agent, replyParts.display);
           const rendered = signReply(agent, replyParts.spoken ?? plainSpeech(replyParts.display));
           void (async () => {
-            let studioActions: readonly StudioAction[] = [];
+            let studioActions: readonly StudioAction[] | null = null;
             let studioError: string | undefined;
             try {
-              studioActions = await session.resolveStudio(studio.actions);
+              if (studio.actions.length > 0) studioActions = await session.resolveStudio(studio.actions);
             } catch (error) {
               studioError = error instanceof Error ? error.message : 'Studio track could not load.';
             }
@@ -555,6 +555,7 @@ function startChatAgent(
                 response: display,
                 spoken: rendered,
                 studioActions,
+                ...(studio.refusal === undefined ? {} : { studioRefusal: studio.refusal }),
                 ...(studioError === undefined ? {} : { studioError }),
               });
             }

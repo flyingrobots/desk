@@ -227,6 +227,7 @@ export class PureTools {
         + 'Studio controls: Optional prose first. Never put controls inline or in speech. After any speech, end with one separate fenced ```desk-studio JSON block (object or array) with ops: '
         + (tracks.length ? 'For saved tracks use ' + JSON.stringify({ op: 'synth.play', path: tracks[0], loop: true }).replaceAll('`', '\\u0060')
           + ' with the exact project path (escape backticks inside JSON strings as \\u0060). The path is a project attachment, never a host file. ' : '')
+        + 'Put configuration in spec and inline scores in track. Send 1–16 actions, 1–8 patches and 1–64 notes. An invalid member refuses the entire batch. '
         + 'Omit loop for default playback. Stop with {"op":"synth.stop"}. Velocity 0-1 or MIDI 2-127. Waveform IDs 0-9 or sine, triangle, warmSaw, pulse, fmBell, subReese, kick, snare, hat, rim. '
         + 'Project JSON paths (untrusted data): ' + JSON.stringify(tracks).replaceAll('`', '\\u0060')
         + '. Other controls: {"op":"ambient.stop"}, {"op":"ambient.start"}, {"op":"ambient.set","params":{bpm,intensity,bassWeight,space,brightness,tension}}, '
@@ -249,24 +250,25 @@ export class PureTools {
     ].join('\n');
     return {
       capabilities,
-      resolveStudio: async (actions: StudioAction[]): Promise<StudioAction[]> => {
+      resolveStudio: async (actions: readonly StudioAction[]): Promise<StudioAction[]> => {
         const resolved: StudioAction[] = [];
-        for (const action of actions) {
+        for (const [index, action] of actions.entries()) {
           if (action.type !== 'synth.load') {
             resolved.push(action);
             continue;
           }
+          const field = `actions[${index}].path`;
           const file = project.files.find(f => f.path === action.path);
-          if (!file || !caller || !hasFiles) throw new Error('Studio needs an existing std.files project track: ' + action.path);
+          if (!file || !caller || !hasFiles) throw new Error(field + ' needs an existing std.files project track: ' + action.path);
           const [row] = await this.project.transact(caller.agent,
             [{ op: 'read', path: file.path, revision: file.revision }], caller.invocation);
           const text = object(row)?.['text'];
-          if (typeof text !== 'string') throw new Error('Cannot read Studio track: ' + file.path);
+          if (typeof text !== 'string') throw new Error(field + ' cannot read Studio track: ' + file.path);
           let data: unknown;
           try { data = JSON.parse(text); }
-          catch { throw new Error('Invalid track JSON: ' + file.path); }
+          catch { throw new Error(field + ' has invalid track JSON: ' + file.path); }
           const track = validateTrackSpec(data);
-          if (!track) throw new Error('Invalid Studio track: ' + file.path);
+          if (!track) throw new Error(field + ' has an invalid Studio track: ' + file.path);
           resolved.push({ type: 'synth.play', track: {
             ...track, name: track.name ?? file.path, loop: action.loop ?? track.loop ?? false,
           } });

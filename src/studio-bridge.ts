@@ -56,8 +56,68 @@ export type StudioAction =
   | { readonly type: 'studio.configure'; readonly spec: Partial<StudioPanelSpec> }
   | { readonly type: 'synth.play'; readonly track: TrackSpecInput };
 
+export interface StudioRefusal {
+  readonly index?: number;
+  readonly path: string;
+  readonly code: 'invalid_json' | 'invalid_count' | 'invalid_field' | 'unknown_operation' | 'unavailable';
+}
+
+export type StudioBatch =
+  | { readonly actions: readonly StudioAction[]; readonly refusal?: never }
+  | { readonly actions: readonly []; readonly refusal: StudioRefusal };
+
+class InvalidStudioInput extends Error {
+  constructor(readonly path: string, readonly code: StudioRefusal['code']) {
+    super(path);
+  }
+}
+
+function reject(path: string, code: StudioRefusal['code'] = 'invalid_field'): never {
+  throw new InvalidStudioInput(path, code);
+}
+
+export function studioRefusalMessage({ index, path, code }: StudioRefusal): string {
+  const target = index === undefined ? path : `actions[${index}]${path === '' ? '' : '.' + path}`;
+  const reason = {
+    invalid_json: 'invalid JSON',
+    invalid_count: 'count outside the allowed range',
+    invalid_field: 'invalid or missing field',
+    unknown_operation: 'unknown operation',
+    unavailable: 'operation unavailable',
+  }[code];
+  return `${target}: ${reason}`;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+type Field = 'boolean' | 'number' | 'string' | 'waveform';
+
+function fields(raw: unknown, path: string, schema: Readonly<Record<string, Field>>, allowEmpty = false): Record<string, unknown> {
+  if (!isRecord(raw) || (!allowEmpty && Object.keys(raw).length === 0)) reject(path);
+  for (const [name, value] of Object.entries(raw)) {
+    if (!Object.hasOwn(schema, name)) reject(path);
+    const kind = schema[name];
+    if (kind === 'waveform' && ((typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 9)
+      || (typeof value === 'string' && waveform(value) >= 0))) continue;
+    if (kind !== 'waveform' && typeof value === kind
+      && (typeof value !== 'number' || Number.isFinite(value))) continue;
+    reject(`${path}.${name}`);
+  }
+  return raw;
+}
+
+function noteInteger(value: unknown, path: string, fallback: number, min: number, max: number): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) reject(path);
+  return value;
+}
+
+function entries(value: unknown, path: string, max: number): unknown[] {
+  if (!Array.isArray(value)) reject(path);
+  if (value.length === 0 || value.length > max) reject(path, 'invalid_count');
+  return value;
 }
 
 function num(value: unknown, fallback: number, min: number, max: number): number {
@@ -91,16 +151,26 @@ function velocity(value: unknown): number {
     ? value / 127 : normalizeUnit(value, 0.75);
 }
 
-export function validateTrackSpec(raw: unknown): TrackSpecInput | undefined {
-  if (!isRecord(raw)) return undefined;
-  const rawPatches = Array.isArray(raw['patches']) ? raw['patches'] : [];
-  const rawNotes = Array.isArray(raw['notes']) ? raw['notes'] : [];
-  if (rawPatches.length === 0 || rawNotes.length === 0) return undefined;
+function readTrackSpec(raw: unknown): TrackSpecInput {
+  if (!isRecord(raw)) reject('track');
+  const rawPatches = entries(raw['patches'], 'track.patches', 8);
+  const rawNotes = entries(raw['notes'], 'track.notes', 64);
+  const delay = raw['delay'] === undefined ? {} : fields(raw['delay'], 'track.delay', {
+    leftMs: 'number', rightMs: 'number', feedback: 'number', damp: 'number', mix: 'number',
+  }, true);
+  const reverb = raw['reverb'] === undefined ? {} : fields(raw['reverb'], 'track.reverb', {
+    roomSize: 'number', damp: 'number', mix: 'number',
+  }, true);
+  if (raw['loop'] !== undefined && typeof raw['loop'] !== 'boolean') reject('track.loop');
+  if (raw['name'] !== undefined && typeof raw['name'] !== 'string') reject('track.name');
+  if (raw['bpm'] !== undefined && !Number.isFinite(raw['bpm'])) reject('track.bpm');
+  if (raw['ticksPerBeat'] !== undefined && !Number.isFinite(raw['ticksPerBeat'])) reject('track.ticksPerBeat');
 
-  if (!rawPatches.every(isRecord) || !rawNotes.every(isRecord) || rawPatches.length > 8 || rawNotes.length > 64) return undefined;
-  if (raw['loop'] !== undefined && typeof raw['loop'] !== 'boolean') return undefined;
-  const patches: SynthPatchInput[] = rawPatches.slice(0, 8).map((p) => {
-    const rec = isRecord(p) ? p : {};
+  const patches = Array.from(rawPatches, (patch, index): SynthPatchInput => {
+    const rec = fields(patch, `track.patches[${index}]`, {
+      waveform: 'waveform', detuneCents: 'number', cutoffHz: 'number', resonance: 'number',
+      attackMs: 'number', decayMs: 'number', sustain: 'number', releaseMs: 'number',
+    });
     return {
       waveform: waveform(rec['waveform']),
       detuneCents: num(rec['detuneCents'], 8, 0, 50),
@@ -113,28 +183,30 @@ export function validateTrackSpec(raw: unknown): TrackSpecInput | undefined {
     };
   });
 
-  if (patches.some(p => p.waveform < 0)) return undefined;
-  const notes: SynthNoteInput[] = rawNotes.slice(0, 64).map((n) => {
-    const rec = isRecord(n) ? n : {};
+  const notes = Array.from(rawNotes, (note, index): SynthNoteInput => {
+    const path = `track.notes[${index}]`;
+    const rec = fields(note, path, {
+      channel: 'number', midi: 'number', startTick: 'number', durationTicks: 'number', velocity: 'number',
+    });
+    const gain = rec['velocity'];
+    if (typeof gain === 'number' && (gain < 0 || gain > 1000)) reject(path + '.velocity');
     return {
-      channel: Math.round(num(rec['channel'], 0, 0, Math.max(0, patches.length - 1))),
-      midi: Math.round(num(rec['midi'], 60, 0, 127)),
-      startTick: Math.round(num(rec['startTick'], 0, 0, 4096)),
-      durationTicks: Math.round(num(rec['durationTicks'], 4, 1, 256)),
-      velocity: velocity(rec['velocity']),
+      channel: noteInteger(rec['channel'], path + '.channel', 0, 0, patches.length - 1),
+      midi: noteInteger(rec['midi'], path + '.midi', 60, 0, 127),
+      startTick: noteInteger(rec['startTick'], path + '.startTick', 0, 0, 4096),
+      durationTicks: noteInteger(rec['durationTicks'], path + '.durationTicks', 4, 1, 256),
+      velocity: velocity(gain),
     };
   });
 
   const bpm = num(raw['bpm'], 72, 30, 240);
   const ticksPerBeat = Math.round(num(raw['ticksPerBeat'], 4, 1, 16));
   // Match the native frame cap, release envelope and effects tail.
-  for (const note of notes) {
+  for (const [index, note] of notes.entries()) {
     const end = (note.startTick + note.durationTicks) * 60 / (bpm * ticksPerBeat);
     const release = (patches[note.channel]?.releaseMs ?? 500) / 1000;
-    if ((end + release + 1.5) * 44100 > 16_777_215) return undefined;
+    if ((end + release + 1.5) * 44100 > 16_777_215) reject(`track.notes[${index}]`);
   }
-  const rawDelay = isRecord(raw['delay']) ? raw['delay'] : {};
-  const rawReverb = isRecord(raw['reverb']) ? raw['reverb'] : {};
   return {
     ...(typeof raw['loop'] === 'boolean' ? { loop: raw['loop'] } : {}),
     name: strOr(raw['name'], 48),
@@ -142,18 +214,27 @@ export function validateTrackSpec(raw: unknown): TrackSpecInput | undefined {
     patches,
     notes,
     delay: {
-      leftMs: num(rawDelay['leftMs'], 351, 10, 1900),
-      rightMs: num(rawDelay['rightMs'], 468, 10, 1900),
-      feedback: normalizeUnit(rawDelay['feedback'], 0.55),
-      damp: normalizeUnit(rawDelay['damp'], 0.5),
-      mix: normalizeUnit(rawDelay['mix'], 0.4),
+      leftMs: num(delay['leftMs'], 351, 10, 1900),
+      rightMs: num(delay['rightMs'], 468, 10, 1900),
+      feedback: normalizeUnit(delay['feedback'], 0.55),
+      damp: normalizeUnit(delay['damp'], 0.5),
+      mix: normalizeUnit(delay['mix'], 0.4),
     },
     reverb: {
-      roomSize: normalizeUnit(rawReverb['roomSize'], 0.8),
-      damp: normalizeUnit(rawReverb['damp'], 0.3),
-      mix: normalizeUnit(rawReverb['mix'], 0.5),
+      roomSize: normalizeUnit(reverb['roomSize'], 0.8),
+      damp: normalizeUnit(reverb['damp'], 0.3),
+      mix: normalizeUnit(reverb['mix'], 0.5),
     },
   };
+}
+
+export function validateTrackSpec(raw: unknown): TrackSpecInput | undefined {
+  try {
+    return readTrackSpec(raw);
+  } catch (error) {
+    if (error instanceof InvalidStudioInput) return undefined;
+    throw error;
+  }
 }
 
 export function serializeTrackSpec(spec: TrackSpecInput): string {
@@ -176,21 +257,32 @@ export function serializeTrackSpec(spec: TrackSpecInput): string {
   return `${lines.join('\n')}\n`;
 }
 
-function parseActionObject(raw: unknown): StudioAction | undefined {
-  if (!isRecord(raw)) return undefined;
-  const op = raw['op'] ?? raw['action'] ?? raw['type'];
-  if (op === 'ambient.stop') return { type: 'ambient.stop' };
-  if (op === 'ambient.start') return { type: 'ambient.start' };
-  if (op === 'studio.exit') return { type: 'studio.exit' };
+function parseActionObject(raw: unknown): StudioAction {
+  if (!isRecord(raw)) reject('');
+  const { op: primary, action, type, ...body } = raw;
+  const op = primary ?? action ?? type;
+  if ([primary, action, type].some((tag) => tag !== undefined && tag !== op)) reject('op');
+  if (op === 'ambient.stop' || op === 'ambient.start' || op === 'studio.exit' || op === 'synth.stop') {
+    fields(body, 'op', {}, true);
+    return { type: op };
+  }
   if (op === 'studio.enter') {
+    fields(body, 'op', { title: 'string', activeTrackName: 'string' }, true);
+    const title = strOr(body['title'], 48);
+    const activeTrackName = strOr(body['activeTrackName'], 48);
     return {
       type: 'studio.enter',
-      title: strOr(raw['title'], 48),
-      activeTrackName: strOr(raw['activeTrackName'], 48),
+      ...(title === undefined ? {} : { title }),
+      ...(activeTrackName === undefined ? {} : { activeTrackName }),
     };
   }
   if (op === 'ambient.set') {
-    const p = isRecord(raw['params']) ? raw['params'] : raw;
+    const { params: nested, ...flat } = body;
+    if (nested !== undefined && Object.keys(flat).length > 0) reject('params');
+    const p = fields(nested === undefined ? flat : nested, 'params', {
+      bpm: 'number', rootMidi: 'number', intensity: 'number', bassWeight: 'number',
+      space: 'number', brightness: 'number', tension: 'number', masterGain: 'number',
+    });
     const params: Partial<AmbientSettings> = {
       ...(typeof p['bpm'] === 'number' ? { bpm: num(p['bpm'], 64, 40, 120) } : {}),
       ...(typeof p['rootMidi'] === 'number' ? { rootMidi: Math.round(num(p['rootMidi'], 38, 24, 48)) } : {}),
@@ -204,7 +296,11 @@ function parseActionObject(raw: unknown): StudioAction | undefined {
     return { type: 'ambient.set', params };
   }
   if (op === 'studio.configure') {
-    const s = isRecord(raw['spec']) ? raw['spec'] : raw;
+    if (Object.keys(body).some((name) => name !== 'spec')) reject('spec');
+    const s = fields(raw['spec'], 'spec', {
+      visible: 'boolean', heightRows: 'number', mode: 'number', showWaveform: 'boolean',
+      showTracks: 'boolean', showMeters: 'boolean', title: 'string', activeTrackName: 'string',
+    });
     const visible = boolOr(s['visible']);
     const showWaveform = boolOr(s['showWaveform']);
     const showTracks = boolOr(s['showTracks']);
@@ -223,41 +319,56 @@ function parseActionObject(raw: unknown): StudioAction | undefined {
     };
     return { type: 'studio.configure', spec };
   }
-  if (op === 'synth.stop') return { type: 'synth.stop' };
   if (op === 'synth.play') {
-    if (raw['loop'] !== undefined && typeof raw['loop'] !== 'boolean') return undefined;
+    if (Object.keys(body).some((name) => name !== 'track' && name !== 'path' && name !== 'loop')) reject('track');
+    if (raw['loop'] !== undefined && typeof raw['loop'] !== 'boolean') reject('loop');
     const loop = typeof raw['loop'] === 'boolean' ? { loop: raw['loop'] } : {};
     if ('path' in raw) {
-      if ('track' in raw || typeof raw['path'] !== 'string' || !raw['path'].endsWith('.json')) return undefined;
+      if ('track' in raw || typeof raw['path'] !== 'string' || !raw['path'].endsWith('.json')) reject('path');
       return { type: 'synth.load', path: raw['path'], ...loop };
     }
-    const track = validateTrackSpec(raw['track'] ?? raw);
-    if (track !== undefined) return { type: 'synth.play', track: { ...track, ...loop } };
+    return { type: 'synth.play', track: { ...readTrackSpec(raw['track']), ...loop } };
   }
-  return undefined;
+  reject('op', 'unknown_operation');
+}
+
+export function validateStudioBatch(raw: unknown): StudioBatch {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 16) {
+    return { actions: [], refusal: { path: 'actions', code: 'invalid_count' } };
+  }
+  const actions: StudioAction[] = [];
+  for (const [index, item] of raw.entries()) {
+    try {
+      actions.push(parseActionObject(item));
+    } catch (error) {
+      if (error instanceof InvalidStudioInput) {
+        return { actions: [], refusal: { index, path: error.path, code: error.code } };
+      }
+      throw error;
+    }
+  }
+  return { actions };
 }
 
 // Only a final, unquoted fence may carry controls. Reject the whole batch on error.
-export function studioReply(reply: string): { display: string; actions: StudioAction[] } {
+export function studioReply(reply: string): StudioBatch & { readonly display: string } {
   const plain = { display: reply, actions: [] };
   const trimmed = reply.trimEnd();
   if (!/\r?\n\x60{3}$/u.test(trimmed)) return plain;
   const match = /(?:^|\r?\n)\x60{3}desk-studio[ \t]*\r?\n([^\x60]*(?:\x60(?!\x60{2})[^\x60]*)*)\r?\n\x60{3}$/u.exec(trimmed);
-  if (!match?.[1]) return plain;
+  if (match?.[1] === undefined) return plain;
   const display = reply.slice(0, match.index).trim();
   if (/\x60{3}|~~~/u.test(display)) return plain;
+  let value: unknown;
   try {
-    const value: unknown = JSON.parse(match[1]);
-    const items: unknown[] = Array.isArray(value) ? value : [value];
-    if (!items.length || items.length > 16) return plain;
-    const actions = items.map(parseActionObject);
-    if (!actions.every((a): a is StudioAction => a !== undefined)) return plain;
-    return { display: display || 'Sent to Studio.', actions };
+    value = JSON.parse(match[1]);
   } catch {
-    return plain;
+    return { display, actions: [], refusal: { path: 'actions', code: 'invalid_json' } };
   }
+  const batch = validateStudioBatch(Array.isArray(value) ? value : [value]);
+  return { ...batch, display: display || (batch.refusal === undefined ? 'Sent to Studio.' : '') };
 }
 
-export function parseStudioActions(reply: string): StudioAction[] {
+export function parseStudioActions(reply: string): readonly StudioAction[] {
   return studioReply(reply).actions;
 }
