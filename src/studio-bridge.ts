@@ -1,4 +1,5 @@
 import type { AmbientSettings } from './node-ambient.js';
+import { parseWireJson } from './agent-wire-json.js';
 import type { StudioPanelSpec } from './ui/synth-studio-drawer.js';
 
 export interface SynthPatchInput {
@@ -59,7 +60,7 @@ export type StudioAction =
 export interface StudioRefusal {
   readonly index?: number;
   readonly path: string;
-  readonly code: 'invalid_json' | 'invalid_count' | 'invalid_field' | 'unknown_operation' | 'unavailable';
+  readonly code: 'invalid_json' | 'invalid_count' | 'invalid_field' | 'invalid_fence' | 'unknown_operation' | 'unavailable';
 }
 
 export type StudioBatch =
@@ -82,6 +83,7 @@ export function studioRefusalMessage({ index, path, code }: StudioRefusal): stri
     invalid_json: 'invalid JSON',
     invalid_count: 'count outside the allowed range',
     invalid_field: 'invalid or missing field',
+    invalid_fence: 'expected one standalone desk-studio fence',
     unknown_operation: 'unknown operation',
     unavailable: 'operation unavailable',
   }[code];
@@ -351,23 +353,55 @@ export function validateStudioBatch(raw: unknown): StudioBatch {
   return { actions };
 }
 
-// Only a final, unquoted fence may carry controls. Reject the whole batch on error.
-export function studioReply(reply: string): StudioBatch & { readonly display: string; readonly rejectedTaggedBatch?: true } {
-  const plain = { display: reply, actions: [] };
+export type StudioAdmission =
+  | { readonly kind: 'none'; readonly actions: readonly []; readonly refusal?: never }
+  | { readonly kind: 'proposal'; readonly actions: readonly StudioAction[]; readonly refusal?: never }
+  | { readonly kind: 'refused'; readonly actions: readonly []; readonly refusal: StudioRefusal };
+
+export function admitStudioBatch(raw: unknown): StudioAdmission {
+  const batch = validateStudioBatch(raw);
+  return batch.refusal ? { kind: 'refused', ...batch } : { kind: 'proposal', ...batch };
+}
+
+const studioMarker = /(?:`{3,}|~{3,})[ \t]*desk[-_]studio/iu;
+
+// Display may quote examples. Narration stops before a control aperture even if
+// its body is malformed, truncated, quoted or follows ordinary text.
+export function speechPrefix(text: string): string {
+  const otherControl = /(?:`{3,}|~{3,})[ \t]*jsonl?|(?:^|\n)[ \t>]*(?:\{|\[\s*\{)|(?:\[\s*)?\{\s*"|\bDESK_(?:TOOL|CHAT_SEARCH)\b/iu;
+  const start = Math.min(studioMarker.exec(text)?.index ?? text.length, otherControl.exec(text)?.index ?? text.length);
+  return start === text.length ? text : text.slice(0, start).replace(/(?:^|\n)[ \t>]*$/u, '').trimEnd();
+}
+
+export type StudioReply = StudioAdmission & {
+  readonly display: string;
+  readonly spoken?: string;
+  readonly rejectedTaggedBatch?: true;
+};
+
+// Only the complete, unquoted, standalone fence may propose a batch.
+export function studioReply(reply: string): StudioReply {
+  const spoken = speechPrefix(reply);
+  const plain = { kind: 'none' as const, display: reply, actions: [] as const,
+    ...(spoken === reply ? {} : { spoken }) };
+  const marker = studioMarker.exec(reply);
+  if (!marker) return plain;
+  const malformed = { kind: 'refused' as const, display: reply, spoken, actions: [] as const,
+    refusal: { path: 'actions', code: 'invalid_fence' as const } };
   const trimmed = reply.trimEnd();
-  if (!/\r?\n\x60{3}$/u.test(trimmed)) return plain;
+  if (!/\r?\n\x60{3}$/u.test(trimmed)) return malformed;
   const match = /(?:^|\r?\n)\x60{3}desk-studio[ \t]*\r?\n([^\x60]*(?:\x60(?!\x60{2})[^\x60]*)*)\r?\n\x60{3}$/u.exec(trimmed);
-  if (match?.[1] === undefined) return plain;
+  if (match?.[1] === undefined) return malformed;
   const display = reply.slice(0, match.index).trim();
-  if (/\x60{3}|~~~/u.test(display)) return plain;
+  if (/\x60{3}|~~~/u.test(display)) return malformed;
   let value: unknown;
   try {
-    value = JSON.parse(match[1]);
+    value = parseWireJson(match[1]);
   } catch {
-    return { display, actions: [], refusal: { path: 'actions', code: 'invalid_json' } };
+    return { kind: 'refused', display, spoken, actions: [], refusal: { path: 'actions', code: 'invalid_json' } };
   }
   const items: unknown[] = Array.isArray(value) ? value : [value];
-  const batch = validateStudioBatch(items);
+  const batch = admitStudioBatch(items);
   if (batch.refusal !== undefined) {
     // An invalid fence with a directive tag is ambiguous with a JSONL turn.
     const tagged = items.some(item => {
@@ -378,9 +412,10 @@ export function studioReply(reply: string): StudioBatch & { readonly display: st
       return typeof type !== 'string' || !/^(?:ambient|studio|synth)\./u.test(type)
         || type !== (item['op'] ?? item['action'] ?? type);
     });
-    return { ...batch, display, ...(tagged ? { rejectedTaggedBatch: true } : {}) };
+    return { ...batch, display, spoken, ...(tagged ? { rejectedTaggedBatch: true } : {}) };
   }
-  return { ...batch, display: display || 'Sent to Studio.' };
+  if (display) return { ...malformed, display };
+  return { ...batch, display: 'Sent to Studio.', spoken: '' };
 }
 
 export function parseStudioActions(reply: string): readonly StudioAction[] {

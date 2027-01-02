@@ -874,6 +874,7 @@ test('returning to title clears custom Synth Studio track state while preserving
   };
   const agents = {
     profiles: [{ id: 'codex', command: 'echo', args: [], input: 'stdin' }],
+    recordUserTurn: fakeTurnRecorder(),
     start(_profile, _prompt, onEvent) {
       emitAgent = onEvent;
       return { dispose() {} };
@@ -906,9 +907,9 @@ test('returning to title clears custom Synth Studio track state while preserving
 
   // Play a custom Synth Studio track via agent reply.
   await runtime.press('i');
-  for (const ch of '@codex /tool play') await runtime.press(ch);
+  for (const ch of '@codex play') await runtime.press(ch);
   await runtime.press('\r');
-  await runtime.settle();
+  await runtime.pulse(3.5);
   emitAgent({
     type: 'agent.ended',
     response: 'playing custom track',
@@ -934,8 +935,7 @@ test('returning to title clears custom Synth Studio track state while preserving
   assert.equal(runtime.model.studio.customTrackPlaying, false, 'customTrackPlaying must be cleared on return to title');
   assert.equal(runtime.model.studio.looping, false, 'looping must be cleared on return to title');
 
-  // Focus Studio with F8 and press Space: must start ambient playback cleanly instead of a no-op stopTrack().
-  await runtime.press('\x1b[19~');
+  // Returning from the chat-started track retains Studio focus.
   assert.equal(runtime.model.focus.active, 'studio');
   await runtime.press(' ');
   assert.deepEqual(ambientOps, ['start']);

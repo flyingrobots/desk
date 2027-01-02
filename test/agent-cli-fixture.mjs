@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openAgents } from '../dist/node-agents.js';
 
-export async function cli(t, output) {
+export async function cli(t, output, exitCode = 0) {
   const state = await mkdtemp(join(tmpdir(), 'desk-wire-'));
   const roomWrites = [];
   t.after(async () => {
@@ -24,7 +24,7 @@ export async function cli(t, output) {
   }
   await writeFile(config, JSON.stringify({ agents: [{
     id: 'local', command: process.execPath, input: 'stdin',
-    args: ['-e', 'process.stdin.resume(); process.stdout.write(process.argv[1])', '--', output],
+    args: ['-e', 'process.stdin.resume(); process.stdout.write(process.argv[1]); process.exitCode = Number(process.argv[2])', '--', output, String(exitCode)],
   }] }));
   const loaded = await openAgents();
   const agents = {

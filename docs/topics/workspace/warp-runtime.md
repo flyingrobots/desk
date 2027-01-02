@@ -178,7 +178,7 @@ stateDiagram-v2
     Unknown --> Silent : reconcile
 ```
 
-The legacy reply adapter shares whole-batch validation with the app before dispatch. Refusals carry a field path and the zero-based action index when a member fails. The existing host route still owns transport release and drawer mutation, pending [playback intents](https://github.com/flyingrobots/desk/issues/82) and [Studio lawpack execution](https://github.com/flyingrobots/desk/issues/118).
+Completed JSONL Studio proposals and standalone fences share whole-batch validation. Refusals carry a field path and the zero-based action index when a member fails. Only an entire standalone fence can enter the existing legacy release route, which still owns transport release and drawer mutation. Structured turns expose the normalized proposal and report verified release unavailable, pending [playback intents](https://github.com/flyingrobots/desk/issues/82) and the [fenced dispatcher](https://github.com/flyingrobots/desk/issues/84). See the [wire examples](../sdk-and-lawpacks/README.md#structured-proposals).
 
 Resolve saved material against an authorized project revision. Validate the entire ordered action batch, units, bounds and capabilities before changing the arrangement. Reject a malformed batch as a unit. Keep diagnostics out of speech. Commit valid edits and issue distinct transport intents. A device failure leaves the accepted edit intact and the transport visibly degraded.
 

@@ -114,6 +114,7 @@ for (const [name, wire, expected] of [
   ['trailing malformed search', 'DESK_CHAT_SEARCH {"query":"x"}{"type":"pass"}', /invalid.*search/iu],
   ['typed search escape', 'DESK_CHAT_SEARCH {"type":"tool","query":"x"}', /invalid.*search/iu],
   ['mixed Studio action', 'Note\n```desk-studio\n{"type":"tool","op":"synth.stop"}\n```', /invalid.*JSONL/iu],
+  ['private frame before truncated fence', 'Note\n{"type":"message","to":"codex","body":"hidden"}\n```desk-studio\n{', /invalid.*JSONL/iu],
   ['ungranted tool', '{"type":"reply","display":"hidden"}\n{"type":"tool","name":"std-files","args":{},"when":"after_reply"}', /unavailable/iu],
   ['misplaced bid', '{"type":"bid","score":8,"reply":"hidden"}', /invalid.*JSONL/iu],
 ]) {
@@ -169,3 +170,56 @@ for (const [name, status, type, payload] of [
     assert.equal(ended.response, undefined);
   });
 }
+
+test('a terminal stream marker cannot hide a late malformed or duplicate frame after a Studio request', async t => {
+  const { agents } = await cli(t, '');
+  const content = '```desk-studio\n{"op":"ambient.stop"}\n```';
+  const frame = 'data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\n';
+  const profile = { ...agents.profiles[0], transport: 'openai', baseUrl: 'http://provider.invalid' };
+  for (const tail of ['data: broken\n\n', 'data: broken', 'data: [DONE]\n\n']) {
+    await t.test(JSON.stringify(tail), async t => {
+      t.mock.method(globalThis, 'fetch', async () => new Response(frame + 'data: [DONE]\n\n' + tail,
+        { headers: { 'content-type': 'text/event-stream' } }));
+      const ended = await new Promise(resolve => agents.start(profile, 'Cue', event => {
+        if (event.type === 'agent.ended') resolve(event);
+      }));
+      assert.match(ended.error ?? '', /invalid|incomplete/iu);
+      assert.equal(ended.studioActions, undefined);
+      assert.equal(ended.response, undefined);
+    });
+  }
+});
+
+test('interrupting an immediate Studio request before completion publishes no plan or speech', async t => {
+  const { agents } = await cli(t, '');
+  const waiting = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const first = '{"type":"tool","name":"studio","args":{"actions":[{"op":"ambient.stop"}]},"when":"immediate"}';
+  const frame = content => Buffer.from('data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\n');
+  let sent = false;
+  const body = new ReadableStream({
+    async pull(controller) {
+      if (!sent) {
+        sent = true;
+        controller.enqueue(frame(first));
+      } else {
+        waiting.resolve();
+        await release.promise;
+        controller.enqueue(frame('\n{"type":"reply","display":"Ready."}'));
+        controller.enqueue(Buffer.from('data: [DONE]\n\n'));
+        controller.close();
+      }
+    },
+  }, { highWaterMark: 0 });
+  t.mock.method(globalThis, 'fetch', async () => new Response(body, { headers: { 'content-type': 'text/event-stream' } }));
+  const profile = { ...agents.profiles[0], transport: 'openai', baseUrl: 'http://provider.invalid' };
+  const events = [];
+  const run = agents.start(profile, 'Cue', event => events.push(event));
+  await waiting.promise;
+  assert.deepEqual(events, []);
+  run.dispose();
+  release.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, [{ type: 'agent.ended', error: 'Stopped' }]);
+  t.diagnostic(JSON.stringify({ label: 'interrupted after immediate prefix', dispatch: [], speech: [], terminal: 'Stopped' }));
+});

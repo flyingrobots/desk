@@ -4,7 +4,6 @@ import { parseStudioActions, serializeTrackSpec } from '../dist/studio-bridge.js
 
 test('parseStudioActions parses studio, ambient, and synth.play actions', () => {
   const reply = [
-    'Entering the studio now.',
     '```desk-studio',
     JSON.stringify([
       { op: 'ambient.stop' },
@@ -61,13 +60,14 @@ test('saved tracks accept waveform names and distinguish MIDI velocity from thou
   assert.equal(song.notes[1].velocity, 0.92);
 });
 
-test('one trailing Studio block separates conversation from project playback', async () => {
+test('only a standalone Studio block can propose project playback', async () => {
   const { studioReply } = await import('../dist/studio-bridge.js');
   const block = '```desk-studio\n{"op":"synth.play","path":"cosmic-drift.json","loop":true}\n```';
   const reply = studioReply('Here comes the track.\n' + block);
   assert.equal(reply.display, 'Here comes the track.');
+  assert.deepEqual(reply.actions, []);
   assert.equal(studioReply(block).display, 'Sent to Studio.');
-  assert.deepEqual(reply.actions, [{ type: 'synth.load', path: 'cosmic-drift.json', loop: true }]);
+  assert.deepEqual(studioReply(block).actions, [{ type: 'synth.load', path: 'cosmic-drift.json', loop: true }]);
   for (const text of [block + '\nExample', block + '\n' + block, '> ' + block, '```text\n' + block + '\n```']) {
     assert.deepEqual(studioReply(text).actions, []);
   }
@@ -76,16 +76,14 @@ test('one trailing Studio block separates conversation from project playback', a
 test('studioReply allows single backticks inside JSON strings while still rejecting extra fences', async () => {
   const { studioReply } = await import('../dist/studio-bridge.js');
   const savedBlock = '```desk-studio\n{"op":"synth.play","path":"beat`1.json"}\n```';
-  const saved = studioReply('Playing `beat`1` now.\n' + savedBlock);
-  assert.equal(saved.display, 'Playing `beat`1` now.');
+  const saved = studioReply(savedBlock);
   assert.deepEqual(saved.actions, [{ type: 'synth.load', path: 'beat`1.json' }]);
 
   const inlineBlock = '```desk-studio\n' + JSON.stringify({
     op: 'synth.play',
     track: { name: 'beat`1', bpm: 72, ticksPerBeat: 4, patches: [{ waveform: 'sine' }], notes: [{ midi: 60 }] },
   }) + '\n```';
-  const inline = studioReply('Inline beat.\n' + inlineBlock);
-  assert.equal(inline.display, 'Inline beat.');
+  const inline = studioReply(inlineBlock);
   assert.equal(inline.actions.length, 1);
   assert.equal(inline.actions[0]?.type, 'synth.play');
   if (inline.actions[0]?.type === 'synth.play') {
@@ -96,8 +94,7 @@ test('studioReply allows single backticks inside JSON strings while still reject
   const escapedTriple = '```desk-studio\n'
     + JSON.stringify({ op: 'synth.play', path: 'beat```1.json', loop: true }).replaceAll('`', '\\u0060')
     + '\n```';
-  const recovered = studioReply('Playing escaped track.\n' + escapedTriple);
-  assert.equal(recovered.display, 'Playing escaped track.');
+  const recovered = studioReply(escapedTriple);
   assert.deepEqual(recovered.actions, [{ type: 'synth.load', path: 'beat```1.json', loop: true }]);
 
   // Triple backticks inside body, four-backtick fences, or extra control fences remain rejected.
