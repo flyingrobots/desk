@@ -72,6 +72,7 @@ export interface GroupChatCallbacks {
   onEvaluationStarted?(): void;
   onActivity?(fact: RoomFact): void;
   onPrepare?(intent: Preparation): Promise<Preparation>;
+  onPoll?(intent: Preparation): Promise<Preparation>;
   onDecision?(decision: FloorDecision): Promise<FloorDecision> | void;
   onRoundSettled?(): void;
 }
@@ -764,10 +765,12 @@ export class GroupChatRoom {
     const threshold = effectiveBidThreshold(this.botTurnCount);
     const penalties = ids.map(id => spokeInLastNTurns(id, window) ? RECENCY_PENALTY : 0);
     let deadline = BID_DEADLINE_MS;
-    if (prepare) {
-      const intent: Preparation = { kind: 'prepare', ids, epoch: expectedEpoch, deadlineMs: 30_000, threshold, penalties };
+    // Both prepared replies and score-only bids need authorization.
+    const authorize = prepare ?? this.callbacks?.onPoll;
+    if (authorize) {
+      const intent: Preparation = { kind: 'prepare', ids, epoch: expectedEpoch, deadlineMs: prepare ? 30_000 : deadline, threshold, penalties };
       try {
-        const receipt = await prepare(intent);
+        const receipt = await authorize(intent);
         if (receipt.kind !== 'prepare' || receipt.epoch !== expectedEpoch || receipt.deadlineMs !== intent.deadlineMs
           || receipt.ids.length !== ids.length || ids.some((id, i) => receipt.ids[i] !== id)) throw Error('Wrong preparation receipt');
         deadline = receipt.deadlineMs;

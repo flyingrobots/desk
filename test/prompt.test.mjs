@@ -1,4 +1,4 @@
-import { fakeTurnRecorder } from './turn-recorder.mjs';
+import { fakeRoomReceipts, fakeTurnRecorder, pulseRoom } from './turn-recorder.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { plainSpeech, splitAgentReply } from '../dist/agent-reply.js';
@@ -230,6 +230,7 @@ test('Ctrl+X aborts speech and cancels pending debounced or typing turns', async
   };
   const agents = {
     profiles: ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' })),
+    ...fakeRoomReceipts(),
     recordUserTurn: fakeTurnRecorder(),
     defaultAgent: 'codex',
     start(_profile, _prompt, emit) {
@@ -252,7 +253,7 @@ test('Ctrl+X aborts speech and cancels pending debounced or typing turns', async
   await runtime.press('i');
   await runtime.press('a');
   await runtime.press('\r');
-  await runtime.pulse(4.5);
+  await pulseRoom(runtime, 4.5);
   emitAgent({ type: 'agent.ended', response: 'Speaking.' });
   await runtime.settle();
   assert.ok(signal);
@@ -264,7 +265,7 @@ test('Ctrl+X aborts speech and cancels pending debounced or typing turns', async
   await runtime.press('\r');
   await runtime.press('\x18');
   emitAgent({ type: 'agent.ended', response: 'Late reply.' });
-  await runtime.pulse(5);
+  await pulseRoom(runtime, 5);
   assert.equal(runtime.model.flash, undefined);
   assert.equal(starts, 1);
 });

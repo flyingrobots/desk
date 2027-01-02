@@ -48,7 +48,7 @@ export type RoomFact =
   | FloorDecision
   | { kind: 'roster' | 'poll'; ids: readonly string[] }
   | { kind: 'limit' }
-  | { kind: 'cancel'; human?: HumanReference }
+  | { kind: 'cancel'; human?: HumanReference; submissionId?: string }
   | { kind: 'firstOutput' | 'synthesis' | 'reply' | 'decline' | 'failure' | 'interrupted' | 'voice' | 'voiced' | 'voiceError'; id: string };
 
 export interface RoomRecord {
@@ -119,8 +119,9 @@ export function humanPostIndex(history: readonly { room?: RoomRecord }[], submis
 // verified post of the current session can authorize a new release.
 export function requireCurrentHuman(state: ProjectState, session: string, turn?: string, human?: HumanReference): void {
   const i = state.activity.findLastIndex(({ room }) => room?.session === session
-    && (room.fact.kind === 'human' || (room.turn === turn && room.fact.kind === 'cancel'
-      && (!room.fact.human || room.fact.human.submissionId === human?.submissionId))));
+    && (room.fact.kind === 'human' || (room.fact.kind === 'cancel'
+      && (room.fact.submissionId ? room.fact.submissionId === human?.submissionId
+        : room.turn === turn && (!room.fact.human || room.fact.human.submissionId === human?.submissionId)))));
   const entry = state.activity[i];
   const post = entry?.room?.fact;
   const tick = state.ticks[i];
@@ -136,9 +137,17 @@ export function requireCurrentHuman(state: ProjectState, session: string, turn?:
 export function admitRoom(state: ProjectState, room: RoomRecord, actor: string, invocation: string, legacy: boolean): string {
   const { fact, turn, session } = room;
   const guarded = fact.kind === 'human' || fact.kind === 'prepare' || fact.kind === 'decision';
+  if (fact.kind === 'cancel' && fact.submissionId !== undefined) {
+    if (legacy || actor !== 'desk' || !session || session !== invocation || !fact.submissionId || fact.human || turn) {
+      throw Error('Invalid pending cancellation.');
+    }
+    return 'desk.human-post.v1';
+  }
   if (!guarded) return '';
   if (fact.kind === 'human') {
     if (actor !== 'human:local' || !session || !turn || !fact.submissionId || fact.submissionId !== invocation
+      || state.activity.some(({ room }) => room?.session === session && room.fact.kind === 'cancel'
+        && room.fact.submissionId === fact.submissionId)
       || fact.submissionId === turn || humanPostIndex(state.activity, fact.submissionId) !== -1
       || (legacy ? fact.projection !== undefined : !fact.projection || !fact.text.trim() || !fact.agent
         || !Array.isArray(fact.mentions) || fact.mentions.some(id => typeof id !== 'string' || !id))) {
@@ -164,7 +173,8 @@ export function admitPreparedFloor(history: readonly { room?: RoomRecord }[], ne
   if (!next.turn) throw Error('Missing floor turn.');
   const prior = history.findLast(({ room }) => room?.session === next.session
     && (room.fact.kind === 'prepare' || room.fact.kind === 'decision'
-      || (room.fact.kind === 'cancel' && (!room.fact.human || room.fact.human.submissionId === fact.human?.submissionId))))?.room;
+      || (room.fact.kind === 'cancel' && (room.fact.submissionId ? room.fact.submissionId === fact.human?.submissionId
+        : !room.fact.human || room.fact.human.submissionId === fact.human?.submissionId))))?.room;
   if (fact.kind === 'prepare') {
     if (!fact.ids.length || new Set(fact.ids).size !== fact.ids.length || fact.penalties.length !== fact.ids.length
       || !Number.isSafeInteger(fact.epoch) || fact.deadlineMs !== 30_000
