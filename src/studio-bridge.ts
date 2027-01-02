@@ -158,6 +158,7 @@ export function validateTrackSpec(raw: unknown): TrackSpecInput | undefined {
 
 export function serializeTrackSpec(spec: TrackSpecInput): string {
   const lines: string[] = [
+    `DESK-TRACK/1 patches=${spec.patches.length} notes=${spec.notes.length}`,
     `TRACK bpm=${spec.bpm} ticks_per_beat=${spec.ticksPerBeat}`,
     `DELAY left_ms=${spec.delay.leftMs} right_ms=${spec.delay.rightMs} feedback=${spec.delay.feedback} damp=${spec.delay.damp} mix=${spec.delay.mix}`,
     `REVERB room_size=${spec.reverb.roomSize} damp=${spec.reverb.damp} mix=${spec.reverb.mix}`,
