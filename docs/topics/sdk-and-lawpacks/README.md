@@ -21,7 +21,7 @@ The installer switches `desk-audio.current` after every bundle builds. Existing 
 
 Open Synth Studio with F8. Ask a Kitten to loop a saved track by its exact project path, such as `cosmic-drift.json`. Desk reads the revision visible at the start of the turn through Echo’s `std.files` under the Kitten’s identity. The attachment must contain a JSON track with `patches` and `notes`. Desk never treats that path as a host filename.
 
-A successful reply can end with one separate control block after optional prose and speech. Desk removes the block from the final chat message and speech. Failed, stopped and tool-result messages cannot operate the player.
+Send one standalone control block as the entire successful reply to use the legacy Studio adapter. Putting prose before or after the fence makes the request inert. Failed, stopped, declined and tool-result turns cannot operate the player. Control material stays out of narration, including malformed examples.
 
 ```desk-studio
 {"op":"synth.play","path":"cosmic-drift.json","loop":true}
@@ -39,6 +39,17 @@ To stop ambient and open the drawer, send one ordered array.
 ```
 
 _Listing 3. Stop ambient and set the drawer title in the same request._
+
+### Structured proposals
+
+The JSONL form uses a `studio` tool record with one `args.actions` array and a separate conversational reply. The following illustrative turn proposes the same batch as Listing 3.
+
+```jsonl
+{"type":"tool","name":"studio","args":{"actions":[{"op":"ambient.stop"},{"op":"studio.configure","spec":{"visible":true,"title":"Session Studio"}}]},"when":"immediate"}
+{"type":"reply","display":"Ready."}
+```
+
+Desk validates the complete turn first, including records after an `immediate` request. A valid structured request displays “Ready.” and reports “Verified Studio release unavailable.” The drawer and transport retain their previous state. Structured playback awaits the project's intent and attempt dispatcher. A malformed tail or a pass discards the entire proposal.
 
 ### Migrate existing controls
 

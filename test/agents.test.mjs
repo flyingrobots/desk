@@ -458,7 +458,7 @@ test('a Kitten plays a saved project track without putting the action in speech 
     });
   }
   t.after(() => rm(root, { recursive: true, force: true }));
-  const reply = 'Here goes.\n---DESK SPEECH---\nListen.\n```desk-studio\n{"op":"synth.play","path":"music.json","loop":true}\n```';
+  const reply = '```desk-studio\n{"op":"synth.play","path":"music.json","loop":true}\n```';
   await writeFile(config, JSON.stringify({ agents: [
     { id: 'ben', command: process.execPath, args: ['-e', 'process.stdin.resume();process.stdout.write(' + JSON.stringify(reply) + ')'] },
   ] }));
@@ -469,8 +469,8 @@ test('a Kitten plays a saved project track without putting the action in speech 
     if (event.type === 'agent.ended') resolve(event);
   }));
   assert.equal(result.error, undefined);
-  assert.equal(result.response, 'Here goes.');
-  assert.equal(result.spoken, 'Listen.');
+  assert.equal(result.response, 'Sent to Studio.');
+  assert.equal(result.spoken, '');
   assert.equal(result.studioActions[0].track.loop, true);
   assert.equal(result.studioActions[0].track.notes[0].velocity, 58 / 127);
   assert.doesNotMatch(await readFile(log, 'utf8'), /desk-studio|synth\.play/u);
@@ -979,7 +979,7 @@ test('Studio hide actions after synth.play keep Studio hidden', async t => {
   assert.equal(runtime.model.studio.spec.visible, false);
 });
 
-test('Unreadable saved Studio track preserves conversational reply, speech, and chat log while toasting error', async t => {
+test('Unreadable standalone Studio track reports the project error without narrating controls', async t => {
   const root = await mkdtemp(join(tmpdir(), 'desk-studio-missing-'));
   const config = join(root, 'agents.json');
   const log = join(root, 'chat.jsonl');
@@ -1001,7 +1001,7 @@ test('Unreadable saved Studio track preserves conversational reply, speech, and 
   });
 
   await writeFile(script, `
-    process.stdout.write('Here goes.\\n\\n\`\`\`desk-studio\\n{"op":"synth.play","path":"missing.json"}\\n\`\`\`\\n');
+    process.stdout.write('\`\`\`desk-studio\\n{"op":"synth.play","path":"missing.json"}\\n\`\`\`\\n');
   `);
   await writeFile(config, JSON.stringify({
     agents: [{ id: 'codex', command: process.execPath, args: [script], input: 'stdin' }],
@@ -1015,13 +1015,13 @@ test('Unreadable saved Studio track preserves conversational reply, speech, and 
     }, undefined, true);
   });
   assert.equal(ended.error, undefined);
-  assert.equal(ended.response, 'Here goes.');
-  assert.equal(ended.spoken, 'Here goes.');
+  assert.equal(ended.response, 'Sent to Studio.');
+  assert.equal(ended.spoken, '');
   assert.equal(ended.studioActions, null);
   assert.match(ended.studioError ?? '', /missing\.json/u);
 
   const lines = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-  assert.ok(lines.some(entry => entry.role === 'assistant' && entry.text === 'Here goes.'));
+  assert.ok(lines.some(entry => entry.role === 'assistant' && entry.text === 'Sent to Studio.'));
 
   // Verify Desk UI presents the reply flash and raises a toast without leaving workspace view.
   const ctx = initDefaultContext();
@@ -1038,7 +1038,7 @@ test('Unreadable saved Studio track preserves conversational reply, speech, and 
   emitUi(ended);
   await runtime.settle();
   assert.equal(runtime.model.view, 'workspace');
-  assert.match(runtime.model.flash?.text ?? '', /Here goes\./u);
+  assert.match(runtime.model.flash?.text ?? '', /Sent to Studio\./u);
   assert.ok(runtime.model.notifications.items.some(item => item.title === 'Studio playback failed'));
 });
 

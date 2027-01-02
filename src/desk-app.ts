@@ -33,7 +33,7 @@ import {
   type GeneratedReply, type RoomAgentPort, type RoomMessage,
 } from './group-chat.js';
 import type { AmbientPort } from './node-ambient.js';
-import { studioRefusalMessage, studioReply, validateStudioBatch, type StudioAction, type StudioRefusal } from './studio-bridge.js';
+import { admitStudioBatch, studioRefusalMessage, studioReply, type StudioAction, type StudioRefusal } from './studio-bridge.js';
 import { drawAgentOutputBlock, scrollAgentOutput } from './ui/agent-output.js';
 import { editDraft } from './blocks/text-entry.js';
 import { defaultTyping, typingSounds, type TypingPort } from './typing.js';
@@ -230,9 +230,11 @@ export function createCosmosRuntime(
       })),
       eligible: () => !signal.aborted && currentSettings.dynamics === mode && roomScheduler.now() >= nextInterjection,
       async contribute(profile, line) {
+        const words = plainSpeech(line.text).trim();
+        if (!words) return;
         nextInterjection = roomScheduler.now() + (mode === 'Natural' ? 12000 : 4000);
         try {
-          await service.speak('desk-' + profile.id, line.text, engine, signal,
+          await service.speak('desk-' + profile.id, words, engine, signal,
             level => roomEmit?.({ type: 'speech.level', id, level }),
             () => {
               if (!signal.aborted) roomEmit?.({ type: 'speech.aside', id, line: { speaker: profile.id, text: line.text } });
@@ -360,6 +362,7 @@ export function createCosmosRuntime(
             configuredAgent(profile, currentSettings),
             prompt,
             (event) => {
+              if (settled || deferredEndedEvent !== undefined) return;
               if (signal.aborted || room.epoch !== expectedEpoch) {
                 finish(null);
                 return;
@@ -524,7 +527,7 @@ export function createCosmosRuntime(
           event: {
             type: 'agent.ended', response: replyText,
             // Prepared prose cannot dispatch studio commands.
-            ...(agents?.recordPrepared ? { result: true as const, spoken: plainSpeech(replyText) } : {}),
+            result: true, spoken: plainSpeech(replyText),
           },
         });
       },
@@ -915,11 +918,11 @@ export function createCosmosRuntime(
     msg: Extract<AgentEvent, { type: 'agent.ended' }>,
     toolRun = false,
   ): [Model, Cmd<Message>[]] {
-    const canProposeStudio = !msg.result && !msg.declined && msg.error === undefined
-      && msg.studioError === undefined && msg.studioRefusal === undefined;
+    const canProposeStudio = !toolRun && !msg.result && !msg.declined && msg.error === undefined
+      && msg.studioProposal === undefined && msg.studioError === undefined && msg.studioRefusal === undefined;
     const standalone = canProposeStudio && msg.studioActions === undefined ? studioReply(msg.response ?? '') : undefined;
     const batch = canProposeStudio && msg.studioActions !== null
-      ? standalone ?? validateStudioBatch(msg.studioActions)
+      ? standalone ?? admitStudioBatch(msg.studioActions)
       : undefined;
     let studioRefusal: StudioRefusal | undefined = msg.studioRefusal ?? batch?.refusal;
     for (const [index, action] of batch?.actions.entries() ?? []) {
@@ -952,7 +955,7 @@ export function createCosmosRuntime(
     const speechCmdLaunched = queue !== undefined && !queue.signal.aborted;
     if (speechCmdLaunched) {
       commands.push((emit) => {
-        void queue.finish(response, msg.spoken).then(
+        void queue.finish(response, msg.spoken ?? standalone?.spoken).then(
           () => { if (!queue.signal.aborted) emit({ type: 'speech.done', id: queue.id }); },
           () => {
             if (!queue.signal.aborted) emit({ type: 'speech.done', id: queue.id,

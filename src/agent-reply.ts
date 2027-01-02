@@ -1,3 +1,5 @@
+import { speechPrefix } from './studio-bridge.js';
+
 const SPEECH_SEPARATOR = /^---DESK SPEECH---\s*$/mu;
 
 export function splitAgentReply(text: string): { display: string; spoken?: string } {
@@ -9,7 +11,7 @@ export function splitAgentReply(text: string): { display: string; spoken?: strin
 }
 
 export function plainSpeech(text: string): string {
-  return text
+  return speechPrefix(text)
     .replace(/^[ \t]*```[^\n]*$/gmu, '')
     .replace(/!?\[([^\]]*)\]\([^\n)]*\)/gu, '$1')
     .replace(/^[ \t]*(?:#{1,6}\s+|>\s*|[-*+]\s+)/gmu, '')
@@ -21,7 +23,7 @@ export function previewReply(raw: string): string {
   const text = raw.trimStart();
   const controls = ['DESK_', '[PASS]', '<think>'];
   if (controls.some(token => token.startsWith(text) || text.startsWith(token))) return '';
-  return text.split(/^[ \t]*(?:---DESK SPEECH---|\x60{3}desk-studio)/mu, 1)[0]?.trimEnd() ?? '';
+  return speechPrefix(text).split(/^[ \t]*---DESK SPEECH---/mu, 1)[0]?.trimEnd() ?? '';
 }
 
 export class SentenceQueue {
@@ -59,8 +61,11 @@ export class SentenceQueue {
 
   finish(display: string, spoken?: string): Promise<void> {
     if (this.signal.aborted) return Promise.resolve();
-    if (!this.queued) return this.speak(plainSpeech(spoken ?? display), progress => progress);
-    this.append(display, true);
+    if (!this.queued) {
+      const words = plainSpeech(spoken ?? display).trim();
+      return words ? this.speak(words, progress => progress) : Promise.resolve();
+    }
+    this.append(speechPrefix(display), true);
     return this.tail.then(() => {
       if (this.failed) throw new Error('Speech playback failed');
     });

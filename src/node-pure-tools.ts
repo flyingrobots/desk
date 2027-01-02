@@ -1,5 +1,5 @@
-import { validateTrackSpec, type StudioAction } from './studio-bridge.js';
-import { invalidTurn, parseAgentTurn, type TimedTool } from './agent-protocol.js';
+import { admitStudioBatch, speechPrefix, validateTrackSpec, type StudioAction, type StudioAdmission, type StudioReply } from './studio-bridge.js';
+import { invalidTurn, readAgentTurn, type TimedTool } from './agent-protocol.js';
 import { plainSpeech } from './agent-reply.js';
 import type { TickArtifactSink } from './echo-draft-engine.js';
 import { Project } from './node-project.js';
@@ -226,7 +226,7 @@ export class PureTools {
       ? `Standalone audio bundles (outside the Desk tool compiler): studio.ambient@1 ${ambientPin}, studio.synth@1 ${synthPin}, desk.studio@1 ${studioPin}`
         + (instrumentPin ? `, studio.instrument@1 ${instrumentPin} (save custom instruments as .ambyte project files via std-files). ` : '. ')
       : '')
-        + 'Studio controls: Optional prose first. Never put controls inline or in speech. After any speech, end with one separate fenced ```desk-studio JSON block (object or array) with ops: '
+        + 'Studio controls: Send one standalone fenced ```desk-studio JSON block (object or array) as the entire reply. Never include prose, speech or another fence. Supported ops: '
         + (tracks.length ? 'For saved tracks use ' + JSON.stringify({ op: 'synth.play', path: tracks[0], loop: true }).replaceAll('`', '\\u0060')
           + ' with the exact project path (escape backticks inside JSON strings as \\u0060). The path is a project attachment, never a host file. ' : '')
         + 'Put configuration in spec and inline scores in track. Send 1–16 actions, 1–8 patches and 1–64 notes. An invalid member refuses the entire batch. '
@@ -588,7 +588,7 @@ export interface StructuredReply {
 
 interface AgentTurnPorts {
   /** Resolve only once the reply has been recorded and published. */
-  publish(reply: StructuredReply): Promise<void>;
+  publish(reply: StructuredReply, studio?: StudioAdmission): Promise<void>;
   /** Absent until the caller can supply independently admitted commands. */
   execute?(call: TimedTool, signal: AbortSignal): Promise<void>;
 }
@@ -596,35 +596,49 @@ interface AgentTurnPorts {
 export async function routeAgentTurn(
   raw: string, ports: AgentTurnPorts, signal: AbortSignal,
 ): Promise<'legacy' | 'pass' | 'published'> {
-  const records = parseAgentTurn(raw);
-  if (!records) return 'legacy';
+  const route = await routeCompletedTurn(raw, ports, signal);
+  return typeof route === 'string' ? route : 'legacy';
+}
+
+export async function routeCompletedTurn(
+  raw: string, ports: AgentTurnPorts, signal: AbortSignal,
+): Promise<StudioReply | 'pass' | 'published'> {
+  signal.throwIfAborted();
+  const turn = readAgentTurn(raw);
+  if (turn.kind === 'legacy') return turn.reply;
   const before: TimedTool[] = [];
   const after: TimedTool[] = [];
   const display: string[] = [];
   const spoken: string[] = [];
   const subtitles: string[] = [];
-  for (const record of records) {
+  let studio: StudioAdmission | undefined;
+  for (const record of turn.records) {
     switch (record.type) {
       case 'reply': {
-        const words = record.spoken ?? plainSpeech(record.display);
+        const words = record.spoken === undefined ? plainSpeech(record.display) : speechPrefix(record.spoken);
         display.push(record.display);
         spoken.push(words);
-        subtitles.push(record.subtitles ?? words);
+        subtitles.push(record.subtitles === undefined ? words : speechPrefix(record.subtitles));
         break;
       }
       case 'tool':
+        if (record.name === 'studio') {
+          if (studio || Object.keys(record.args).length !== 1 || !('actions' in record.args)) throw invalidTurn();
+          studio = admitStudioBatch(record.args['actions']);
+          break;
+        }
         if (record.when === 'before_reply' || (record.when === 'immediate' && !display.length)) before.push(record);
         else after.push(record);
         break;
       case 'pass':
-        if (before.length || after.length) throw invalidTurn();
+        if (studio || before.length || after.length) throw invalidTurn();
         return 'pass';
       case 'bid': throw invalidTurn();
       case 'message': case 'handoff': case 'context': break; // No delivery authority here.
       default: record satisfies never;
     }
   }
-  if (!display.length) throw invalidTurn();
+  if (!display.length || (studio && (before.length || after.length))) throw invalidTurn();
   const execute = ports.execute;
   if (!execute && (before.length || after.length)) throw new Error('Structured Desk tools unavailable.');
   signal.throwIfAborted();
@@ -632,7 +646,7 @@ export async function routeAgentTurn(
     await execute?.(call, signal);
     signal.throwIfAborted();
   }
-  await ports.publish({ display: display.join('\n'), sentences: display, spoken: spoken.join(' '), subtitles: subtitles.join(' ') });
+  await ports.publish({ display: display.join('\n'), sentences: display, spoken: spoken.join(' '), subtitles: subtitles.join(' ') }, studio);
   for (const call of after) {
     signal.throwIfAborted();
     await execute?.(call, signal);
