@@ -44,28 +44,25 @@ sequenceDiagram
     R->>C: Deliver R40
     R->>A: Deliver R40
     par Independent work
-        C->>R: C7 Bid to answer
+        C->>R: C7 Bid with prepared answer about the offer
     and
         A->>A: A18 Fetch by key
         A->>R: A19 Pass and keep reading
     end
-    Note over R: R41 Codex wins
-    R->>C: Deliver R41 with lease
-    C->>R: C8 Propose a reply under R41
-    Note over R: R42 Only offer seen
+    Note over R: R41 Award Codex and commit C7 together
+    Note over R: R42 Publish C7 unchanged
     A->>A: A20 Find acceptance
     A->>R: Offer evidence citing A20 and R40
-    Note over R: R43 Check evidence
-    R->>C: Send evidence for next sentence
+    Note over R: R43 Check evidence for a separately authorized turn
 ```
 
-*Figure 1. Agy passes, finds the acceptance and helps Codex finish. Only Codex has a speaking lease.*
+*Figure 1. Codex wins with “I can see the offer.” Agy finds the acceptance after the award. That evidence can inform a later turn. It cannot change C7 or start another round.*
 
 The forwarded result carries its exact source receipt, the public observation it used and the declared dependencies. Verify both origin and meaning, as Desk's [existing award guard](../../../rust/chat-kernel/src/trusted_causal/parent_guard.rs) does for the room and director. Use bounded reads to distinguish three outcomes.
 
 | While Agy looks up the acceptance | Room decision |
 | --- | --- |
-| Codex begins speaking and the assignment is unchanged | Admit the supported fact for an authorized continuation or the next reading. An already streaming request cannot absorb new evidence by itself. |
+| Codex begins speaking and the assignment is unchanged | Keep the fact for a separately authorized turn. Publish the prepared answer unchanged. |
 | The human reassigns audio | Fence the old epoch. Keep the old evidence in its original history. Require a fresh observation before proposing who owns audio now. |
 | The round closes during retrieval | Refuse an expired bid. A valid result can still benefit a future turn under a separate admission. Never reopen the old award. |
 
@@ -75,9 +72,9 @@ Crossings use distinct IDs and deduplicate retries. Record the sending rewrite, 
 
 Bookmark a **consistent cut** containing the room receipt, each member's exact frontier, membership cursor and outstanding deliveries. Every included receipt needs its causal parents. At R42 the room has heard Codex. Agy might still be at A19, or already at A20 with the result in transit. Those look identical in chat. Only a recorded cut distinguishes them. Never pair an old room with today's private heads.
 
-In History, draw the room between participant lanes. Connect a bid to its award, a fetch to its result and a correction to the first sentence that could use it. Selecting an utterance highlights the exact observation used, including permitted omissions. A later discovery stays dimmed until its actual delivery. A fork at the earlier cut keeps the outstanding request, discards future knowledge and gets fresh execution identities. No worker starts during inspection.
+In History, draw the room between participant lanes. Connect a bid to its award, a fetch to its result and a correction to the first authorized turn that could use it. Selecting an utterance highlights the exact observation used, including permitted omissions. A later discovery stays dimmed until its actual delivery. A fork at the earlier cut keeps the outstanding request, discards future knowledge and gets fresh execution identities. No worker starts during inspection.
 
-**First proof.** In a local headless fixture, run one room with two strands and an explicit delayed read. Hold Agy, publish Codex's first sentence, restart Agy and deliver the result twice. Expect one delivery and no duplicate speech. Advance unrelated room activity, then repeat with a contradictory reassignment. Replay cold with zero workers. Fork before delivery and show that the child cannot cite a future result. Measure this before paying the cost of persistent subprocesses for every seat. Echo's [local strand helper](https://github.com/flyingrobots/echo/blob/845b53191fa487233b6e99f51af0c02551cdb06b/crates/warp-core/src/trusted_runtime_host/retained_strands.rs#L147-L160) uses an advisory profile. Production still needs authenticated admission, recovery and disclosure tests.
+**First proof.** In a local headless fixture, run one room with two strands and an explicit delayed read. Hold Agy, commit Codex’s prepared answer with the award, then publish it. Restart Agy and submit the result twice. Expect one admission, unchanged answer bytes and no new speech or round. Advance unrelated room activity, then repeat with a contradictory reassignment. Replay cold with zero workers. Fork before delivery and show that the child cannot cite a future result. Measure this before paying the cost of persistent subprocesses for every seat. Echo's [local strand helper](https://github.com/flyingrobots/echo/blob/845b53191fa487233b6e99f51af0c02551cdb06b/crates/warp-core/src/trusted_runtime_host/retained_strands.rs#L147-L160) uses an advisory profile. Production still needs authenticated admission, recovery and disclosure tests.
 
 ## Backstage inside Chat
 
