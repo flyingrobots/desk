@@ -712,6 +712,64 @@ for (const committed of [false, true]) {
   });
 }
 
+test('successful rotation frees the confirmed pilot only after the new receipt', t => {
+  const events = [];
+  let created = 0;
+  const module = {
+    PilotDraft: class extends bindings.PilotDraft {
+      id = ++created;
+      free() {
+        events.push(`free ${this.id}`);
+        super.free();
+      }
+    },
+  };
+  let published = 0;
+  const engine = openEchoDraftEngine(module, 'normal', () => {
+    if (++published === 256) events.push('receipt');
+  }, true);
+  let draft;
+  const sub = engine.subscribeToDraft(event => { draft = event; });
+  t.after(() => { sub.dispose(); engine.dispose(); });
+  for (let n = 1; n <= 257; n++) {
+    engine.dispatch({ type: 'draft.replace', basis: draft.basis, text: String(n) });
+  }
+  assert.equal(draft.text, '257');
+  assert.equal(draft.revision, 257n);
+  assert.equal(published, 257);
+  assert.deepEqual(events, ['receipt', 'free 1']);
+  engine.dispose();
+  assert.deepEqual(events, ['receipt', 'free 1', 'free 2']);
+});
+
+test('failed receipt at rotation keeps the last confirmed pilot readable', t => {
+  let published = 0;
+  const engine = openEchoDraftEngine(bindings, 'normal', () => {
+    if (++published === 256) throw Error('rotation receipt unavailable');
+  }, true);
+  let draft;
+  const sub = engine.subscribeToDraft(event => { draft = event; });
+  t.after(() => { sub.dispose(); engine.dispose(); });
+  for (let n = 1; n <= 255; n++) {
+    engine.dispatch({ type: 'draft.replace', basis: draft.basis, text: String(n) });
+  }
+  const before = draft;
+  assert.throws(() => engine.dispatch({
+    type: 'draft.replace', basis: before.basis, text: 'replacement',
+  }), /rotation receipt unavailable/u);
+  assert.equal(engine.unavailable, true);
+  assert.equal(draft, before);
+  const command = { type: 'draft.inspect', source: before.basis, from: 3, key: 'left' };
+  const move = engine.inspect(command);
+  assert.equal(move?.cursor, 2);
+  assert.equal(engine.inspect(command), undefined);
+  assert.equal(engine.inspect({
+    ...command, from: 2, key: 'end', previous: move.commitId,
+  })?.cursor, 3);
+  assert.throws(() => engine.dispatch({ type: 'prompt.submit', text: 'later' }), /stopped/u);
+  assert.equal(published, 256);
+});
+
 test('receipt delivery failure stops the pilot before it can release another prompt', t => {
   let calls = 0;
   const engine = openEchoDraftEngine(bindings, 'normal', () => {

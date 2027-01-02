@@ -36,6 +36,13 @@ export function openEchoDraftEngine(
   if (!hasPilotDraft(module)) throw new Error('The Echo draft pilot bindings are incompatible.');
   const { PilotDraft } = module;
   let pilot = new PilotDraft();
+  // A rotating edit opens a new session before its receipt can be checked.
+  // Keep the last confirmed session available only as an inspection source.
+  let retained: PilotDraft | undefined;
+  function releaseRetained() {
+    retained?.free();
+    retained = undefined;
+  }
   let revisionBase = 0n;
   const bus = createEventBus<DraftChanged>();
   let latest: DraftChanged;
@@ -79,7 +86,7 @@ export function openEchoDraftEngine(
     inspect(command) {
       if (!stopped || publishing || disposed || !latest.basis) return;
       if (!inspection) {
-        const view = pilot.openInspection(latest.basis);
+        const view = (retained ?? pilot).openInspection(latest.basis);
         if (!view) return;
         inspection = openInspection(view);
       }
@@ -103,7 +110,7 @@ export function openEchoDraftEngine(
           replacement.free();
           throw new Error('Missing initial Echo draft basis.');
         }
-        pilot.free();
+        retained = pilot;
         pilot = replacement;
         revisionBase = latest.revision;
         tickIndex = 0;
@@ -141,6 +148,7 @@ export function openEchoDraftEngine(
       }
       const accepted = Object.freeze({ ...next, revision: next.revision + revisionBase });
       latest = accepted;
+      releaseRetained();
       bus.emit(accepted);
       if (!submit) return;
       if (!accepted.commitId || !accepted.basis) throw new Error('Missing Echo submission receipt.');
@@ -163,6 +171,7 @@ export function openEchoDraftEngine(
       disposed = true;
       stopped = true;
       inspection?.dispose();
+      releaseRetained();
       bus.dispose();
       pilot.free();
     },
