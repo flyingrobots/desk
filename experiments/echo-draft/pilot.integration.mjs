@@ -488,6 +488,7 @@ test('inspection respects emoji boundaries and CRLF', () => {
   assert.equal(inspectPosition(text, 2, 'right'), 4);
   assert.equal(inspectPosition(text, 3, 'left'), undefined);
   assert.equal(inspectPosition(text, 1, 'home'), undefined);
+  assert.equal(inspectPosition(text, 1, 'home', true), undefined);
   assert.equal(inspectPosition(text, 5, 'home'), 4);
   assert.equal(inspectPosition(text, 3, 'home', true), 0);
   assert.equal(inspectPosition(text, 3, 'end', true), 2);
@@ -581,12 +582,30 @@ for (const [first, second] of [['🇺', '🇸'], ['a', '\u0301']]) {
     await runtime.press('\r');
     assert.equal(engine.unavailable, true);
     assert.equal(runtime.model.text, prefix + first + second);
-    assert.equal(runtime.model.cursor, prefix.length + first.length);
+    const original = runtime.model.cursor;
+    const basis = runtime.model.basis;
+    assert.equal(original, prefix.length + first.length);
+    const text = runtime.model.text;
+    for (const [key, target] of [['left', prefix.length], ['right', text.length], ['home', prefix.length], ['end', text.length]]) {
+      assert.equal(inspectPosition(text, original, key, true), target);
+    }
     await runtime.press('\x1b[D');
+    const firstStep = runtime.model.inspection;
     assert.equal(runtime.model.inspection?.cursor, prefix.length);
     await runtime.press('\x1b[C');
     assert.equal(runtime.model.inspection.cursor, runtime.model.text.length);
-    assert.equal(runtime.model.cursor, prefix.length + first.length);
+    for (const _ of text) await runtime.press('\x1b[D');
+    await runtime.pulse(1);
+    const rows = Array.from({ length: 24 }, (_, y) => runtime.frame.getRow(y).map(c => c.char).join(''));
+    assert.match(rows.join('\n'), /prefix/u);
+    let source;
+    engine.subscribeToDraft(event => { source = event; }).dispose();
+    const replay = openInspection(source, openEchoDraftEngine(bindings));
+    t.after(() => replay.dispose());
+    assert.deepEqual(replay.move({ type: 'draft.inspect', source: basis, from: original, key: 'left' }), firstStep);
+    assert.equal(runtime.model.cursor, original);
+    assert.equal(runtime.model.text, text);
+    assert.equal(runtime.model.basis, basis);
     assert.equal(ticks, 3);
   });
 }

@@ -21,7 +21,8 @@ export function inspectPosition(
   if (start !== from) {
     // Inserting before a combining mark can join the two sides of the
     // original cursor. Only the observed editor offset may be interior.
-    if (!initial) return;
+    const splitsSurrogatePair = (text.codePointAt(from - 1) ?? 0) > 0xffff;
+    if (!initial || splitsSurrogatePair) return;
     right = start;
     from = left;
   }
