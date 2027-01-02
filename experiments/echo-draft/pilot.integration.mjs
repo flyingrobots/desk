@@ -11,6 +11,7 @@ import test from 'node:test';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from '../../dist/desk-app.js';
+import { openInspection, inspectPosition } from '../../dist/draft-inspection.js';
 import { openEchoDraftEngine } from '../../dist/echo-draft-engine.js';
 
 const directory = new URL('../../target/desk-echo/', import.meta.url);
@@ -481,7 +482,16 @@ for (const [where, keys, expected, reject] of [
   });
 }
 
-test('read-only recovery can scroll through a long draft without writing', async t => {
+test('inspection respects emoji boundaries and CRLF', () => {
+  const text = '🌱\r\nx';
+  assert.equal(inspectPosition(text, 0, 'end'), 2);
+  assert.equal(inspectPosition(text, 2, 'right'), 4);
+  assert.equal(inspectPosition(text, 3, 'left'), undefined);
+  assert.equal(inspectPosition(text, 1, 'home'), undefined);
+  assert.equal(inspectPosition(text, 5, 'home'), 4);
+});
+
+test('read-only recovery can scroll through a long draft without editing', async t => {
   let ticks = 0;
   const engine = openEchoDraftEngine(bindings, 'normal', () => {
     if (++ticks === 2) throw Error('receipt unavailable');
@@ -501,11 +511,41 @@ test('read-only recovery can scroll through a long draft without writing', async
   const frame = () => Array.from({ length: 24 }, (_, y) => runtime.frame.getRow(y).map(c => c.char).join('')).join('\n');
   assert.match(frame(), /Echo unavailable/u);
   assert.doesNotMatch(frame(), /prefix/u);
-  for (const _ of text) await runtime.press('\x1b[D');
+  const { cursor, basis } = runtime.model;
+  let source;
+  engine.subscribeToDraft(event => { source = event; }).dispose();
+  const trace = [];
+  const move = async (key, expected) => {
+    const previous = runtime.model.inspection?.commitId;
+    await runtime.press(key);
+    assert.equal(runtime.model.cursor, cursor);
+    assert.equal(runtime.model.basis, basis);
+    const cut = runtime.model.inspection;
+    assert.equal(cut.source, basis);
+    assert.equal(cut.previous, previous);
+    assert.equal(cut.cursor, expected);
+    assert.match(cut.commitId, /^[a-f0-9]{64}$/u);
+    trace.push(cut);
+  };
+  for (let n = text.length - 1; n >= 0; n--) await move('\x1b[D', n);
   assert.match(frame(), /prefix/u);
-  assert.equal(runtime.model.cursor, 0);
-  await runtime.press('\x1b[C');
-  assert.equal(runtime.model.cursor, 1);
+  await move('\x1b[F', 6);
+  await move('\x1b[H', 0);
+  for (let n = 1; n <= text.length; n++) await move('\x1b[C', n);
+  assert.doesNotMatch(frame(), /prefix/u);
+  const last = trace.at(-1);
+  assert.equal(engine.inspect({ type: 'draft.inspect', source: basis, key: 'left',
+    from: last.cursor, previous: trace[0].commitId }), undefined);
+  await move('\x1b[D', text.length - 1);
+  assert.equal(runtime.model.inspection.previous, last.commitId);
+  assert.equal(trace.length, 43);
+  // Replay the same observed keys offline against the original confirmed cut.
+  const replay = openInspection(source, openEchoDraftEngine(bindings, 'normal', undefined, true));
+  t.after(() => replay.dispose());
+  for (const { cursor: expected, commitId, ...input } of trace) {
+    assert.deepEqual(replay.move(input), { ...input, cursor: expected, commitId });
+  }
+  assert.equal(replay.move({ type: 'draft.inspect', from: 0, key: 'home', source: 'foreign' }), undefined);
   assert.equal(runtime.model.text, text);
   assert.equal(ticks, 2);
 });

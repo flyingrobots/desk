@@ -1,3 +1,4 @@
+import { openInspection } from './draft-inspection.js';
 import { createEventBus } from '@flyingrobots/bijou-tui';
 import type { DeskEngine, DraftChanged } from './desk-engine.js';
 import { DeskEchoTickSchema } from './generated/cli/cli.zod.js';
@@ -39,6 +40,9 @@ export function openEchoDraftEngine(
   let latest: DraftChanged;
   let tickIndex = 0;
   let stopped = false;
+  let publishing = false;
+  let disposed = false;
+  let inspection: ReturnType<typeof openInspection> | undefined;
   let dropNext = publications === 'drop-first';
 
   try {
@@ -71,6 +75,13 @@ export function openEchoDraftEngine(
 
   return {
     get unavailable() { return stopped; },
+    inspect(command) {
+      if (!stopped || publishing || disposed || command.source !== latest.basis) return;
+      // Never restore the failed writer. Only inspection metadata goes to
+      // this session-local view, with no external receipt sink or effects.
+      inspection ??= openInspection(latest, openEchoDraftEngine(module, 'normal', undefined, true));
+      return inspection.move(command);
+    },
     dispatch(command) {
       if (stopped) throw new Error('Echo pilot stopped.');
       const submit = command.type === 'prompt.submit';
@@ -117,8 +128,13 @@ export function openEchoDraftEngine(
       } finally {
         // A tick may survive a failed readback. Export that evidence, but
         // never let successful delivery reopen a potentially stopped pilot.
-        publishTick(basis, next);
-        if (failed) stopped = true;
+        publishing = true;
+        try {
+          publishTick(basis, next);
+        } finally {
+          publishing = false;
+          if (failed || disposed) stopped = true;
+        }
       }
       const accepted = Object.freeze({ ...next, revision: next.revision + revisionBase });
       latest = accepted;
@@ -140,7 +156,10 @@ export function openEchoDraftEngine(
       return subscription;
     },
     dispose() {
+      if (disposed) return;
+      disposed = true;
       stopped = true;
+      inspection?.dispose();
       bus.dispose();
       pilot.free();
     },

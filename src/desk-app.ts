@@ -38,7 +38,7 @@ import { drawAgentOutputBlock, scrollAgentOutput } from './ui/agent-output.js';
 import { editDraft } from './blocks/text-entry.js';
 import { defaultTyping, typingSounds, type TypingPort } from './typing.js';
 import type { HistorySnapshot, ReadHistory } from './parley-history.js';
-import type { DeskEngine, DraftChanged, PromptSubmitted } from './desk-engine.js';
+import type { DeskEngine, DraftChanged, DraftInspection, PromptSubmitted } from './desk-engine.js';
 import { createWorkspaceSurface, lowerWorkspace, splitDraft } from './ui/bijou-workspace.js';
 import { openDebugPalette, updateDebugPalette, type DeskView } from './ui/debug-palette.js';
 import { drawThemePlaygroundBlock, scrollThemePlayground } from './ui/theme-playground.js';
@@ -120,6 +120,7 @@ interface Model {
   text: string;
   basis?: string | undefined;
   cursor: number;
+  inspection?: DraftInspection;
   editorLayer: number | undefined;
   settings: SettingsPanel;
   project: ProjectPanel;
@@ -1176,7 +1177,8 @@ export function createCosmosRuntime(
     (frame, model: Model) => {
       if (editor && model.focus.active === 'jim') return editor.draw(activeContext, model.columns, model.rows, frame);
       if (model.fps !== undefined) renderedFrames += 1;
-      const { columns, rows, text, cursor, editorLayer } = model;
+      const { columns, rows, text, editorLayer, inspection } = model;
+      const cursor = inspection && inspection.source === model.basis ? inspection.cursor : model.cursor;
       const layout = drawerLayout(columns, model.settings, model.history, model.project);
       const voice = model.flash?.voice;
       const idleAudio = model.settings.speechEngine || !model.settings.speechEngines ? undefined
@@ -2150,8 +2152,23 @@ export function createCosmosRuntime(
         return [{ ...model, editorLayer: undefined, focus: model.chat.open ? focusView(model.focus, 'chat') : model.focus }, []];
       }
       if (typeof action !== 'object') return [model, []];
-      // A read-only draft can span more rows than the composer shows.
-      if (engine.unavailable && !['left', 'right', 'home', 'end'].includes(action.key)) return [model, []];
+      if (engine.unavailable) {
+        const { key } = action;
+        if (action.ctrl || action.alt || (key !== 'left' && key !== 'right' && key !== 'home' && key !== 'end')) return [model, []];
+        try {
+          const inspection = model.basis && engine.inspect?.({
+            type: 'draft.inspect', source: model.basis, key,
+            from: model.inspection?.cursor ?? model.cursor, previous: model.inspection?.commitId,
+          });
+          if (inspection) return [{ ...model, inspection }, []];
+        } catch {
+          // Keep the last verified view. The editor cannot stand in for it.
+        }
+        return [{ ...model, notifications: pushNotification(model.notifications, {
+          title: 'Inspection unavailable', message: 'Desk could not verify this position.',
+          variant: 'TOAST', tone: 'ERROR', durationMs: 6000, placement: 'UPPER_RIGHT',
+        }, model.notificationTime) }, []];
+      }
 
       if (action.key === 'enter' && !action.ctrl && !action.alt && !action.shift) {
         if (model.text.trim() === '') {
