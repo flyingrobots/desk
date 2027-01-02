@@ -1261,7 +1261,7 @@ for (const [firstLine, secondLine] of [['first', '@codex second'], ['@codex firs
   });
 }
 
-for (const stage of ['before publication', 'acknowledgement']) {
+for (const stage of ['before publication', 'acknowledgement', 'unchanged retry']) {
   test('Stop while a second write is pending revokes both parts of the burst · ' + stage, { timeout: 10000 }, async t => {
     const { agents } = await openHumanRoom(t);
     const ctx = initDefaultContext();
@@ -1269,11 +1269,18 @@ for (const stage of ['before publication', 'acknowledgement']) {
     const stopped = Promise.withResolvers();
     const release = Promise.withResolvers();
     const done = Promise.withResolvers();
+    const refused = Promise.withResolvers();
+    let refuse = stage === 'unchanged retry';
     const calls = [];
     const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
       ...agents,
       async recordUserTurn(...args) {
         if (args[0] === 'first') return agents.recordUserTurn(...args);
+        if (refuse) {
+          refuse = false;
+          refused.resolve();
+          throw Error('refused');
+        }
         const published = stage === 'acknowledgement' ? await agents.recordUserTurn(...args) : undefined;
         held.resolve();
         await release.promise;
@@ -1291,6 +1298,13 @@ for (const stage of ['before publication', 'acknowledgement']) {
     t.after(() => runtime.teardown());
     await runtime.resize(100, 24);
     for (const key of 'ifirst\ri@codex second\r') await runtime.press(key);
+    if (stage === 'unchanged retry') {
+      await refused.promise;
+      await runtime.settle();
+      await runtime.pulse(0.2);
+      assert.equal(runtime.model.text, '@codex second');
+      await runtime.press('\r');
+    }
     await held.promise;
     const accepted = humanPosts(await agents.project.read());
     assert.equal(accepted.length, stage === 'acknowledgement' ? 2 : 1);
