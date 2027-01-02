@@ -28,4 +28,14 @@ Require evidence from the [Echo-backed mount test](https://github.com/flyingrobo
 - **Transfer one file.** [#45](https://github.com/flyingrobots/desk/issues/45) groups the [accepted RFC](../docs/rfcs/0015-warp-drive.md) work. For #34, import A, fork C, change the original to B outside Desk and publish C to a fresh name. Verify B stays untouched. In [#44](https://github.com/flyingrobots/desk/issues/44), recover A and C, their ancestry and B’s recorded digest with transfers disabled. Replay must perform zero external writes.
 - **Mount or sync later.** [#7](https://github.com/flyingrobots/desk/issues/7) and [#27](https://github.com/flyingrobots/desk/issues/27) ask for broader authority. Keep them separate from the explicit transfer tests. A future decision must cover workspace grants, concurrent replacement, partial success and recovery. Neither the graph’s ready list nor a passing upstream probe expands Desk’s grant.
 
+## Closure check · 2027-01-02
+
+At Desk revision `91e4d0a`, the upstream changes satisfy no additional Desk issue in full. These checks distinguish the existing evidence from each issue’s acceptance criteria.
+
+| Evidence available | Remaining acceptance check |
+| --- | --- |
+| Desk’s [Linux model](../evidence/drive-model/README.md#scope) records [six passes](../evidence/drive-model/results.txt), including a publication race and a crash after publication. It uses real files and simulated grants, edits and history. | For [#34](https://github.com/flyingrobots/desk/issues/34), reuse the A/B/C bytes and digests. Run the ordinary file control with the actual Desk, Ambyte and Echo builds. Exercise the transfer sequence, report the first failing operation and list unreached assertions. A reproduced failure can satisfy this issue. The successful restart belongs to #44. |
+| WARP Drive G4a detects a stale save between two handles in one volatile mount. | [#27](https://github.com/flyingrobots/desk/issues/27) requires a Desk test that ingests a disk edit through WARP Drive and materializes an Echo commit back to disk with matching digests. #7 also requires CLI and drawer controls for read-only and writable mounts. |
+| Desk tests [manifest reconstruction](../rust/project-warp/tests/disk_projection.rs#L896) and [attachment restart](../rust/project-host/tests/lifecycle.rs#L212) separately. | For #161 and #162, read both kinds of file through compiled Ambyte with scope checks, then reproduce the query results from Echo history alone in a fresh process. |
+
 [Back to the design and issue map](design-issues.md)
