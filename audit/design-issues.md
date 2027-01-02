@@ -8,6 +8,8 @@ GitHub owns issue scope, acceptance and dependencies. The [WARP checklist](warp-
 
 ## Live chat
 
+**Decision · 2027-01-02.** Follow the [accepted delivery order](../docs/topics/workspace/chat-first.md#delivery-order). The first release covers CHAT-01 through CHAT-04. CHAT-05 and WARP Drive are separate work. The inventory below retains its January 1 snapshot.
+
 The [thread](../src/ui/chat-thread.ts) consumes a room observation in [offline replay](../experiments/rune-block/chat-preview.mjs). The [live entry](../experiments/rune-block/window.mjs) still mounts the workspace. The [promoted kernel](../rust/chat-kernel/Cargo.toml) and closed [#141](https://github.com/flyingrobots/desk/issues/141) establish a starting point for room work. They do not establish that the live workspace uses the kernel to select a speaker.
 
 | Design and local cards | GitHub scope | Evidence and remaining check |

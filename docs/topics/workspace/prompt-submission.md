@@ -12,7 +12,7 @@ Today [the draft pilot](../../../experiments/echo-draft/src/lib.rs#L101-L104) di
 
 ## Submission boundary
 
-The proposed [Chat preset](chat-first.md) starts with explicit send. Enter submits and Shift+Enter inserts a newline. A pause leaves the draft intact. Apply the typing timer below only when the graph records that the user enabled auto-send.
+The [Chat milestone](chat-first.md) specifies that Chat starts with explicit send. Enter submits and Shift+Enter inserts a newline. A pause leaves the draft intact. Apply the typing timer below only when the graph records that the user enabled auto-send.
 
 **Confirmed defaults in prototype `3541163`.** Send typed chat after **2 seconds** without an edit. Send voice after **500 ms** of silence and a final transcript. **Enter** sends immediately. Each edit restarts the typing timer. Voice never waits for the typing timer.
 
@@ -41,7 +41,7 @@ A draft edit creates a basis before any send trigger. The diagram's top-left arr
 | [Session](session-lifecycle.md) | Capture grant, attempt and utterance IDs, endpoint policy, clock observations, playback fence, submission intent and delivery status. |
 | [Room](../../../audit/warp-chat.md) | Registered participant, accepted message, turn lineage, mentions, floor epoch, bids, leases and interruption dispositions. |
 
-1. **Freeze one source.** Enter and the two-second typing deadline compete to consume the same draft revision. The first valid rewrite creates a submission ID and immutable content reference. A later event for that revision returns the existing disposition. Equal words deliberately sent on a later revision form a new turn.
+1. **Freeze one source.** Enter consumes the selected draft revision. When auto-send is enabled, the typing deadline competes for that same revision. The first valid rewrite creates a submission ID and immutable content reference. A later event for that revision returns the existing disposition. Equal words deliberately sent on a later revision form a new turn.
 2. **Bind the request.** Persist session, room, actor, source kind, draft revision or utterance ID, accepted text reference, digest, policy version and submission ID. The adapter maps this intent into the room envelope. Voice and typed messages use identical mention and floor rules. Dictated slash commands require explicit review before tool routing.
 3. **Commit once.** The room checks the submission ID and bound content before applying a new post. An identical retry returns the existing receipt. A changed payload under the same ID is a conflict. A durable accepted turn survives even if all agents pass.
 4. **Acknowledge by receipt.** Close the editing layer on send but keep its content recoverable. Clear only the matching source after verified room acceptance. Preserve newer edits. On refusal restore the rejected text for review. On timeout query the room by submission ID before retrying. Never allocate a second ID merely because an acknowledgment was lost.
@@ -123,6 +123,19 @@ Use the [external effects contract](external-effects.md). The send decision alwa
 | Accepted send | Internal decision consuming one source and producing a submission ID | Room transfer returns message ID, epoch, receipt or refusal. Only a subsequent bid slot or award can cause a provider call |
 
 Rewind before send restores the editable revision, timer and permissions at that point. A recorded wake can trigger the same logical send offline. No provider, device or live timer runs. Editing on a fork invalidates the old wake and any dependent transcript insertion or provider response. On live activation require a new edit or explicit send before releasing an inherited draft.
+
+## First live check
+
+Start [#113](https://github.com/flyingrobots/desk/issues/113) with the [unified floor test](../../../test/floor-modes.test.mjs#L902). It substitutes a recorder that returns turn IDs. Exercise the real [recorder](../../../src/node-agents.ts#L769-L773) and [submission path](../../../src/desk-app.ts#L848-L869) with a disposable Echo project and controlled agents. Retain the [prepared reply checks](../../../test/room-ledger.test.mjs#L175). The old issue names retired floor modes. Use today's open round and direct invitation.
+
+| Exercise | Evidence to keep |
+| --- | --- |
+| Hold the human post commit, then let every agent pass | Before verified acceptance, zero preparation or generation calls. Afterwards, one Echo message with the submitted text, turn ID and tick, even with no reply. |
+| Admit one prepared answer | The answer refers to the original turn. One human message and one public answer appear. No second request goes to the winner. |
+| Refuse the post or lose its acknowledgement | Preserve the draft and show the outcome. Dispatch nothing on refusal. Resolve uncertainty by submission ID before retrying. |
+| Stop while admission is pending | A late receipt can establish that the post exists. It cannot revive a cancelled attempt or overwrite a newer draft. |
+
+Include the all-pass tick in the pull request and run `npm test`. The milestone adds a restart check under [#114](https://github.com/flyingrobots/desk/issues/114). With the legacy log absent, open the same room and recover the same message once, with zero live effects.
 
 ## Acceptance and rollout
 
