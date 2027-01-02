@@ -72,6 +72,7 @@ export interface GroupChatCallbacks {
   onEvaluationStarted?(): void;
   onActivity?(fact: RoomFact): void;
   onPrepare?(intent: Preparation): Promise<Preparation>;
+  onPoll?(intent: Preparation): Promise<Preparation>;
   onDecision?(decision: FloorDecision): Promise<FloorDecision> | void;
   onRoundSettled?(): void;
 }
@@ -583,15 +584,13 @@ export class GroupChatRoom {
     this.phase = 'idle';
   }
 
-  onMessage(msg: RoomMessage): void {
+  onMessage(msg: RoomMessage, admission?: Promise<string | undefined>): void {
     if (msg.sender.isHuman && (this.phase === 'evaluating' || this.phase === 'generating')) {
       this.callbacks?.onActivity?.({ kind: 'cancel' });
     }
     if (msg.sender.isHuman && this.phase === 'generating') {
       this.burstStartIndex = this.historyList.length;
     }
-    this.historyList.push(msg);
-
     // 1. Cancel any pending debounce, routing/bidding, or in-flight generation.
     this.currentEpoch += 1;
     if (msg.sender.isHuman) {
@@ -599,6 +598,26 @@ export class GroupChatRoom {
       this.attemptedInCurrentBurst.clear();
     }
     this.cancelInFlight();
+
+    // Stop must remain available during a write. Only admitted posts enter the
+    // window, in submission order, and only the newest can start evaluation.
+    const myEpoch = this.currentEpoch;
+    const accepted = admission?.then(turnId => {
+      if (turnId) {
+        // Refusal advances the mention window. An unchanged retry can
+        // resume the same turn, including invitations on earlier lines.
+        if (msg.turnId === turnId) {
+          while (this.burstStartIndex > 0) {
+            const prior = this.historyList[this.burstStartIndex - 1];
+            if (!prior?.sender.isHuman || prior.turnId !== turnId) break;
+            this.burstStartIndex--;
+          }
+        }
+        this.historyList.push({ ...msg, turnId });
+      } else this.settleIdle(myEpoch);
+      return turnId;
+    });
+    if (!accepted) this.historyList.push(msg);
 
     // 2. Track consecutive bot turns & enforce hard cap.
     if (msg.sender.isHuman) {
@@ -613,12 +632,11 @@ export class GroupChatRoom {
     }
 
     // 3. Schedule floor evaluation after debounce window.
-    if (this.getAgents().length === 0) {
+    if (!accepted && this.getAgents().length === 0) {
       this.phase = 'idle';
       return;
     }
 
-    const myEpoch = this.currentEpoch;
     const delay = msg.sender.isHuman || this.callbacks?.onPrepare ? DEBOUNCE_HUMAN_MS : DEBOUNCE_BOT_MS;
 
     this.phase = 'debouncing';
@@ -629,7 +647,11 @@ export class GroupChatRoom {
 
     this.debounceTimer = this.scheduler.setTimer(delay, () => {
       this.debounceTimer = null;
-      void this.evaluateFloor(myEpoch);
+      if (accepted) {
+        void accepted.then(turn => { if (turn) void this.evaluateFloor(myEpoch); });
+      } else {
+        void this.evaluateFloor(myEpoch);
+      }
     });
   }
 
@@ -753,10 +775,12 @@ export class GroupChatRoom {
     const threshold = effectiveBidThreshold(this.botTurnCount);
     const penalties = ids.map(id => spokeInLastNTurns(id, window) ? RECENCY_PENALTY : 0);
     let deadline = BID_DEADLINE_MS;
-    if (prepare) {
-      const intent: Preparation = { kind: 'prepare', ids, epoch: expectedEpoch, deadlineMs: 30_000, threshold, penalties };
+    // Both prepared replies and score-only bids need authorization.
+    const authorize = prepare ?? this.callbacks?.onPoll;
+    if (authorize) {
+      const intent: Preparation = { kind: 'prepare', ids, epoch: expectedEpoch, deadlineMs: prepare ? 30_000 : deadline, threshold, penalties };
       try {
-        const receipt = await prepare(intent);
+        const receipt = await authorize(intent);
         if (receipt.kind !== 'prepare' || receipt.epoch !== expectedEpoch || receipt.deadlineMs !== intent.deadlineMs
           || receipt.ids.length !== ids.length || ids.some((id, i) => receipt.ids[i] !== id)) throw Error('Wrong preparation receipt');
         deadline = receipt.deadlineMs;

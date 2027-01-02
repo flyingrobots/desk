@@ -1,4 +1,4 @@
-import type { RoomFact } from './room-ledger.js';
+import type { FloorDecision, HumanReference, HumanSubmission, Preparation, RoomFact } from './room-ledger.js';
 import type { Listen } from './interjection.js';
 import type { StudioAction } from './studio-bridge.js';
 import type { ProjectPort } from './project.js';
@@ -52,7 +52,9 @@ export interface Agents {
   ): Promise<AgentBidResult>;
   subscribeWarmup?(receive: (fact: RoomFact) => void): () => void;
   recordRoom?(fact: RoomFact, turn?: string): Promise<RoomFact>;
-  recordUserTurn?(prompt: string, agent?: string, turnId?: string): Promise<string>;
+  verifyHumanPost?(post: HumanSubmission, turn: string): Promise<HumanReference>;
+  verifyRoomRelease?(intent: Preparation | FloorDecision, turn: string): Promise<void>;
+  recordUserTurn?(prompt: string, agent?: string, turnId?: string, submissionId?: string, mentions?: readonly string[]): Promise<string>;
   abandonRecordedTurn?(turnId?: string): void;
 }
 
