@@ -1,4 +1,4 @@
-import { fakeTurnRecorder } from './turn-recorder.mjs';
+import { fakeRoomReceipts, fakeTurnRecorder, pulseRoom } from './turn-recorder.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -240,6 +240,7 @@ test('Desk shows active generation, respects an @agent handoff after speech, and
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles, defaultAgent: 'codex',
     recordUserTurn: fakeTurnRecorder(),
+    ...fakeRoomReceipts(),
     start(profile, prompt, emit, priorTurn, required) {
       const turnId = priorTurn ?? String(calls.length + 1);
       calls.push({ id: profile.id, prompt, priorTurn, required, turnId, emit });
@@ -258,7 +259,7 @@ test('Desk shows active generation, respects an @agent handoff after speech, and
   const rowText = (row) => runtime.frame.getRow(row).map(({ char }) => char).join('');
   await submit('first');
   // Observe the typing indicator on the first tick.
-  await runtime.pulse(0.001);
+  await pulseRoom(runtime, 0.001);
   assert.equal(runtime.model.typingAgent, 'codex');
   assert.match(rowText(24 - Math.floor(24 * 0.27)), /Typing\./u);
   assert.equal(calls.length, 1);
@@ -280,8 +281,8 @@ test('Desk shows active generation, respects an @agent handoff after speech, and
   assert.equal(calls.length, 1);
   finishSpeech();
   await runtime.settle();
-  await runtime.pulse(3.5);
-  await runtime.pulse(3.5);
+  await pulseRoom(runtime, 3.5);
+  await pulseRoom(runtime, 3.5);
   assert.deepEqual(calls.map(({ id, prompt }) => [id, prompt]), [['codex', 'first'], ['agy', 'first']]);
   assert.equal(calls[1].priorTurn, calls[0].turnId);
   assert.equal(calls[1].required, true);
@@ -295,7 +296,7 @@ test('Desk shows active generation, respects an @agent handoff after speech, and
   assert.equal(agySpeechSignal.aborted, true);
   await runtime.pulse(0.1);
   await submit('bundled follow-up');
-  await runtime.pulse(4.5);
+  await pulseRoom(runtime, 4.5);
   assert.deepEqual(calls.slice(2).map(call => [call.id, call.prompt]), [
     ['codex', 'direct'], ['codex', 'bundled follow-up'],
   ]);
@@ -324,6 +325,7 @@ test('@both requests one reply from each agent even without an explicit handoff'
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles: ['codex', 'agy'].map(id => ({ id, command: id, args: [], input: 'stdin' })),
     recordUserTurn: fakeTurnRecorder(),
+    ...fakeRoomReceipts(),
     defaultAgent: 'codex',
     start(profile, _prompt, emit, priorTurn, required) {
       calls.push({ id: profile.id, required });
@@ -346,6 +348,7 @@ test('ordinary turns stay solo and the avatar button opens a live project drawer
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles: ['codex','agy'].map(id => ({ id, command: id, args: [], input: 'stdin' })),
     recordUserTurn: fakeTurnRecorder(),
+    ...fakeRoomReceipts(),
     defaultAgent: 'codex',
     start(profile, prompt, emit) {
       calls.push(emit);
@@ -421,6 +424,7 @@ for (const [outcome, expected] of [
     const agents = {
       profiles, defaultAgent: 'local',
       recordUserTurn: fakeTurnRecorder(),
+      ...fakeRoomReceipts(),
       start(_profile, _prompt, emit) { send = emit; return { dispose() {} }; },
     };
     const ambient = { available: true, start() {}, stop() { stops++; }, setParams() {} };
@@ -429,7 +433,7 @@ for (const [outcome, expected] of [
     t.after(() => runtime.teardown());
     await runtime.resize(100, 24);
     for (const key of ['i', 'x', '\r']) await runtime.press(key);
-    await runtime.pulse(4.5);
+    await pulseRoom(runtime, 4.5);
     const block = '```desk-studio\n{"op":"ambient.stop"}\n```';
     const before = stops;
     send({ type: 'agent.output', text: block });
@@ -483,6 +487,7 @@ test('Studio starts the resolved loop once and Space stops the custom track', as
   const agents = {
     profiles: [{ id: 'local', command: '', args: [], input: 'stdin' }], defaultAgent: 'local',
     recordUserTurn: fakeTurnRecorder(),
+    ...fakeRoomReceipts(),
     start(_profile, _prompt, emit) { send = emit; return { dispose() {} }; },
   };
   const player = {
@@ -495,7 +500,7 @@ test('Studio starts the resolved loop once and Space stops the custom track', as
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
   for (const key of ['i', 'x', '\r']) await runtime.press(key);
-  await runtime.pulse(4.5);
+  await pulseRoom(runtime, 4.5);
   send({ type: 'agent.ended', response: 'Listen.', studioActions: [
     { type: 'synth.play', track: silentTrack(1, { loop: true }) },
   ] });
@@ -516,6 +521,7 @@ test('LM Studio participates in scored bidding with recency penalty and @local d
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles, defaultAgent: 'codex',
     recordUserTurn: fakeTurnRecorder(),
+    ...fakeRoomReceipts(),
     async bid(profile) {
       const score = baseScores[profile.id];
       return score === undefined ? { pass: true, score: 0 } : { pass: false, score };
@@ -585,6 +591,7 @@ test('Rejected playTrack preserves ambientMusic while replacement failure clears
   const agents = {
     profiles: [{ id: 'local', command: '', args: [], input: 'stdin' }],
     recordUserTurn: fakeTurnRecorder(),
+    ...fakeRoomReceipts(),
     defaultAgent: 'local',
     start(_profile, _prompt, emit) { send = emit; return { dispose() {} }; },
   };
@@ -609,7 +616,7 @@ test('Rejected playTrack preserves ambientMusic while replacement failure clears
   assert.equal(runtime.model.settings.ambientMusic, true);
 
   for (const key of ['i', 'x', '\r']) await runtime.press(key);
-  await runtime.pulse(4.5);
+  await pulseRoom(runtime, 4.5);
   send({ type: 'agent.ended', response: 'Try track.', studioActions: [
     { type: 'synth.play', track: silentTrack(1, { loop: true }) },
   ] });
@@ -620,7 +627,7 @@ test('Rejected playTrack preserves ambientMusic while replacement failure clears
   await runtime.pulse(5);
   rejectNext = false;
   for (const key of ['i', 'y', '\r']) await runtime.press(key);
-  await runtime.pulse(4.5);
+  await pulseRoom(runtime, 4.5);
   send({ type: 'agent.ended', response: 'Replace ambient.', studioActions: [
     { type: 'synth.play', track: silentTrack(1, { loop: true }) },
   ] });
@@ -645,6 +652,7 @@ test('Track errors notify via toast without replacing active speech flash', asyn
   const agents = {
     profiles: [{ id: 'local', command: '', args: [], input: 'stdin' }],
     recordUserTurn: fakeTurnRecorder(),
+    ...fakeRoomReceipts(),
     defaultAgent: 'local',
     start(_profile, _prompt, emit) { send = emit; return { dispose() {} }; },
   };
@@ -664,7 +672,7 @@ test('Track errors notify via toast without replacing active speech flash', asyn
   await runtime.resize(100, 24);
 
   for (const key of ['i', 'x', '\r']) await runtime.press(key);
-  await runtime.pulse(4.5);
+  await pulseRoom(runtime, 4.5);
   send({ type: 'agent.ended', response: 'Spoken reply.', studioActions: [
     { type: 'synth.play', track: silentTrack(1, { loop: false }) },
   ] });
@@ -715,6 +723,7 @@ test('Enabling Background music in Settings clears custom-track state so Space p
   const agents = {
     profiles: [{ id: 'local', command: '', args: [], input: 'stdin' }],
     recordUserTurn: fakeTurnRecorder(),
+    ...fakeRoomReceipts(),
     defaultAgent: 'local',
     start(_profile, _prompt, emit) { send = emit; return { dispose() {} }; },
   };
@@ -732,7 +741,7 @@ test('Enabling Background music in Settings clears custom-track state so Space p
   await runtime.resize(100, 24);
 
   for (const key of ['i', 'x', '\r']) await runtime.press(key);
-  await runtime.pulse(4.5);
+  await pulseRoom(runtime, 4.5);
   send({ type: 'agent.ended', response: 'Loop.', studioActions: [
     { type: 'synth.play', track: silentTrack(1, { name: 'Custom Loop', loop: true }) },
   ] });
@@ -819,6 +828,7 @@ test('Multi-play batches, play+stop, and sync error+false preserve ambient state
   const agents = {
     profiles: [{ id: 'codex', command: '', args: [], input: 'stdin' }],
     recordUserTurn: fakeTurnRecorder(),
+    ...fakeRoomReceipts(),
     defaultAgent: 'codex',
     start(_profile, _prompt, emit) { send = emit; return { dispose() {} }; },
   };
@@ -849,7 +859,7 @@ test('Multi-play batches, play+stop, and sync error+false preserve ambient state
 
   // Two synth.play actions where the final one synchronously reports an error and returns false.
   for (const key of ['i', 'a', '\r']) await runtime.press(key);
-  await runtime.pulse(4.5);
+  await pulseRoom(runtime, 4.5);
   send({ type: 'agent.ended', response: 'Try.', studioActions: [
     { type: 'synth.play', track: silentTrack(1, { name: 'Track A' }) },
     { type: 'synth.play', track: silentTrack(1, { name: 'Night Drive' }) },
@@ -861,7 +871,7 @@ test('Multi-play batches, play+stop, and sync error+false preserve ambient state
 
   // synth.play followed by synth.stop in the same batch never clears ambientMusic.
   for (const key of ['i', 'b', '\r']) await runtime.press(key);
-  await runtime.pulse(4.5);
+  await pulseRoom(runtime, 4.5);
   send({ type: 'agent.ended', response: 'Cancel.', studioActions: [
     { type: 'synth.play', track: silentTrack(1, { name: 'Cancelled' }) },
     { type: 'synth.stop' },
@@ -873,7 +883,7 @@ test('Multi-play batches, play+stop, and sync error+false preserve ambient state
   // Natural completion resets customTrackPlaying and restores the default title; explicit title after stop sticks.
   playBehavior = 'natural-end';
   for (const key of ['i', 'c', '\r']) await runtime.press(key);
-  await runtime.pulse(4.5);
+  await pulseRoom(runtime, 4.5);
   send({ type: 'agent.ended', response: 'Play.', studioActions: [
     { type: 'synth.play', track: silentTrack(1, { name: 'Night Drive' }) },
   ] });
@@ -883,14 +893,14 @@ test('Multi-play batches, play+stop, and sync error+false preserve ambient state
 
   playBehavior = 'keep-playing';
   for (const key of ['i', 'd', '\r']) await runtime.press(key);
-  await runtime.pulse(4.5);
+  await pulseRoom(runtime, 4.5);
   send({ type: 'agent.ended', response: 'Play 2.', studioActions: [
     { type: 'synth.play', track: silentTrack(1, { name: 'Night Drive' }) },
   ] });
   await runtime.settle();
   assert.equal(runtime.model.studio.spec.activeTrackName, 'Night Drive');
   for (const key of ['i', 'e', '\r']) await runtime.press(key);
-  await runtime.pulse(4.5);
+  await pulseRoom(runtime, 4.5);
   const stopsBeforeConfigure = stopCalls;
   send({ type: 'agent.ended', response: 'Stop & rename.', studioActions: [
     { type: 'synth.stop' },
@@ -951,6 +961,7 @@ test('Studio hide actions after synth.play keep Studio hidden', async t => {
   const agents = {
     profiles: [{ id: 'codex', command: 'codex', args: [], input: 'stdin' }],
     recordUserTurn: fakeTurnRecorder(),
+    ...fakeRoomReceipts(),
     start(_profile, _prompt, onEvent) { emit = onEvent; return { turnId: 'hide-1', dispose() {} }; },
   };
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, agents,
@@ -1029,6 +1040,7 @@ test('Unreadable standalone Studio track reports the project error without narra
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles: [{ id: 'codex', command: 'codex', args: [], input: 'stdin' }],
     recordUserTurn: fakeTurnRecorder(),
+    ...fakeRoomReceipts(),
     start(_p, _prompt, onEvent) { emitUi = onEvent; return { turnId: 'err-1', dispose() {} }; },
   }), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
@@ -1220,6 +1232,7 @@ test('Desk shows partial words and speaks completed sentences once before and af
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles: [{ id: 'codex', command: 'codex', args: [], input: 'stdin' }], defaultAgent: 'codex',
     recordUserTurn: fakeTurnRecorder(),
+    ...fakeRoomReceipts(),
     start(_, prompt, emit) { send = emit; return { turnId: '1', dispose() {} }; },
   }, undefined, {
     engines: ['test'], canInstallKokoro: false,
@@ -1228,7 +1241,7 @@ test('Desk shows partial words and speaks completed sentences once before and af
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
   for (const key of 'ihi\r') await runtime.press(key);
-  await runtime.pulse(0.01);
+  await pulseRoom(runtime, 0.01);
   send({ type: 'agent.output', text: 'Diagnostic.', replyDelta: '' });
   send({ type: 'agent.output', text: 'DESK_TOOL something.' });
   send({ type: 'agent.output', text: 'Working.', replace: true, toolProgress: true });
@@ -1254,6 +1267,7 @@ test('Ctrl+X cancels active narration and drops queued sentences and late output
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles: [{ id: 'codex', command: 'codex', args: [], input: 'stdin' }], defaultAgent: 'codex',
     recordUserTurn: fakeTurnRecorder(),
+    ...fakeRoomReceipts(),
     start(_, prompt, emit) { send = emit; return { turnId: '1', dispose() {} }; },
   }, undefined, {
     engines: ['test'], canInstallKokoro: false,
@@ -1266,7 +1280,7 @@ test('Ctrl+X cancels active narration and drops queued sentences and late output
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
   for (const key of 'ihi\r') await runtime.press(key);
-  await runtime.pulse(0.01);
+  await pulseRoom(runtime, 0.01);
   send({ type: 'agent.output', text: 'First.' });
   await runtime.settle();
   send({ type: 'agent.output', text: ' Second.' });
@@ -1289,6 +1303,7 @@ test('Natural mode pauses one speaker for one listener and resumes without repla
   const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
     profiles,
     recordUserTurn: fakeTurnRecorder(),
+    ...fakeRoomReceipts(),
     start(_, prompt, emit) { send = emit; return { turnId: 'talk', dispose() {} }; },
     async interject(profile, context) {
       events.push([profile.id, context.speaker, context.text]);

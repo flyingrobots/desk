@@ -109,7 +109,14 @@ The **Room ledger** shows the latest bids, timeouts, passes, speaker decisions, 
 
 Desk saves the routed prompt and completed reply in `$XDG_STATE_HOME/desk/chat.jsonl` (default `~/.local/state/desk/chat.jsonl`). Use `DESK_CHAT_LOG` to select a different file. Desk includes character-bounded recent history (up to 120,000 characters) from this log in the next agent request, even when you switch agents or restart Desk, and agents can retrieve older messages on demand with `DESK_CHAT_SEARCH`.
 
-To investigate a turn, match the `turn` in the chat log to `event.change.room.turn` in the project’s numbered `tick.json` files. The default root is `~/.local/state/desk/pure-tools/projects/desk/`. Each room fact carries a session ID and a host timestamp in milliseconds. Match `tick.commitId` to the Parley-vous receipt in `.parley-vous/receipts/`. Older sessions lack the new bidding and audio facts. Embedded Echo records project activity even when the optional Ambyte tool kit is missing. A CLI profile may also have separate tools and permissions.
+The project’s numbered `tick.json` files also retain normalized human prompt
+text and mentions in `event.change.room.fact`. That event is committed before
+Desk copies the prompt to `chat.jsonl`, so excluding the chat log from an
+archive can still leave prompts in the project archive. Stop can prevent a
+response while a committed prompt remains. The Parley-vous receipt is a
+separate project commit record that carries no prompt text.
+
+To investigate a turn, match the `turn` in the chat log to `event.change.room.turn` in the project’s numbered `tick.json` files. The default root is `~/.local/state/desk/pure-tools/projects/desk/`. Each room fact carries a session ID and a host timestamp in milliseconds. Match `tick.commitId` to the separate Parley-vous receipt in `.parley-vous/receipts/`. Older sessions lack the new bidding and audio facts. Embedded Echo records project activity even when the optional Ambyte tool kit is missing. A CLI profile may also have separate tools and permissions.
 
 On interactive launch with configured agents, Desk silently synthesizes a short sample in the same Kokoro worker used for replies. It sends a single one-token “Hi” probe per distinct loopback server and selected model on OpenAI-compatible profiles. These background requests use no room history, create no chat messages and never invoke CLI agents. They can load models into memory. The ledger reports readiness or failure and elapsed time. Offline previews skip both probes.
 

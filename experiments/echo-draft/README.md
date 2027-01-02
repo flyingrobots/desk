@@ -15,6 +15,10 @@ _Listing 1. Build and test the Node/Wasm pilot, then deliberately skip its first
 
 Press `i` and type a short synthetic draft, then close and reopen the editor. The first successful edit commits through Echo. When the adapter skips that publication, it reads the current Echo value and sends the recovered reading to Desk. The recovery path calls read without submitting another edit.
 
+## Inspect a stopped draft
+
+The Node entry exports only `PilotDraft`. Its `openInspection(basis)` method creates a read-only view over the pilot’s current or pre-commit reading. Desk requests the last confirmed basis. No caller can inject text or select a destination through this port. Only `inspect(command)` and disposal are exposed on the returned handle. The [inspection rule](src/inspection/rule.rs) owns movement, including grapheme boundaries and the expected predecessor. The pilot tests compare a 43-key rendered trace to independent headless replay and exercise invalid commands at the Wasm boundary.
+
 ## Observed results
 
 The original Node/Wasm run at Echo `139823a1` used Rust 1.97.1, wasm-bindgen 0.2.130, and Node 26.13.1. The built pilot’s native Wasm export list keeps 20 of the 42 original exports. The Node entry exposes only the Desk pilot class. The restricted Wasm removes the upstream trusted control, scheduler metadata, and standalone edit functions from the callable module.
