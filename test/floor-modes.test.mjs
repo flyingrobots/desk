@@ -1271,11 +1271,13 @@ for (const stage of ['before publication', 'acknowledgement', 'unchanged retry']
     const done = Promise.withResolvers();
     const refused = Promise.withResolvers();
     let refuse = stage === 'unchanged retry';
+    const continuationIds = [];
     const calls = [];
     const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
       ...agents,
       async recordUserTurn(...args) {
         if (args[0] === 'first') return agents.recordUserTurn(...args);
+        continuationIds.push(args[3]);
         if (refuse) {
           refuse = false;
           refused.resolve();
@@ -1324,8 +1326,11 @@ for (const stage of ['before publication', 'acknowledgement', 'unchanged retry']
     assert.deepEqual(humanPosts(state), accepted);
     const stops = state.activity.filter(row => row.room?.fact.kind === 'cancel');
     assert.equal(stops.length, 1);
-    assert.equal(stops[0].room.fact.human.commitId, accepted[0].tick);
-    assert.ok(stops[0].room.fact.submissionId);
+    const stop = stops[0].room;
+    assert.equal(stop.turn, accepted[0].turn);
+    assert.deepEqual(stop.fact.human, { submissionId: accepted[0].submissionId, commitId: accepted[0].tick });
+    assert.ok(stop.fact.submissionId);
+    assert.deepEqual(continuationIds, Array(stage === 'unchanged retry' ? 2 : 1).fill(stop.fact.submissionId));
     assert.deepEqual(calls, []);
     const turn = await agents.recordUserTurn('fresh', 'floor', undefined, 'fresh');
     await agents.verifyHumanPost({ text: 'fresh', agent: 'floor', submissionId: 'fresh', mentions: [] }, turn);
