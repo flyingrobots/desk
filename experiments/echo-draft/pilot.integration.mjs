@@ -315,6 +315,15 @@ test('Echo commits prompt content, clears an active draft and preserves queued i
   assert.equal(ticks.length, 43);
 });
 
+test('the address boundary cannot split a longer word after both of you', t => {
+  const pilot = new bindings.PilotDraft();
+  const first = pilot.read();
+  const active = pilot.replace(first.basis, 'both of yourselves');
+  t.after(() => { first.free(); active.free(); pilot.free(); });
+  assert.equal(pilot.submitPrompt(active.basis, 'rselves', true, 'both of you'), undefined);
+  assert.equal(pilot.tickArtifact(1), undefined);
+});
+
 test('equal-length edits and queued prompts commit distinct reachable content', () => {
   function submit(text, type = 'prompt.submit') {
     const ticks = [];
@@ -386,6 +395,53 @@ test('Desk sends normalized input with one correlated prompt tick in Parley hist
   assert.equal(last.basisDigestBefore, ticks.at(-2).basisDigestAfter);
   assert.ok(!JSON.stringify(ticks).includes('hello'));
 });
+
+for (const [text, expected] of [
+  ['both of you, please check', 'please check'],
+  ['both of you—please check', '—please check'],
+  ['BOTH OF YOU…please check', '…please check'],
+]) {
+  test('active pair address keeps its routed suffix · ' + text, t => {
+    const ticks = [];
+    const engine = openEchoDraftEngine(bindings, 'normal', tick => ticks.push(tick));
+    let receipt;
+    const app = createDeskApp(initDefaultContext(), {
+      ...engine,
+      dispatch(command) {
+        const result = engine.dispatch(command);
+        if (command.type === 'prompt.submit') receipt = result;
+        return result;
+      },
+    }, undefined, {
+      profiles: ['ada', 'ben'].map(id => ({ id, command: id, args: [], input: 'stdin' })),
+      start() { assert.fail('provider release outside the prompt test'); },
+    });
+    const [initial, commands] = app.init();
+    const pending = [];
+    const emit = event => pending.push(event);
+    const subscription = commands[0](emit);
+    t.after(() => { subscription.dispose(); engine.dispose(); });
+    let model = initial;
+    pending.push({ type: 'terminal.paste', text });
+    while (pending.length) {
+      const [next, effects] = app.update(pending.shift(), model);
+      model = next;
+      for (const effect of effects) {
+        const event = effect(emit);
+        if (event?.type) emit(event);
+      }
+    }
+    assert.equal(model.text, text);
+    // Enter commits the prompt synchronously. Stop before releasing room effects.
+    const [after] = app.update({ type: 'key', key: 'enter', ctrl: false, alt: false, shift: false }, model);
+    assert.equal(ticks.length, 2);
+    assert.equal(after.editorLayer, undefined);
+    assert.equal(ticks[1].basisDigestBefore, ticks[0].basisDigestAfter);
+    assert.equal(receipt?.text, expected);
+    assert.equal(receipt?.commitId, ticks[1].commitId);
+    assert.equal(pending.at(-1)?.text, '');
+  });
+}
 
 for (const route of ['editor', 'room', 'tool']) {
   test('a refused Echo prompt keeps the editor and active work intact · ' + route, async t => {

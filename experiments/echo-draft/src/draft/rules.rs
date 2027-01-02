@@ -191,8 +191,29 @@ fn blank(c: char) -> bool {
     c.is_whitespace() || c == '\u{feff}'
 }
 
-// Routing strips an explicit prefix ending at a vocative separator. A
-// queued submission has no authority to claim a prefix of the active draft.
+fn separator(c: char) -> bool {
+    blank(c) || matches!(c, ',' | ':' | '!' | '?')
+}
+
+// room-address.ts also recognizes "both of you" at a word boundary.
+// Keep any following punctuation in the prompt, without permitting a
+// caller to split the word "you" from e.g. "yourselves".
+fn pair_boundary(prefix: &str, prompt: &str) -> bool {
+    let Some((call, pair)) = prefix.split_at_checked(prefix.len().saturating_sub("of you".len()))
+    else {
+        return false;
+    };
+    pair.eq_ignore_ascii_case("of you")
+        && call.ends_with(separator)
+        && call
+            .trim_end_matches(separator)
+            .rsplit(separator)
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("both"))
+        && !prompt.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+}
+
+// A queued submission has no authority to claim a prefix of the active draft.
 fn matches_source(draft: &str, prompt: &str, clear: bool, omitted: Option<&Text>) -> bool {
     if !clear {
         return omitted.is_none();
@@ -204,6 +225,6 @@ fn matches_source(draft: &str, prompt: &str, clear: bool, omitted: Option<&Text>
         return false;
     };
     let boundary =
-        prefix.is_empty() || prefix.ends_with(|c| blank(c) || matches!(c, ',' | ':' | '!' | '?'));
+        prefix.is_empty() || prefix.ends_with(separator) || pair_boundary(prefix, prompt);
     boundary && draft.strip_prefix(prefix) == Some(prompt)
 }
