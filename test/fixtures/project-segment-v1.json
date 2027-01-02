@@ -1,0 +1,56 @@
+[
+  {
+    "event": {
+      "project": "desk",
+      "previous": "",
+      "actor": "ada",
+      "change": {
+        "action": "activity",
+        "name": "sample",
+        "detail": "checked"
+      },
+      "invocation": "room-fixture"
+    },
+    "admission": "",
+    "tick": {
+      "posture": "committed",
+      "commitId": "aa6694537e8940d8fbfeed8ce85339a5a487ba95be35c36847aa603ea110bffd",
+      "stateRootBefore": "610b7e0a2e94e64ab153ee709824dd582e617b1534635e62b07aa60765c3ec23",
+      "stateRootAfter": "df0061195025009d053c96ea80f3f3574a9ba717db60d0e8794e99f35e410d67",
+      "worldlineTickAfter": "1",
+      "basisDigestBefore": "a686b70b2705be5f361287dcb6ba28c4f511b9a4982dd2738f8ece552bbca889",
+      "basisDigestAfter": "79b8a116a309ead055b06ff83942c3d3bf0c17748736cbaada93703934697e2e",
+      "basisTickBefore": "0",
+      "startByte": 0,
+      "endByte": 0,
+      "insertedBytes": 165
+    }
+  },
+  {
+    "event": {
+      "project": "desk",
+      "previous": "aa6694537e8940d8fbfeed8ce85339a5a487ba95be35c36847aa603ea110bffd",
+      "actor": "ben",
+      "change": {
+        "action": "activity",
+        "name": "sample",
+        "detail": "checked"
+      },
+      "invocation": "room-fixture"
+    },
+    "admission": "",
+    "tick": {
+      "posture": "committed",
+      "commitId": "39a1f34cb047dfd808a345cc0df736cbbaea718182f34d04a3d3bff933f14d64",
+      "stateRootBefore": "df0061195025009d053c96ea80f3f3574a9ba717db60d0e8794e99f35e410d67",
+      "stateRootAfter": "5e0e49cca293a98b82889b34b58fff4639c3e9bb8a48a7a2e7e0531627ff14a0",
+      "worldlineTickAfter": "2",
+      "basisDigestBefore": "79b8a116a309ead055b06ff83942c3d3bf0c17748736cbaada93703934697e2e",
+      "basisDigestAfter": "8ede8be8d559719490cbf43c4ab8b08ea64b5eebafb23e474b4cfce716f5a66f",
+      "basisTickBefore": "1",
+      "startByte": 0,
+      "endByte": 165,
+      "insertedBytes": 229
+    }
+  }
+]

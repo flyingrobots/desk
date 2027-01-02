@@ -550,15 +550,17 @@ test('interactive history keeps recording after the first Echo session fills', (
   }
 });
 
-test('interactive recording resumes when an oversized draft is cleared', () => {
+test('interactive recording skips an oversized edit and accepts the next valid draft', () => {
   const ticks = [];
   const engine = openDraftEngine(tick => ticks.push(tick));
   let draft;
   const subscription = engine.subscribeToDraft(value => { draft = value; });
   try {
-    for (const text of ['x'.repeat(256 * 1024 + 1), '', 'next']) {
-      engine.dispatch({ type: 'draft.replace', text, basis: draft.basis });
-    }
+    const before = draft;
+    engine.dispatch({ type: 'draft.replace', text: 'x'.repeat(256 * 1024 + 1), basis: draft.basis });
+    assert.deepEqual(draft, before);
+    assert.equal(ticks.length, 0);
+    engine.dispatch({ type: 'draft.replace', text: 'next', basis: draft.basis });
     assert.equal(ticks.length, 1);
     assert.equal(ticks[0].insertedBytes, 4);
   } finally {

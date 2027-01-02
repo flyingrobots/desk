@@ -24,9 +24,28 @@ export type DeskCommand =
     readonly basis?: string | undefined;
     /** Set false for queued messages, even if the live draft has identical text. */
     readonly clearDraft?: boolean;
+    /** Exact leading address removed during routing, checked against the active draft. */
+    readonly addressPrefix?: string;
   };
 
+export interface InspectDraft {
+  readonly type: 'draft.inspect';
+  readonly source: string;
+  readonly previous?: string | undefined;
+  readonly from: number;
+  readonly key: 'left' | 'right' | 'home' | 'end';
+}
+
+export interface DraftInspection extends InspectDraft {
+  readonly cursor: number;
+  readonly commitId: string;
+}
+
 export interface DeskEngine {
+  /** Read-only recovery has a separate view graph and no room authority. */
+  inspect?(command: InspectDraft): DraftInspection | undefined;
+  /** The engine can no longer confirm edits or submissions in this session. */
+  readonly unavailable?: boolean;
   dispatch(command: DeskCommand): PromptSubmitted | undefined;
   subscribeToDraft(handler: (event: DraftChanged) => void): { dispose(): void };
 }

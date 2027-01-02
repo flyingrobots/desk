@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { describeRoom, humanPostIndex, requireCurrentHuman } from './room-ledger.js';
+import { describeRoom, humanPostIndex, requireCurrentHuman, type BidStopError, type RoomRecord } from './room-ledger.js';
 import { listenerPrompt, parseInterjection, type Listen } from './interjection.js';
 import { studioReply, type StudioAction } from './studio-bridge.js';
 import type { TickArtifactSink } from './echo-draft-engine.js';
@@ -250,17 +250,37 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
   let closed = false;
   let cancelled = false;
   let captureFailed = false;
+  let stopError: BidStopError | undefined;
+  let stopRequested = false;
 
-  function terminate(signal: NodeJS.Signals): void {
+  function requestStop(): void {
+    if (stopRequested || closed) return;
+    stopRequested = true;
+    // Stop the dedicated CLI group while its leader is still owned. A TERM
+    // can retire the leader before its helpers, leaving no safe PID for a
+    // later escalation. Never schedule a signal against a retired group.
     const pid = child.pid;
-    if (pid === undefined) return;
-    if (!ownProcessGroup) {
-      if (!closed) child.kill(signal);
-      return;
+    try {
+      if (child.exitCode === null && child.signalCode === null && pid !== undefined && pid > 0) {
+        if (ownProcessGroup) process.kill(-pid, 'SIGKILL');
+        else if (!child.kill('SIGKILL')) stopError = 'signal failed';
+      }
+    } catch (error) {
+      const code = error instanceof Error && 'code' in error ? error.code : undefined;
+      if (code !== 'ESRCH') stopError = code === 'EPERM' || code === 'EACCES' ? code : 'signal failed';
     }
-    try { process.kill(-pid, signal); }
-    catch (error) {
-      if (!(error instanceof Error) || !('code' in error) || error.code !== 'ESRCH') throw error;
+    // A denied stop or a helper with inherited pipes cannot keep filling
+    // the abandoned response or hold the Desk event loop open.
+    child.stdin.destroy();
+    child.stdout.destroy();
+    child.stderr.destroy();
+    if (flushTimer !== undefined) clearTimeout(flushTimer);
+    output = '';
+    live = '';
+    response.length = 0;
+    if (stopError) {
+      child.unref();
+      process.emitWarning('Could not confirm agent stop (' + stopError + ').');
     }
   }
 
@@ -270,8 +290,7 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
     catch {
       captureFailed = true;
       failure = 'Invocation capture failed.';
-      terminate('SIGTERM');
-      setTimeout(() => terminate('SIGKILL'), 2000).unref();
+      requestStop();
     }
   }
 
@@ -293,21 +312,24 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
   const stdoutDecoder = new StringDecoder('utf8');
   const stderrDecoder = new StringDecoder('utf8');
   child.stdout.on('data', (bytes: Buffer) => {
+    if (stopRequested) return;
     // Legacy search requests may exceed the JSONL limit. Bound those separately.
     if ((responseBytes += bytes.length) > (boundedToolReply ? MAX_AGENT_TURN_BYTES : 256_000)) {
       failure = boundedToolReply ? 'Agent tool reply exceeded its aperture.' : 'Agent reply exceeded its limit.';
-      terminate('SIGKILL');
+      requestStop();
       return;
     }
     record('stdout', bytes);
+    if (stopRequested) return;
     const text = stdoutDecoder.write(bytes);
     response.push(text);
     live = (live + text).slice(-AGENT_OUTPUT_LIMIT);
     append(text);
   });
   child.stderr.on('data', (bytes: Buffer) => {
+    if (stopRequested) return;
     record('stderr', bytes);
-    append(stderrDecoder.write(bytes));
+    if (!stopRequested) append(stderrDecoder.write(bytes));
   });
   child.on('error', (error) => { failure = error.message; });
   child.stdin.on('error', (error) => {
@@ -315,14 +337,15 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
   });
   child.on('close', (code, signal) => {
     closed = true;
-    const remaining = stdoutDecoder.end();
+    const remaining = stopRequested ? '' : stdoutDecoder.end();
     response.push(remaining);
     live += remaining;
-    const tail = remaining + stderrDecoder.end();
+    const tail = stopRequested ? '' : remaining + stderrDecoder.end();
     if (tail !== '') append(tail);
     if (flushTimer !== undefined) clearTimeout(flushTimer);
     flush();
-    let outcome = cancelled ? 'Stopped' : failure ?? (code === 0 ? undefined : `Agent exited with ${signal ?? code}.`);
+    let outcome = stopError ? 'Could not confirm agent stop (' + stopError + ').'
+      : cancelled ? 'Stopped' : failure ?? (code === 0 ? undefined : `Agent exited with ${signal ?? code}.`);
     try { observer?.ended({ code, signal, failure: outcome }); }
     catch (error) { outcome = error instanceof Error ? error.message : 'Invocation capture failed.'; }
     emit({
@@ -335,8 +358,8 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
     dispose() {
       if (closed || cancelled) return;
       cancelled = true;
-      terminate('SIGTERM');
-      setTimeout(() => terminate('SIGKILL'), 2000).unref();
+      requestStop();
+      return stopError;
     },
   };
 }
@@ -747,8 +770,10 @@ function bidChatAgent(path: string): NonNullable<Agents['bid']> {
           resolve(result);
         };
         const onAbort = (): void => {
-          child?.dispose();
-          finish({ pass: true, score: 0 });
+          const diagnostic = child?.dispose();
+          finish(typeof diagnostic === 'string'
+            ? { pass: true, score: 0, stopError: diagnostic, error: 'Could not confirm agent stop (' + diagnostic + ').' }
+            : { pass: true, score: 0 });
         };
         signal?.addEventListener('abort', onAbort, { once: true });
         child = startAgent(profile, assembled, (event) => {
@@ -782,9 +807,35 @@ export async function openAgents(
   const start = startChatAgent(logPath, tools, capture, options?.sessionNonce);
   const bid = bidChatAgent(logPath);
   const roomSession = randomUUID();
+  // Emergency interlock only. The next submission must reconcile an uncertain
+  // Stop with the verified project before it can acquire any floor authority.
+  type Stop = RoomRecord & { fact: Extract<RoomRecord['fact'], { kind: 'cancel' }> };
+  const unconfirmedStops = new Set<Stop>();
+  let stopping: Promise<void> = Promise.resolve();
+  function queueStop<T>(operation: () => Promise<T>) {
+    const result = stopping.then(operation);
+    stopping = result.then(() => undefined, () => undefined);
+    return result;
+  }
+  function requireConfirmedStops() {
+    if (unconfirmedStops.size) throw Error('A Stop still needs reconciliation.');
+  }
+  async function reconcileStops() {
+    for (const room of unconfirmedStops) {
+      const state = await tools.project.read();
+      const recovery = { ...room, fact: { ...room.fact, recovered: true as const } };
+      const found = state.activity.some((row, index) => row.actor === 'desk'
+        && (isDeepStrictEqual(row.room, room) || isDeepStrictEqual(row.room, recovery))
+        && state.ticks[index]?.posture === 'committed' && !!state.ticks[index]?.commitId);
+      if (!found) await persistRoom(recovery);
+      unconfirmedStops.delete(room);
+    }
+  }
   const recordUserTurn: NonNullable<Agents['recordUserTurn']> = (
     prompt, agent = 'floor', turnId, submissionId = randomUUID(), mentions = [],
   ) => deliverSubmission(projection, submissionId, async () => {
+    if (unconfirmedStops.size) await queueStop(reconcileStops);
+    requireConfirmedStops();
     const turn = turnId ?? randomUUID();
     const fact = { kind: 'human', submissionId, agent, text: prompt, mentions: [...mentions], projection } as const;
     const room = { session: roomSession, recordedAtMs: Date.now(), turn, fact };
@@ -822,11 +873,13 @@ export async function openAgents(
       throw Error('Missing or conflicting human submission.');
     }
     const reference = { submissionId: post.submissionId, commitId };
+    requireConfirmedStops();
     requireCurrentHuman(state, roomSession, turn, reference);
     return reference;
   };
   const verifyRoomRelease: NonNullable<Agents['verifyRoomRelease']> = async (intent, turn) => {
     const state = await tools.project.read();
+    requireConfirmedStops();
     requireCurrentHuman(state, roomSession, turn, intent.human);
     const index = state.activity.findLastIndex(({ room }) => room?.session === roomSession
       && (room.fact.kind === 'prepare' || room.fact.kind === 'decision'));
@@ -837,16 +890,26 @@ export async function openAgents(
   };
   const abandonRecordedTurn: NonNullable<Agents['abandonRecordedTurn']> = () => {};
   const toolShelf = () => tools.shelf();
-  const recordRoom: NonNullable<Agents['recordRoom']> = async (fact, turn) => {
-    const room = { session: roomSession, recordedAtMs: Date.now(), ...(turn ? { turn } : {}), fact };
-    const detail = describeRoom(fact).map(row => row.text).join(' · ');
+  async function persistRoom(room: RoomRecord) {
+    const detail = describeRoom(room.fact).map(row => row.text).join(' · ');
     const state = await tools.project.change('desk', { action: 'activity', name: 'floor', detail, room }, roomSession);
-    const committed = state.activity.at(-1)?.room;
-    if (!committed || committed.session !== roomSession || committed.turn !== turn
-      || !isDeepStrictEqual(committed.fact, fact)) {
-      throw new Error('Missing room ledger receipt.');
-    }
-    return committed.fact;
+    const committed = state.activity.at(-1);
+    const tick = state.ticks.at(-1);
+    if (committed?.actor !== 'desk' || !committed.room || !isDeepStrictEqual(committed.room, room)
+      || tick?.posture !== 'committed' || !tick.commitId) throw Error('Missing room ledger receipt.');
+    return committed.room.fact;
+  }
+  const recordRoom: NonNullable<Agents['recordRoom']> = async (fact, turn) => {
+    const basis = { session: roomSession, recordedAtMs: Date.now(), ...(turn ? { turn } : {}) };
+    if (fact.kind === 'prepare' || fact.kind === 'decision') requireConfirmedStops();
+    if (fact.kind !== 'cancel') return persistRoom({ ...basis, fact });
+    const stop = { ...basis, fact };
+    unconfirmedStops.add(stop);
+    return queueStop(async () => {
+      const committed = await persistRoom(stop);
+      unconfirmedStops.delete(stop);
+      return committed;
+    });
   };
   const xdg = process.env['XDG_CONFIG_HOME'];
   const root = xdg && isAbsolute(xdg) ? xdg : join(homedir(), '.config');

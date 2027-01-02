@@ -80,6 +80,14 @@ IDs enforce Desk’s editing rules within the application. Processes with
 direct filesystem access can bypass them. The ticks do not authenticate
 invocations or independently attest to host behavior.
 
+Human room posts are also committed as `event.change.room.fact` in the
+numbered `tick.json` files. The fact includes normalized prompt text and
+mentions. The separate `chat.jsonl` copy can be absent even when the project
+event is committed. Excluding the chat log from an archive therefore does not
+exclude human prompts from that archive. A stop can prevent a response while
+leaving the committed prompt in project history. Parley-vous receipts record
+the project commit ID and remain separate from prompt content.
+
 ## Prepare the local toolchain
 
 Build Ambyte’s `ambyte-cli` with Rust 1.100.1 and its lockfile.
