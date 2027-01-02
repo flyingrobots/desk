@@ -24,6 +24,8 @@ export type DeskCommand =
     readonly basis?: string | undefined;
     /** Set false for queued messages, even if the live draft has identical text. */
     readonly clearDraft?: boolean;
+    /** Exact leading address removed during routing, checked against the active draft. */
+    readonly addressPrefix?: string;
   };
 
 export interface InspectDraft {

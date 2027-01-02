@@ -6,7 +6,7 @@ const allowed = new Set([
   '__wbg_pilotdraft_free', '__wbg_pilotreading_free',
   'pilotdraft_new', 'pilotdraft_read', 'pilotdraft_replace', 'pilotdraft_tickArtifact', 'pilotdraft_submitPrompt',
   'pilotdraft_openInspection', '__wbg_pilotinspection_free', 'pilotinspection_inspect',
-  'pilotreading_basis', 'pilotreading_commitId', 'pilotreading_revision', 'pilotreading_text',
+  'pilotreading_basis', 'pilotreading_commitId', 'pilotreading_submission', 'pilotreading_revision', 'pilotreading_text',
   '__abort_handler', '__instance_terminated',
   '__wbindgen_malloc', '__wbindgen_realloc', '__wbindgen_free', '__wbindgen_exn_store',
   '__externref_table_alloc', '__wbindgen_externrefs', '__externref_table_dealloc', '__wbindgen_start',

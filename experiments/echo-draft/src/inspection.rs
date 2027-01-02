@@ -6,10 +6,10 @@ mod rule;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use warp_core::{
-    AtomPayload, AttachmentKey, AttachmentValue, CommitOutcome, Engine, EngineBuilder, GraphStore,
-    IngressEnvelope, IngressTarget, NodeRecord, SchedulerKind, TickReceiptDisposition, WarpOp,
-    WorldlineId, WorldlineState, compute_commit_hash_for_receipt, make_intent_kind, make_node_id,
-    make_type_id, make_warp_id,
+    AtomPayload, AttachmentKey, AttachmentValue, CommitOutcome, EdgeRecord, Engine, EngineBuilder,
+    GraphStore, IngressEnvelope, IngressTarget, NodeRecord, SchedulerKind, TickReceiptDisposition,
+    WarpOp, WorldlineId, WorldlineState, compute_commit_hash_for_receipt, make_edge_id,
+    make_intent_kind, make_node_id, make_type_id, make_warp_id,
 };
 
 const BASIS: &str = "desk/inspection/source-basis/v1";
@@ -70,6 +70,16 @@ pub(super) struct Inspection {
     state: WorldlineState,
 }
 
+// Bind both immutable source slots into the reachable state at genesis.
+fn source_edge(label: &str) -> EdgeRecord {
+    EdgeRecord {
+        id: make_edge_id(label),
+        from: make_node_id(HEAD),
+        to: make_node_id(label),
+        ty: make_type_id("desk/inspection/observes/v1"),
+    }
+}
+
 impl Inspection {
     pub(super) fn new(source: &str, text: &str) -> Result<Self, String> {
         if source.is_empty() || source.len() > 512 {
@@ -85,6 +95,7 @@ impl Inspection {
             );
         }
         for (label, value) in [(BASIS, source), (TEXT, text)] {
+            store.insert_edge(make_node_id(HEAD), source_edge(label));
             store.set_node_attachment(
                 make_node_id(label),
                 Some(atom(label, value.as_bytes().to_vec())),
@@ -193,7 +204,11 @@ fn readback(
         .ok_or("missing committed inspection state")?;
     for label in [BASIS, TEXT] {
         let id = make_node_id(label);
-        if genesis.node_attachment(&id) != current.node_attachment(&id) {
+        if !current
+            .edges_from(&snap.root.local_id)
+            .any(|edge| edge == &source_edge(label))
+            || genesis.node_attachment(&id) != current.node_attachment(&id)
+        {
             return Err("inspection changed the draft source".into());
         }
     }

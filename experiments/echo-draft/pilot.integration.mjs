@@ -108,25 +108,30 @@ test('replaying the same synthetic edits in fresh sessions reproduces commit IDs
   assert.deepEqual(replay(), replay());
 });
 
-test('a prompt beyond the Echo budget stays editable but cannot bypass Echo', () => {
-  const artifacts = [];
-  const engine = openEchoDraftEngine(bindings, 'normal', (artifact) => artifacts.push(artifact));
-  let reading;
-  const listener = engine.subscribeToDraft((latest) => { reading = latest; });
-  try {
-    const text = `first line\n${'x'.repeat(256 * 1024 + 1)}`;
-    engine.dispatch({ type: 'draft.replace', basis: reading.basis, text });
-    assert.equal(reading.text, text);
-    assert.equal(reading.commitId, undefined);
-    assert.equal(engine.dispatch({ type: 'prompt.submit', text: reading.text }), undefined);
-    engine.dispatch({ type: 'draft.replace', basis: reading.basis, text: '' });
-    assert.equal(reading.text, '');
-    assert.deepEqual(artifacts, []);
-  } finally {
-    listener.dispose();
-    engine.dispose();
-  }
-});
+for (const edits of [1, 255]) {
+  test(`over-budget replacement preserves the verified draft after ${edits} edits`, t => {
+    const ticks = [];
+    const engine = openEchoDraftEngine(bindings, 'normal', tick => ticks.push(tick), true);
+    let draft;
+    const subscription = engine.subscribeToDraft(value => { draft = value; });
+    t.after(() => { subscription.dispose(); engine.dispose(); });
+    for (let n = 1; n <= edits; n++) {
+      engine.dispatch({ type: 'draft.replace', basis: draft.basis, text: String(n) });
+    }
+    const before = draft;
+    const text = 'x'.repeat(256 * 1024 + 1);
+    engine.dispatch({ type: 'draft.replace', basis: before.basis, text });
+    assert.equal(draft.basis, before.basis);
+    assert.equal(draft.text, before.text);
+    assert.equal(draft.commitId, ticks.at(-1).commitId);
+    assert.equal(engine.dispatch({ type: 'prompt.submit', text }), undefined);
+    assert.equal(ticks.length, edits);
+    engine.dispatch({ type: 'draft.replace', basis: before.basis, text: 'next' });
+    assert.equal(draft.text, 'next');
+    assert.equal(ticks.length, edits + 1);
+    assert.equal(draft.commitId, ticks.at(-1).commitId);
+  });
+}
 
 test('a bounded asynchronous subscriber restores the committed Wasm head without proposing again', async (t) => {
   for (const fault of ['overflow', 'publication failure']) {
@@ -241,6 +246,38 @@ test('the Desk Wasm pilot retains A’s tick identity but has no historical text
   }
 });
 
+test('the submission rule binds clearing to the observed active draft', t => {
+  const pilot = new bindings.PilotDraft();
+  const first = pilot.read();
+  const active = pilot.replace(first.basis, '@ada hello');
+  t.after(() => { first.free(); active.free(); pilot.free(); });
+  const before = pilot.tickArtifact(0);
+  for (const [text, clear, prefix] of [
+    ['forged', true, undefined], ['hello', true, undefined], ['hello', true, '@amy '],
+    ['ello', true, '@ada h'], ['hello', false, '@ada '], ['  ', true, undefined],
+  ]) {
+    const refused = pilot.submitPrompt(active.basis, text, clear, prefix);
+    try { assert.equal(refused, undefined); } finally { refused?.free(); }
+    assert.equal(pilot.tickArtifact(1), undefined);
+    const current = pilot.read();
+    try {
+      assert.equal(current.basis, active.basis);
+      assert.equal(current.commitId, before.commitId);
+      assert.equal(current.text, '@ada hello');
+    } finally { current.free(); }
+  }
+  const sent = pilot.submitPrompt(active.basis, 'hello', true, '@ada ');
+  t.after(() => sent.free());
+  assert.equal(sent.text, '');
+  assert.equal(sent.submission, 'hello');
+  const tick = pilot.tickArtifact(1);
+  assert.equal(tick.commitId, sent.commitId);
+  assert.equal(tick.basisDigestBefore, before.basisDigestAfter);
+  assert.equal(tick.worldlineTickAfter, '2');
+  assert.equal(pilot.tickArtifact(2), undefined);
+  assert.throws(() => pilot.submitPrompt(active.basis, 'hello', true, '@ada '), /stale/u);
+});
+
 test('Echo commits prompt content, clears an active draft and preserves queued input', t => {
   const ticks = [];
   const engine = openEchoDraftEngine(bindings, 'normal', tick => ticks.push(tick));
@@ -278,19 +315,24 @@ test('Echo commits prompt content, clears an active draft and preserves queued i
   assert.equal(ticks.length, 43);
 });
 
-test('different queued prompts of identical length commit different Echo states', () => {
-  function submit(text) {
+test('equal-length edits and queued prompts commit distinct reachable content', () => {
+  function submit(text, type = 'prompt.submit') {
     const ticks = [];
     const engine = openEchoDraftEngine(bindings, 'normal', tick => ticks.push(tick));
+    let draft;
+    const subscription = engine.subscribeToDraft(value => { draft = value; });
     try {
-      engine.dispatch({ type: 'prompt.submit', text });
+      engine.dispatch({ type, text, ...(type === 'draft.replace' ? { basis: draft.basis } : {}) });
       assert.equal(ticks.length, 1);
       return ticks[0].stateRootAfter;
     } finally {
+      subscription.dispose();
       engine.dispose();
     }
   }
   assert.notEqual(submit('one'), submit('two'));
+  assert.notEqual(submit('one', 'draft.replace'), submit('two', 'draft.replace'));
+  assert.notEqual(submit('one', 'draft.replace'), submit('one'));
 });
 
 test('Desk sends normalized input with one correlated prompt tick in Parley history', { timeout: 10000 }, async t => {

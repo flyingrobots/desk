@@ -773,7 +773,10 @@ export function createCosmosRuntime(
     // untouched until we know that this submission has a receipt.
     function commitPrompt(prompt: string): PromptSubmitted | 'unconfirmed' | undefined {
       try {
-        const submitted = engine.dispatch({ type: 'prompt.submit', text: prompt, basis: model.basis, clearDraft });
+        const submitted = engine.dispatch({
+          type: 'prompt.submit', text: prompt, basis: model.basis, clearDraft,
+          ...(clearDraft && prompt !== text ? { addressPrefix: text.slice(0, text.length - prompt.length) } : {}),
+        });
         if (submitted !== undefined && clearDraft && submitted.commitId === undefined) {
           engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
         }

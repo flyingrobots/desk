@@ -44,8 +44,8 @@ Echo atom, including the submission marker and any retained draft.
 Blank input, a stale basis or a stopped session cannot commit a prompt.
 
 The editor starts fresh Echo sessions as each edit budget fills. Tick
-numbers are session-local. Drafts larger than 256 KiB stay editable locally.
-Recording resumes with the next nonempty edit that fits the budget.
+numbers are session-local. An edit over 256 KiB leaves the last confirmed
+draft intact. A smaller edit can still commit.
 Submission requires an available Echo tick and a complete encoded atom that
 fits in 256 KiB. If either limit is exceeded, Desk declines the submission
 and keeps the editor open. Shorten the draft before retrying. If you see
