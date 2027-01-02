@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { describeRoom, humanPostIndex, requireCurrentHuman, type RoomRecord } from './room-ledger.js';
+import { describeRoom, humanPostIndex, requireCurrentHuman, type BidStopError, type RoomRecord } from './room-ledger.js';
 import { listenerPrompt, parseInterjection, type Listen } from './interjection.js';
 import { studioReply, type StudioAction } from './studio-bridge.js';
 import type { TickArtifactSink } from './echo-draft-engine.js';
@@ -247,17 +247,37 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
   let closed = false;
   let cancelled = false;
   let captureFailed = false;
+  let stopError: BidStopError | undefined;
+  let stopRequested = false;
 
-  function terminate(signal: NodeJS.Signals): void {
+  function requestStop(): void {
+    if (stopRequested || closed) return;
+    stopRequested = true;
+    // Stop the dedicated CLI group while its leader is still owned. A TERM
+    // can retire the leader before its helpers, leaving no safe PID for a
+    // later escalation. Never schedule a signal against a retired group.
     const pid = child.pid;
-    if (pid === undefined) return;
-    if (!ownProcessGroup) {
-      if (!closed) child.kill(signal);
-      return;
+    try {
+      if (child.exitCode === null && child.signalCode === null && pid !== undefined && pid > 0) {
+        if (ownProcessGroup) process.kill(-pid, 'SIGKILL');
+        else if (!child.kill('SIGKILL')) stopError = 'signal failed';
+      }
+    } catch (error) {
+      const code = error instanceof Error && 'code' in error ? error.code : undefined;
+      if (code !== 'ESRCH') stopError = code === 'EPERM' || code === 'EACCES' ? code : 'signal failed';
     }
-    try { process.kill(-pid, signal); }
-    catch (error) {
-      if (!(error instanceof Error) || !('code' in error) || error.code !== 'ESRCH') throw error;
+    // A denied stop or a helper with inherited pipes cannot keep filling
+    // the abandoned response or hold the Desk event loop open.
+    child.stdin.destroy();
+    child.stdout.destroy();
+    child.stderr.destroy();
+    if (flushTimer !== undefined) clearTimeout(flushTimer);
+    output = '';
+    live = '';
+    response.length = 0;
+    if (stopError) {
+      child.unref();
+      process.emitWarning('Could not confirm agent stop (' + stopError + ').');
     }
   }
 
@@ -267,8 +287,7 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
     catch {
       captureFailed = true;
       failure = 'Invocation capture failed.';
-      terminate('SIGTERM');
-      setTimeout(() => terminate('SIGKILL'), 2000).unref();
+      requestStop();
     }
   }
 
@@ -290,20 +309,23 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
   const stdoutDecoder = new StringDecoder('utf8');
   const stderrDecoder = new StringDecoder('utf8');
   child.stdout.on('data', (bytes: Buffer) => {
+    if (stopRequested) return;
     if (boundedToolReply && (responseBytes += bytes.length) > 96_000) {
       failure = 'Agent tool reply exceeded its aperture.';
-      terminate('SIGKILL');
+      requestStop();
       return;
     }
     record('stdout', bytes);
+    if (stopRequested) return;
     const text = stdoutDecoder.write(bytes);
     response.push(text);
     live = (live + text).slice(-AGENT_OUTPUT_LIMIT);
     append(text);
   });
   child.stderr.on('data', (bytes: Buffer) => {
+    if (stopRequested) return;
     record('stderr', bytes);
-    append(stderrDecoder.write(bytes));
+    if (!stopRequested) append(stderrDecoder.write(bytes));
   });
   child.on('error', (error) => { failure = error.message; });
   child.stdin.on('error', (error) => {
@@ -311,14 +333,15 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
   });
   child.on('close', (code, signal) => {
     closed = true;
-    const remaining = stdoutDecoder.end();
+    const remaining = stopRequested ? '' : stdoutDecoder.end();
     response.push(remaining);
     live += remaining;
-    const tail = remaining + stderrDecoder.end();
+    const tail = stopRequested ? '' : remaining + stderrDecoder.end();
     if (tail !== '') append(tail);
     if (flushTimer !== undefined) clearTimeout(flushTimer);
     flush();
-    let outcome = cancelled ? 'Stopped' : failure ?? (code === 0 ? undefined : `Agent exited with ${signal ?? code}.`);
+    let outcome = stopError ? 'Could not confirm agent stop (' + stopError + ').'
+      : cancelled ? 'Stopped' : failure ?? (code === 0 ? undefined : `Agent exited with ${signal ?? code}.`);
     try { observer?.ended({ code, signal, failure: outcome }); }
     catch (error) { outcome = error instanceof Error ? error.message : 'Invocation capture failed.'; }
     emit({
@@ -331,8 +354,8 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
     dispose() {
       if (closed || cancelled) return;
       cancelled = true;
-      terminate('SIGTERM');
-      setTimeout(() => terminate('SIGKILL'), 2000).unref();
+      requestStop();
+      return stopError;
     },
   };
 }
@@ -733,8 +756,10 @@ function bidChatAgent(path: string): NonNullable<Agents['bid']> {
           resolve(result);
         };
         const onAbort = (): void => {
-          child?.dispose();
-          finish({ pass: true, score: 0 });
+          const diagnostic = child?.dispose();
+          finish(typeof diagnostic === 'string'
+            ? { pass: true, score: 0, stopError: diagnostic, error: 'Could not confirm agent stop (' + diagnostic + ').' }
+            : { pass: true, score: 0 });
         };
         signal?.addEventListener('abort', onAbort, { once: true });
         child = startAgent(profile, assembled, (event) => {

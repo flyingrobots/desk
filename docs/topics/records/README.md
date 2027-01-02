@@ -29,16 +29,42 @@ or `~/.local/state/parley-vous/history` on first use. An absolute directory
 in `PARLEY_VOUS_HISTORY` relocates the stream. Values like `off` select
 the default directory. The writer applies Parley-vous retention.
 
-The workspace records new Echo draft and project commits in both the live
+The workspace records new Echo draft, prompt submission and project commits in both the live
 receipt under `.parley-vous/receipts/` and shared history. Each
 [`desk.echo.tick@1.0.0`](../../../schemas/desk.echo.tick.v1.json) record carries the
 commit ID, state roots, basis digests, worldline ticks and byte counts.
-Draft and project text stay out of these records. Replaying a project or
+Draft, prompt and project text stay out of these records. Replaying a project or
 recovering a missed notification does not publish duplicate ticks.
 
+When you press Enter, the Echo pilot commits the submitted text and the
+resulting draft in one tick. The returned `prompt.submitted` event carries
+the same `commitId` as the receipt and the editor's new `basis`. A queued
+submission preserves the active draft. The byte counts describe the encoded
+Echo atom, including the submission marker and any retained draft.
+Blank input, a stale basis or a stopped session cannot commit a prompt.
+
 The editor starts fresh Echo sessions as each edit budget fills. Tick
-numbers are session-local. Drafts larger than 256 KiB stay editable locally.
-Recording resumes with the next nonempty edit that fits the budget.
+numbers are session-local. An edit over 256 KiB leaves the last confirmed
+draft intact. A smaller edit can still commit.
+Submission requires an available Echo tick and a complete encoded atom that
+fits in 256 KiB. If either limit is exceeded, Desk declines the submission
+and keeps the editor open. Shorten the draft before retrying. If you see
+**Prompt status unknown**, Echo may have committed before the receipt failed.
+Desk withholds the room request. Missing history cannot establish whether
+Echo committed. When Echo stops, Desk shows the last confirmed draft as
+read-only. Use Left and Right to reveal earlier or later lines. Home and
+End move within a line. If you see **Inspection unavailable**, the last
+verified view stays on screen. Preserve the text before restarting.
+Restarting opens a new
+session and cannot resolve the earlier attempt. Paused dictation confirms
+the assembled draft in a separate edit before attempting submission.
+
+If a CLI bidder cannot be stopped, Desk records the actor, turn, preparation
+epoch and a limited error code in a `desk.bid-stop.v1` project event when
+storage is available. A denied stop cannot count as a vote. On POSIX the
+host sends SIGKILL to the dedicated group while it still owns the leader.
+There is no grace period or delayed retry against a reused process ID.
+An escaped helper can outlive the group. A missing record cannot prove exit.
 
 The status command checks engine initialization. Its JSON Lines output
 points to the receipt and history segment. Pass `--human` for prose.

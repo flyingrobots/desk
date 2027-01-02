@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -40,6 +40,36 @@ test('project revisions require Ambyte and replayable Echo ticks, with authorshi
   entry.event.change.attachments[0].content.key = '0'.repeat(64);
   await writeFile(tick, JSON.stringify(entry));
   await assert.rejects(new Project(root, kit).read(), /mismatch/u);
+});
+
+test('v1 project receipts survive the typed draft graph and remain verifiable on append', async t => {
+  // Frozen synthetic activity produced by 843dc07, before prompt.submit had its own rule.
+  const entries = JSON.parse(await readFile(new URL('./fixtures/project-segment-v1.json', import.meta.url), 'utf8'));
+  const root = await mkdtemp(join(tmpdir(), 'desk-project-v1-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = i => join(root, String(i + 1), 'tick.json');
+  for (const [i, entry] of entries.entries()) {
+    await mkdir(join(root, String(i + 1)));
+    await writeFile(path(i), JSON.stringify(entry));
+  }
+  const emitted = [];
+  const open = () => new Project(root, undefined, 'desk', tick => emitted.push(tick));
+  const project = open();
+  assert.deepEqual((await project.read()).ticks, entries.map(entry => entry.tick));
+  assert.deepEqual(emitted, []);
+  const updated = await project.change('ada', { action: 'activity', name: 'sample', detail: 'continued' }, 'room-fixture');
+  assert.equal(updated.ticks.length, 3);
+  assert.equal(updated.ticks[2].stateRootBefore, entries[1].tick.stateRootAfter);
+  assert.deepEqual((await open().read()).ticks, updated.ticks);
+  assert.deepEqual(emitted, [updated.ticks[2]]);
+  for (const [i, entry] of entries.entries()) {
+    assert.equal(await readFile(path(i), 'utf8'), JSON.stringify(entry));
+  }
+
+  entries[0].event.change.detail = 'altered';
+  await writeFile(path(0), JSON.stringify(entries[0]));
+  await assert.rejects(open().read(), /Echo project replay mismatch/u);
+  assert.deepEqual(emitted, [updated.ticks[2]]);
 });
 
 test('project history publishes only newly committed ticks and excludes private content', async t => {
