@@ -740,6 +740,26 @@ export function createCosmosRuntime(
       && !routePrompt(text, undefined, agents?.profiles).prompt.trimStart().startsWith('/');
   }
 
+  // Project a proposed edit only from the engine's synchronous readback.
+  // A lost receipt must leave the observed source and cursor together.
+  function confirmEdit(model: Model, text: string): DraftChanged | undefined {
+    const before = latestDraft;
+    try {
+      engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
+    } catch {
+      // The edit may have committed. Never retry or advance on a missing receipt.
+      return;
+    }
+    return latestDraft !== before && latestDraft?.text === text ? latestDraft : undefined;
+  }
+
+  function unconfirmedEdit(model: Model): [Model, Cmd<Message>[]] {
+    return [{ ...model, pendingSend: undefined, notifications: pushNotification(model.notifications, {
+      title: 'Edit unconfirmed', message: 'Desk kept the last confirmed draft.',
+      variant: 'TOAST', tone: 'ERROR', durationMs: 6000, placement: 'UPPER_RIGHT',
+    }, model.notificationTime) }, []];
+  }
+
   function sendOnPause(model: Model, text: string): [Model, Cmd<Message>[]] {
     const [sent, commands] = submitPrompt({ ...model, pendingSend: undefined }, text, true);
     return [sent.reviewDraft ? sent : openEditor({ ...sent, cursor: 0 }), commands];
@@ -1424,14 +1444,7 @@ export function createCosmosRuntime(
         if ('text' in event && event.paused && conversational(model, text)) {
           // A paused final has no preceding keystroke. Confirm the full edit first
           // so a lost submit receipt leaves the spoken words available for review.
-          const before = latestDraft;
-          let confirmed: DraftChanged | undefined;
-          try {
-            engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
-            if (latestDraft !== before && latestDraft?.text === text) confirmed = latestDraft;
-          } catch {
-            // No confirmed draft means no submission, even if the edit committed.
-          }
+          const confirmed = confirmEdit(model, text);
           if (confirmed) {
             return sendOnPause({ ...model, text, basis: confirmed.basis, cursor: model.cursor + insertion.length }, text);
           }
@@ -1842,11 +1855,10 @@ export function createCosmosRuntime(
         if (engine.unavailable || model.project.saving || msg.text === '' || (model.focus.active !== 'main' && model.focus.active !== 'chat')
           || model.view === 'theme-playground') return [model, []];
         const text = model.text.slice(0, model.cursor) + msg.text + model.text.slice(model.cursor);
-        const next = { ...openEditor(model), cursor: model.cursor + msg.text.length, reviewDraft: true, retryPost: undefined };
-        return [next, [() => {
-          engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
-          return undefined;
-        }]];
+        const confirmed = confirmEdit(model, text);
+        if (!confirmed) return unconfirmedEdit(model);
+        return [{ ...openEditor(model), text: confirmed.text, basis: confirmed.basis,
+          cursor: model.cursor + msg.text.length, reviewDraft: true, retryPost: undefined }, []];
       }
       if (msg.type === 'draft.changed') {
         return [model, []];
@@ -2202,10 +2214,9 @@ export function createCosmosRuntime(
       }
       const reviewDraft = text !== '' && (model.reviewDraft === true || text.includes('\n'));
       const pendingSend = !reviewDraft && conversational(model, text) ? { text, remainingMs: 2000 } : undefined;
-      return [{ ...next, pendingSend, reviewDraft, retryPost: undefined }, [() => {
-        engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
-        return undefined;
-      }]];
+      const confirmed = confirmEdit(model, text);
+      if (!confirmed) return unconfirmedEdit(model);
+      return [{ ...next, text: confirmed.text, basis: confirmed.basis, pendingSend, reviewDraft, retryPost: undefined }, []];
     },
     view: model => renderBlocks(terminal, model),
   };

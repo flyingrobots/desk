@@ -712,6 +712,54 @@ for (const committed of [false, true]) {
   });
 }
 
+for (const input of ['typing', 'paste', 'middle']) {
+  test(`rotation recovery uses the last verified editor after ${input}`, async t => {
+    let ticks = 0;
+    const engine = openEchoDraftEngine(bindings, 'normal', () => {
+      if (++ticks === 256) throw Error('receipt unavailable');
+    }, true);
+    let draft;
+    const sub = engine.subscribeToDraft(event => { draft = event; });
+    for (let n = 1; n <= 254; n++) {
+      engine.dispatch({ type: 'draft.replace', basis: draft.basis, text: String(n) });
+    }
+    const ctx = initDefaultContext();
+    let paste;
+    const app = createDeskApp(ctx, engine, undefined, undefined, [], undefined, 0,
+      undefined, emit => { paste = emit; return { dispose() {} }; });
+    const runtime = await testRuntime(app, { ctx, pulseFps: false });
+    t.after(async () => { await runtime.teardown(); sub.dispose(); engine.dispose(); });
+    await runtime.resize(100, 24);
+    await runtime.press('i');
+    await runtime.press('\x1b[F');
+    await runtime.press('5');
+    assert.equal(runtime.model.cursor, 4);
+    assert.equal(ticks, 255);
+    if (input === 'middle') await runtime.press('\x1b[D');
+    const from = input === 'middle' ? 3 : 4;
+    assert.equal(runtime.model.cursor, from);
+    const before = draft;
+    if (input === 'typing') await runtime.press('x');
+    else paste('x');
+    await runtime.settle();
+    await runtime.pulse(1);
+    assert.equal(engine.unavailable, true);
+    assert.equal(draft, before);
+    assert.equal(runtime.model.text, before.text);
+    assert.equal(runtime.model.basis, before.basis);
+    assert.equal(runtime.model.cursor, from);
+    assert.equal(runtime.model.pendingSend, undefined);
+    await runtime.press('\x1b[D');
+    const move = runtime.model.inspection;
+    assert.equal(move?.cursor, from - 1);
+    assert.equal(move.source, before.basis);
+    assert.equal(move.from, from);
+    assert.equal(engine.inspect({ type: 'draft.inspect', source: before.basis, from, key: 'left' }), undefined);
+    assert.throws(() => engine.dispatch({ type: 'prompt.submit', text: 'later' }), /stopped/u);
+    assert.equal(ticks, 256);
+  });
+}
+
 test('successful rotation frees the confirmed pilot only after the new receipt', t => {
   const events = [];
   let created = 0;
