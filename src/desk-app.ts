@@ -77,8 +77,17 @@ type FloorEvent =
   | { readonly type: 'floor.agent.ended'; readonly epoch: number; readonly id: string; readonly event: Extract<AgentEvent, { type: 'agent.ended' }> }
   | { readonly type: 'floor.bid.failures'; readonly epoch: number; readonly failures: readonly { readonly id: string; readonly error: string }[] };
 
+// A restored draft carries a lookup key, never permission to start a provider.
+interface PostRetry {
+  readonly submissionId: string;
+  readonly priorId: string | undefined;
+  readonly text: string;
+  readonly prompt: string;
+  readonly mentions: readonly string[];
+}
+
 type Message =
-  | { type: 'post.refused'; text: string }
+  | { type: 'post.refused'; retry: PostRetry; basis: string | undefined }
   | { type: 'dictation'; id: number; event: DictationEvent }
   | EditorEvent
   | { type: 'cosmos.suspend' }
@@ -103,6 +112,7 @@ interface Model {
   autoSend: boolean;
   pendingSend?: { text: string; remainingMs: number } | undefined;
   reviewDraft?: boolean;
+  retryPost?: PostRetry | undefined;
   mic?: Progress | undefined;
   columns: number;
   rows: number;
@@ -711,7 +721,8 @@ export function createCosmosRuntime(
   }
 
   function submitPrompt(model: Model, text: string, clearDraft: boolean): [Model, Cmd<Message>[]] {
-    model = { ...model, pendingSend: undefined, reviewDraft: false };
+    const retry = clearDraft && model.retryPost?.text === text ? model.retryPost : undefined;
+    model = { ...model, pendingSend: undefined, reviewDraft: false, retryPost: clearDraft ? undefined : model.retryPost };
     currentSettings = model.settings;
     const { id: prefix, prompt: routedPrompt } = routePrompt(text, undefined, agents?.profiles);
     if (prefix === undefined && routedPrompt.trim() === '/tools') return openTools(model, clearDraft);
@@ -763,7 +774,9 @@ export function createCosmosRuntime(
 
     const profileIds = agents?.profiles.map((candidate) => candidate.id) ?? [];
     const previous = room.history.findLast(entry => !entry.sender.isHuman)?.sender.id;
-    const normalized = normalizeHumanInput(text, profileIds, previous);
+    const normalized = retry
+      ? { prompt: retry.prompt, mentions: retry.mentions, unknownPrefix: undefined }
+      : normalizeHumanInput(text, profileIds, previous);
     if (normalized.unknownPrefix !== undefined) {
       return [{ ...model, view: 'agent-output', agentNotice: `Unknown agent: @${normalized.unknownPrefix}` }, []];
     }
@@ -771,7 +784,7 @@ export function createCosmosRuntime(
       return [{ ...model, view: 'agent-output', agentNotice: 'Enter a prompt for the agent.' }, []];
     }
 
-    if (agents === undefined) {
+    if (agents === undefined || profileIds.length === 0) {
       room.stop();
       resetBurstState();
       presentedReplies.clear();
@@ -803,6 +816,8 @@ export function createCosmosRuntime(
       if (submitted === undefined) return { type: 'agent.ended', error: 'Rust declined the prompt.' };
       if (clearDraft) engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
 
+      const clearedBasis = latestDraft?.basis;
+      const submissionId = retry?.submissionId ?? globalThis.crypto.randomUUID();
       const continuesBurst = burstWindowOpen;
       if (!continuesBurst) {
         burstGeneration += 1;
@@ -822,10 +837,10 @@ export function createCosmosRuntime(
         if (burstGeneration !== myBurstGeneration) return undefined;
         // Share the last committed turn across queued messages. The receipt
         // authorizing this submission must still come from its own write.
-        const priorId = currentBurstTurnId;
+        const priorId = retry ? retry.priorId : currentBurstTurnId;
         try {
           if (!agents.recordUserTurn) throw Error('Missing room recorder.');
-          const id = await agents.recordUserTurn(submitted.text, 'floor', priorId, undefined, normalized.mentions);
+          const id = await agents.recordUserTurn(submitted.text, 'floor', priorId, submissionId, normalized.mentions);
           if (burstGeneration !== myBurstGeneration) return undefined;
           if (!id || (priorId !== undefined && id !== priorId)) throw Error('Wrong turn receipt.');
           currentBurstTurnId = id;
@@ -833,7 +848,11 @@ export function createCosmosRuntime(
           emitFromRoom(submitted);
           return id;
         } catch {
-          if (burstGeneration === myBurstGeneration) emitFromRoom({ type: 'post.refused', text });
+          if (burstGeneration === myBurstGeneration) emitFromRoom({
+            type: 'post.refused',
+            basis: clearedBasis,
+            retry: { text, priorId, submissionId, prompt: submitted.text, mentions: normalized.mentions },
+          });
           return undefined;
         }
       });
@@ -1238,7 +1257,8 @@ export function createCosmosRuntime(
           + (model.mic.phase === 'listening' && model.autoSend && !model.reviewDraft ? ' · Auto-send 500 ms' : '');
         microphone(frame, screen, label);
       } else if (model.editorLayer !== undefined && model.focus.active === 'main' && !model.project.compose && rows && columns) {
-        const label = model.reviewDraft ? 'Review · Enter to send'
+        const label = model.retryPost ? 'Unverified · Enter to retry'
+          : model.reviewDraft ? 'Review · Enter to send'
           : model.autoSend ? 'Auto-send 2 s · Ctrl+T manual' : 'Enter to send · Ctrl+T auto';
         sendMode(frame, screen, label);
       }
@@ -1346,7 +1366,7 @@ export function createCosmosRuntime(
           dictation?.cancel();
           if (model.settings.ambientMusic) ambient?.setParams({ masterGain: model.studio.mix?.masterGain ?? 0.78 });
           model = { ...model, mic: undefined };
-          if (isKeyMsg(msg)) return [model, []];
+          if (isKeyMsg(msg)) return msg.ctrl && msg.key === 'x' ? stopActiveWork(model) : [model, []];
         } else if (toggleMic && model.mic.phase === 'listening') {
           dictation?.finish();
           return [{ ...model, mic: { phase: 'transcribing' } }, []];
@@ -1740,7 +1760,7 @@ export function createCosmosRuntime(
         if (model.project.saving || msg.text === '' || (model.focus.active !== 'main' && model.focus.active !== 'chat')
           || model.view === 'theme-playground') return [model, []];
         const text = model.text.slice(0, model.cursor) + msg.text + model.text.slice(model.cursor);
-        const next = { ...openEditor(model), cursor: model.cursor + msg.text.length, reviewDraft: true };
+        const next = { ...openEditor(model), cursor: model.cursor + msg.text.length, reviewDraft: true, retryPost: undefined };
         return [next, [() => {
           engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
           return undefined;
@@ -1750,16 +1770,18 @@ export function createCosmosRuntime(
         return [model, []];
       }
       if (msg.type === 'post.refused') {
+        const { text } = msg.retry;
         const notifications = pushNotification(model.notifications, {
-          title: 'Could not save message',
-          message: msg.text,
+          title: 'Could not save or verify message',
+          message: text,
           variant: 'TOAST', tone: 'ERROR', durationMs: 6000, placement: 'UPPER_RIGHT',
         }, model.notificationTime);
-        const failure: LedgerLine = { text: 'Could not save: ' + msg.text, tone: 'error' };
+        const failure: LedgerLine = { text: 'Could not save or verify: ' + text, tone: 'error' };
         const next = { ...model, notifications, ledger: [...model.ledger, failure].slice(-48) };
-        if (model.text || model.mic || model.view !== 'workspace') return [next, []];
-        return [{ ...openEditor(next), cursor: msg.text.length, reviewDraft: true }, [() => {
-          engine.dispatch({ type: 'draft.replace', text: msg.text, basis: model.basis });
+        if (model.text || model.mic || model.view !== 'workspace' || model.basis !== msg.basis
+          || model.project.compose || model.project.saving || model.project.open) return [next, []];
+        return [{ ...openEditor(next), cursor: text.length, reviewDraft: true, retryPost: msg.retry }, [() => {
+          engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
           return undefined;
         }]];
       }
@@ -2080,7 +2102,7 @@ export function createCosmosRuntime(
       }
       const reviewDraft = text !== '' && (model.reviewDraft === true || text.includes('\n'));
       const pendingSend = !reviewDraft && conversational(model, text) ? { text, remainingMs: 2000 } : undefined;
-      return [{ ...next, pendingSend, reviewDraft }, [() => {
+      return [{ ...next, pendingSend, reviewDraft, retryPost: undefined }, [() => {
         engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
         return undefined;
       }]];

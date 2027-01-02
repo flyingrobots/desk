@@ -9,7 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
-import { testRuntime } from '@flyingrobots/bijou-tui';
+import { mousePress, testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from '../dist/desk-app.js';
 import { parseFloorBid } from '../dist/agents.js';
 import { openAgents } from '../dist/node-agents.js';
@@ -1198,6 +1198,133 @@ async function openHumanRoom(t) {
 
 const humanPosts = state => state.activity.flatMap(({ room }, i) =>
   room?.fact.kind === 'human' ? [{ turn: room.turn, ...room.fact, tick: state.ticks[i].commitId }] : []);
+
+for (const fault of ['unreadable', 'invalid receipt']) {
+  test('unchanged Enter reconciles a saved post after ' + fault, { timeout: 10000 }, async t => {
+    const { agents } = await openHumanRoom(t);
+    const change = agents.project.change.bind(agents.project);
+    const read = agents.project.read.bind(agents.project);
+    const refused = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const calls = [];
+    let dropped = false;
+    agents.project.change = async (...args) => {
+      const state = await change(...args);
+      if (dropped || args[1].room?.fact.kind !== 'human') return state;
+      dropped = true;
+      if (fault === 'unreadable') {
+        agents.project.read = () => {
+          agents.project.read = read;
+          return Promise.reject(Error('read unavailable'));
+        };
+        throw Error('no acknowledgement');
+      }
+      state.ticks.at(-1).commitId = '';
+      return state;
+    };
+    const ctx = initDefaultContext();
+    const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+      ...agents,
+      async recordUserTurn(...args) {
+        try { return await agents.recordUserTurn(...args); }
+        catch (error) { refused.resolve(); throw error; }
+      },
+      start(_profile, prompt, _emit, turn) {
+        calls.push([prompt, turn]);
+        started.resolve();
+        return { dispose() {} };
+      },
+    }), { ctx, pulseFps: false });
+    t.after(() => runtime.teardown());
+    await runtime.resize(100, 24);
+    for (const key of 'i@codex hello\r') await runtime.press(key);
+    await refused.promise;
+    await runtime.settle();
+    await runtime.pulse(0.2);
+    const before = humanPosts(await read());
+    assert.equal(before.length, 1);
+    assert.equal(runtime.model.text, '@codex hello');
+    assert.deepEqual(calls, []);
+    await runtime.press('\r');
+    await read();
+    await runtime.pulse(0.2);
+    await started.promise;
+    assert.deepEqual(humanPosts(await (await openAgents()).project.read()), before);
+    assert.deepEqual(calls, [['hello', before[0].turn]]);
+  });
+}
+
+test('an empty roster keeps editor submissions out of shared history', async t => {
+  const { agents, env } = await openHumanRoom(t);
+  const ctx = initDefaultContext();
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    ...agents, profiles: [],
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  for (const key of 'iprivate draft\r') await runtime.press(key);
+  await runtime.settle();
+  await runtime.pulse(0.1);
+  assert.deepEqual(humanPosts(await agents.project.read()), []);
+  await assert.rejects(readFile(env.DESK_CHAT_LOG), { code: 'ENOENT' });
+  assert.equal(runtime.model.flash?.text, 'private draft');
+});
+
+test('Ctrl+X cancels dictation and a pending room admission together', async t => {
+  const ctx = initDefaultContext();
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const calls = [];
+  const mic = { start() { calls.push('mic'); }, cancel() { calls.push('cancel'); } };
+  const app = createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles: [{ id: 'codex', command: 'unused', args: [] }],
+    async recordUserTurn() { held.resolve(); return release.promise; },
+    start() { calls.push('provider'); return { dispose() {} }; },
+  }, [], undefined, 0, undefined, undefined, undefined, undefined, undefined, mic);
+  const runtime = await testRuntime(app, { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  for (const key of 'i@codex hold\r') await runtime.press(key);
+  await held.promise;
+  await runtime.press('\x04');
+  assert.ok(runtime.model.mic);
+  await runtime.press('\x18');
+  release.resolve('old-turn');
+  await runtime.settle();
+  await runtime.pulse(0.5);
+  assert.deepEqual(calls, ['mic', 'cancel']);
+  assert.equal(runtime.model.flash, undefined);
+});
+
+test('a delayed chat refusal never fills an empty project comment', async t => {
+  const ctx = initDefaultContext();
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const file = { name: 'focus', source: 'one\ntwo', author: 'codex', tick: 1, revision: 1, comments: [] };
+  const state = { name: 'planning', files: [file], history: [file], ticks: [], activity: [] };
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles: ['codex', 'agy'].map(id => ({ id, command: 'unused', args: [] })),
+    async recordUserTurn() { held.resolve(); return release.promise; },
+    project: { async read() { return state; } },
+    start() { assert.fail('A refusal cannot start an agent'); },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  for (const key of 'i@codex chat only\r') await runtime.press(key);
+  await held.promise;
+  for (const [x, y] of [[24, 4], [10, 2], [5, 4], [5, 6]]) {
+    await runtime.step(mousePress('left', x, y));
+    await runtime.settle();
+    if (x === 24) await runtime.pulse(0.3);
+  }
+  assert.equal(runtime.model.project.compose?.action, 'comment');
+  release.reject(Error('write refused'));
+  await runtime.settle();
+  await runtime.pulse(0.1);
+  assert.equal(runtime.model.text, '');
+  assert.equal(runtime.model.project.compose?.action, 'comment');
+  assert.match(screenText(runtime), /could not save/iu);
+});
 
 for (const direct of [false, true]) {
   test('the live room commits a human post before ' + (direct ? 'direct generation' : 'an all-pass round'), { timeout: 10000 }, async t => {
