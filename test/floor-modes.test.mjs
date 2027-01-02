@@ -1215,43 +1215,189 @@ async function openHumanRoom(t) {
 const humanPosts = state => state.activity.flatMap(({ room }, i) =>
   room?.fact.kind === 'human' ? [{ turn: room.turn, ...room.fact, tick: state.ticks[i].commitId }] : []);
 
-test('an unchanged retry preserves earlier verified messages in the same prompt', { timeout: 10000 }, async t => {
-  const { agents } = await openHumanRoom(t);
-  const ctx = initDefaultContext();
-  const first = Promise.withResolvers();
-  const refused = Promise.withResolvers();
-  const started = Promise.withResolvers();
-  let refuse = true;
-  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
-    ...agents,
-    async recordUserTurn(...args) {
-      if (args[0] === 'first') await first.promise;
-      else if (refuse) {
-        refuse = false;
-        refused.resolve();
-        throw Error('refused');
+for (const [firstLine, secondLine] of [['first', '@codex second'], ['@codex first', 'second']]) {
+  test('an unchanged retry preserves earlier verified messages in the same prompt · ' + firstLine, { timeout: 10000 }, async t => {
+    const { agents } = await openHumanRoom(t);
+    const ctx = initDefaultContext();
+    const first = Promise.withResolvers();
+    const refused = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const calls = [];
+    let refuse = true;
+    const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+      ...agents,
+      async recordUserTurn(...args) {
+        if (args[0] === 'first') await first.promise;
+        else if (refuse) {
+          refuse = false;
+          refused.resolve();
+          throw Error('refused');
+        }
+        return agents.recordUserTurn(...args);
+      },
+      async bid() { calls.push('bid'); started.resolve([]); return { pass: true, score: 0 }; },
+      start(profile, prompt, _emit, turn) {
+        calls.push(profile.id);
+        started.resolve([prompt, turn]);
+        return { dispose() {} };
+      },
+    }), { ctx, pulseFps: false });
+    t.after(() => runtime.teardown());
+    await runtime.resize(100, 24);
+    for (const key of 'i' + firstLine + '\ri' + secondLine + '\r') await runtime.press(key);
+    first.resolve();
+    await refused.promise;
+    await runtime.settle();
+    await runtime.pulse(0.2);
+    assert.equal(runtime.model.text, secondLine);
+    await runtime.press('\r');
+    await runtime.pulse(0.2);
+    const [prompt, turn] = await started.promise;
+    assert.deepEqual(calls, ['codex']);
+    const posts = humanPosts(await agents.project.read());
+    assert.deepEqual(posts.map(post => [post.text, post.turn]), [['first', turn], ['second', turn]]);
+    assert.notEqual(posts[0].submissionId, posts[1].submissionId);
+    assert.equal(prompt, 'first\nsecond');
+  });
+}
+
+for (const stage of ['before publication', 'acknowledgement']) {
+  test('Stop while a second write is pending revokes both parts of the burst · ' + stage, { timeout: 10000 }, async t => {
+    const { agents } = await openHumanRoom(t);
+    const ctx = initDefaultContext();
+    const held = Promise.withResolvers();
+    const stopped = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const done = Promise.withResolvers();
+    const calls = [];
+    const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+      ...agents,
+      async recordUserTurn(...args) {
+        if (args[0] === 'first') return agents.recordUserTurn(...args);
+        const published = stage === 'acknowledgement' ? await agents.recordUserTurn(...args) : undefined;
+        held.resolve();
+        await release.promise;
+        try { return published ?? await agents.recordUserTurn(...args); }
+        finally { done.resolve(); }
+      },
+      async recordRoom(fact, turn) {
+        const result = await agents.recordRoom(fact, turn);
+        if (fact.kind === 'cancel') stopped.resolve();
+        return result;
+      },
+      async bid() { calls.push('bid'); return { pass: true, score: 0 }; },
+      start() { calls.push('direct'); return { dispose() {} }; },
+    }), { ctx, pulseFps: false });
+    t.after(() => runtime.teardown());
+    await runtime.resize(100, 24);
+    for (const key of 'ifirst\ri@codex second\r') await runtime.press(key);
+    await held.promise;
+    const accepted = humanPosts(await agents.project.read());
+    assert.equal(accepted.length, stage === 'acknowledgement' ? 2 : 1);
+    await runtime.press('\x18');
+    await stopped.promise;
+    for (const { text, agent, mentions, submissionId, turn, tick } of accepted) {
+      const human = { submissionId, commitId: tick };
+      await assert.rejects(agents.verifyHumanPost({ text, agent, mentions, submissionId }, turn), /stale/u);
+      for (const intent of [preparePost, directPost]) {
+        await assert.rejects(agents.recordRoom({ ...intent, human }, turn), /stale/u);
       }
-      return agents.recordUserTurn(...args);
-    },
-    start(_profile, prompt, _emit, turn) {
-      started.resolve([prompt, turn]);
-      return { dispose() {} };
-    },
-  }), { ctx, pulseFps: false });
-  t.after(() => runtime.teardown());
-  await runtime.resize(100, 24);
-  for (const key of 'ifirst\ri@codex second\r') await runtime.press(key);
-  first.resolve();
-  await refused.promise;
-  await runtime.settle();
-  await runtime.pulse(0.2);
-  assert.equal(runtime.model.text, '@codex second');
-  await runtime.press('\r');
-  await runtime.pulse(0.2);
-  const [prompt, turn] = await started.promise;
-  const posts = humanPosts(await agents.project.read());
-  assert.deepEqual(posts.map(post => [post.text, post.turn]), [['first', turn], ['second', turn]]);
-  assert.equal(prompt, 'first\nsecond');
+    }
+    release.resolve();
+    await done.promise;
+    await runtime.pulse(0.2);
+    const state = await (await openAgents()).project.read();
+    assert.deepEqual(humanPosts(state), accepted);
+    const stops = state.activity.filter(row => row.room?.fact.kind === 'cancel');
+    assert.equal(stops.length, 1);
+    assert.equal(stops[0].room.fact.human.commitId, accepted[0].tick);
+    assert.ok(stops[0].room.fact.submissionId);
+    assert.deepEqual(calls, []);
+    const turn = await agents.recordUserTurn('fresh', 'floor', undefined, 'fresh');
+    await agents.verifyHumanPost({ text: 'fresh', agent: 'floor', submissionId: 'fresh', mentions: [] }, turn);
+  });
+}
+
+for (const draft of ['@codex fresh', 'fresh']) {
+  test('a failed cancellation blocks new releases until Echo records the missing Stop · ' + draft, { timeout: 10000 }, async t => {
+    const { agents } = await openHumanRoom(t);
+    const ctx = initDefaultContext();
+    const initial = Promise.withResolvers();
+    const failure = Promise.withResolvers();
+    const next = Promise.withResolvers();
+    const fresh = Promise.withResolvers();
+    const calls = [];
+    let aborted = false;
+    let unavailable = true;
+    const change = agents.project.change.bind(agents.project);
+    agents.project.change = async (...args) => {
+      if (unavailable && args[1].room?.fact.kind === 'cancel') {
+        failure.resolve();
+        throw Error('cancellation storage unavailable');
+      }
+      return change(...args);
+    };
+    const engine = fakeDraftEngine();
+    const dispatch = engine.dispatch;
+    let submitted = false;
+    engine.dispatch = action => {
+      if (action.type === 'prompt.submit' && action.text === 'fresh') submitted = true;
+      if (submitted && action.type === 'draft.replace' && action.text === draft) next.resolve('restored');
+      return dispatch(action);
+    };
+    const runtime = await testRuntime(createDeskApp(ctx, engine, undefined, {
+      ...agents,
+      async bid() { calls.push('bid'); next.resolve('bid'); fresh.resolve(); return { pass: true, score: 0 }; },
+      start(_profile, prompt) {
+        calls.push(prompt);
+        if (prompt === 'old') initial.resolve();
+        else { next.resolve('provider'); fresh.resolve(); }
+        return { dispose() { aborted = true; } };
+      },
+    }), { ctx, pulseFps: false });
+    t.after(() => runtime.teardown());
+    await runtime.resize(100, 24);
+    for (const key of 'i@codex old\r') await runtime.press(key);
+    await runtime.pulse(0.1);
+    await initial.promise;
+    await runtime.press('\x18');
+    await failure.promise;
+    assert.equal(aborted, true);
+    for (const key of 'i' + draft + '\r') await runtime.press(key);
+    await runtime.pulse(0.1);
+    assert.equal(await next.promise, 'restored');
+    assert.deepEqual(calls, ['old']);
+    assert.equal((await agents.project.read()).activity.some(row => row.room?.fact.kind === 'prepare'), false);
+    unavailable = false;
+    await runtime.press('\r');
+    await runtime.pulse(0.1);
+    await fresh.promise;
+    const state = await (await openAgents()).project.read();
+    assert.deepEqual(calls, draft === 'fresh' ? ['old', 'bid', 'bid'] : ['old', 'fresh']);
+    assert.equal(state.activity.find(row => row.room?.fact.kind === 'cancel').room.fact.recovered, true);
+    assert.deepEqual(state.activity.flatMap(({ room }) =>
+      ['human', 'cancel'].includes(room?.fact.kind) ? [room.fact.kind] : []), ['human', 'cancel', 'human']);
+  });
+}
+
+test('a failed cancellation acknowledgement recovers the committed Stop exactly once', async t => {
+  const { agents } = await openHumanRoom(t);
+  const post = { text: 'first', agent: 'floor', mentions: [], submissionId: 'first' };
+  const turn = await agents.recordUserTurn(post.text, post.agent, undefined, post.submissionId);
+  const human = await agents.verifyHumanPost(post, turn);
+  const change = agents.project.change.bind(agents.project);
+  agents.project.change = async (...args) => {
+    const result = await change(...args);
+    if (args[1].room?.fact.kind === 'cancel') throw Error('lost acknowledgement');
+    return result;
+  };
+  await assert.rejects(agents.recordRoom({ kind: 'cancel', human }, turn), /lost acknowledgement/u);
+  await assert.rejects(agents.verifyHumanPost(post, turn), /reconciliation/u);
+  const fresh = await agents.recordUserTurn('new', 'floor', undefined, 'new');
+  await agents.verifyHumanPost({ ...post, submissionId: 'new', text: 'new' }, fresh);
+  const state = await (await openAgents()).project.read();
+  const stops = state.activity.filter(row => row.room?.fact.kind === 'cancel');
+  assert.deepEqual(stops.map(row => row.room.fact), [{ kind: 'cancel', human }]);
 });
 
 for (const stage of ['before publication', 'acknowledgement', 'recorder', 'verification', 'scheduled', 'release']) {

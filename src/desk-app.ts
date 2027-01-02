@@ -462,11 +462,11 @@ export function createCosmosRuntime(
     // A stopped recorder can be awaiting acknowledgement of an already
     // committed post. Revoke its known ID without waiting for that promise.
     if (fact.kind === 'cancel') {
-      if (pendingSubmissionId) fact = { kind: 'cancel', submissionId: pendingSubmissionId };
-      else if (currentHuman) fact = { kind: 'cancel', human: currentHuman };
+      if (currentHuman) fact = { kind: 'cancel', human: currentHuman };
+      if (pendingSubmissionId) fact = { ...fact, submissionId: pendingSubmissionId };
     }
     const chain = fact.kind !== 'cancel' ? pendingTurnChain
-      : pendingSubmissionId ? Promise.resolve(undefined)
+      : pendingSubmissionId ? Promise.resolve(currentBurstTurnId)
       : currentBurstTurnId ? Promise.resolve(currentBurstTurnId) : evaluatingTurn;
     void recordRoom(fact, turn ? Promise.resolve(turn) : chain).catch(() => {
       roomEmit?.({ type: 'floor.ledger', lines: [{ text: 'Ledger write failed', tone: 'error' }] });
@@ -857,6 +857,7 @@ export function createCosmosRuntime(
         sender: { id: 'earthling', isHuman: true },
         text: submitted.text,
         rawText: text,
+        turnId: retry?.priorId,
         mentions: normalized.mentions,
       };
       pendingTurnChain = pendingTurnChain.then(async () => {
@@ -864,6 +865,7 @@ export function createCosmosRuntime(
         // Share the last committed turn across queued messages. The receipt
         // authorizing this submission must still come from its own write.
         const priorId = retry ? retry.priorId : currentBurstTurnId;
+        if (!priorId) currentHuman = undefined;
         pendingSubmissionId = submissionId;
         try {
           if (!agents.recordUserTurn) throw Error('Missing room recorder.');

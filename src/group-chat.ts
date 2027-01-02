@@ -603,8 +603,18 @@ export class GroupChatRoom {
     // window, in submission order, and only the newest can start evaluation.
     const myEpoch = this.currentEpoch;
     const accepted = admission?.then(turnId => {
-      if (turnId) this.historyList.push({ ...msg, turnId });
-      else this.settleIdle(myEpoch);
+      if (turnId) {
+        // Refusal advances the mention window. An unchanged retry can
+        // resume the same turn, including invitations on earlier lines.
+        if (msg.turnId === turnId) {
+          while (this.burstStartIndex > 0) {
+            const prior = this.historyList[this.burstStartIndex - 1];
+            if (!prior?.sender.isHuman || prior.turnId !== turnId) break;
+            this.burstStartIndex--;
+          }
+        }
+        this.historyList.push({ ...msg, turnId });
+      } else this.settleIdle(myEpoch);
       return turnId;
     });
     if (!accepted) this.historyList.push(msg);

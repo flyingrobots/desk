@@ -48,7 +48,7 @@ export type RoomFact =
   | FloorDecision
   | { kind: 'roster' | 'poll'; ids: readonly string[] }
   | { kind: 'limit' }
-  | { kind: 'cancel'; human?: HumanReference; submissionId?: string }
+  | { kind: 'cancel'; human?: HumanReference; submissionId?: string; recovered?: true }
   | { kind: 'firstOutput' | 'synthesis' | 'reply' | 'decline' | 'failure' | 'interrupted' | 'voice' | 'voiced' | 'voiceError'; id: string };
 
 export interface RoomRecord {
@@ -77,7 +77,7 @@ export function describeRoom(fact: RoomFact): LedgerLine[] {
     case 'prepare': return [line('Preparing replies · ' + fact.ids.join(', '), 'muted')];
     case 'poll': return [line('Checking bids · ' + fact.ids.join(', '), 'muted')];
     case 'limit': return [line('Three replies · back to you', 'muted')];
-    case 'cancel': return [line('Turn interrupted', 'warning')];
+    case 'cancel': return [line(fact.recovered ? 'Recovered missing Stop' : 'Turn interrupted', 'warning')];
     case 'firstOutput': return [line(fact.id + ' started replying', 'muted')];
     case 'synthesis': return [line('Preparing speech · ' + fact.id, 'muted')];
     case 'reply': return [line(fact.id + ' posted a reply', 'success')];
@@ -115,13 +115,21 @@ export function humanPostIndex(history: readonly { room?: RoomRecord }[], submis
   return history.findIndex(({ room }) => room?.fact.kind === 'human' && room.fact.submissionId === submissionId);
 }
 
+// A Stop can cover both the last verified post and a pending continuation.
+// Older records with neither reference used the turn alone.
+function cancelledBy(fact: Extract<RoomFact, { kind: 'cancel' }>, human?: HumanReference): boolean {
+  if (!fact.submissionId && !fact.human) return true;
+  return !!human && (fact.submissionId === human.submissionId
+    || (fact.human?.submissionId === human.submissionId && fact.human.commitId === human.commitId));
+}
+
 // A conversational turn can contain several submissions. Only the newest
 // verified post of the current session can authorize a new release.
 export function requireCurrentHuman(state: ProjectState, session: string, turn?: string, human?: HumanReference): void {
   const i = state.activity.findLastIndex(({ room }) => room?.session === session
     && (room.fact.kind === 'human' || (room.fact.kind === 'cancel'
-      && (room.fact.submissionId ? room.fact.submissionId === human?.submissionId
-        : room.turn === turn && (!room.fact.human || room.fact.human.submissionId === human?.submissionId)))));
+      && (room.turn === turn || (!!room.fact.submissionId && room.fact.submissionId === human?.submissionId))
+      && cancelledBy(room.fact, human))));
   const entry = state.activity[i];
   const post = entry?.room?.fact;
   const tick = state.ticks[i];
@@ -138,7 +146,7 @@ export function admitRoom(state: ProjectState, room: RoomRecord, actor: string, 
   const { fact, turn, session } = room;
   const guarded = fact.kind === 'human' || fact.kind === 'prepare' || fact.kind === 'decision';
   if (fact.kind === 'cancel' && fact.submissionId !== undefined) {
-    if (legacy || actor !== 'desk' || !session || session !== invocation || !fact.submissionId || fact.human || turn) {
+    if (legacy || actor !== 'desk' || !session || session !== invocation || !fact.submissionId || !!fact.human !== !!turn) {
       throw Error('Invalid pending cancellation.');
     }
     return 'desk.human-post.v1';
@@ -173,8 +181,7 @@ export function admitPreparedFloor(history: readonly { room?: RoomRecord }[], ne
   if (!next.turn) throw Error('Missing floor turn.');
   const prior = history.findLast(({ room }) => room?.session === next.session
     && (room.fact.kind === 'prepare' || room.fact.kind === 'decision'
-      || (room.fact.kind === 'cancel' && (room.fact.submissionId ? room.fact.submissionId === fact.human?.submissionId
-        : !room.fact.human || room.fact.human.submissionId === fact.human?.submissionId))))?.room;
+      || (room.fact.kind === 'cancel' && cancelledBy(room.fact, fact.human))))?.room;
   if (fact.kind === 'prepare') {
     if (!fact.ids.length || new Set(fact.ids).size !== fact.ids.length || fact.penalties.length !== fact.ids.length
       || !Number.isSafeInteger(fact.epoch) || fact.deadlineMs !== 30_000
