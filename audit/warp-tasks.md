@@ -2194,12 +2194,12 @@ Reuse existing draft receipts and the room HumanPost operation. The 500 ms typin
 
 **Out of scope** · Voice endpoint detection.
 
-1. Schedule a 2000 ms deadline on a nonblank accepted edit with matching focus.
-2. Cancel on a new edit, empty content, blur, modal, Escape or suspension.
+1. Schedule a 2000 ms deadline on a nonblank accepted edit with matching focus only if the graph records that the user enabled auto-send.
+2. Cancel on a new edit, empty content, blur, modal, Escape, suspension or disabling auto-send.
 
 **Acceptance criteria** · Only the final eligible wake can request send. Refocus alone never rearms.
 
-**Test plan** · Edit at 0 and 1500. Wake at 2000, 3499 and 3500. Repeat with a modal. Add the case to `rust/session-warp/tests/warp_post.rs`. Run `cargo test --locked --manifest-path rust/session-warp/Cargo.toml --test warp_post`.
+**Test plan** · Under the default policy, edit and pause for 3500 ms. Expect no wake and an unsent draft. Enable auto-send and verify that the toggle alone schedules nothing. Edit at 0 and 1500 ms. Wake at 2000, 3499 and 3500 ms. Repeat with a modal and with auto-send disabled before the final wake. Add the case to `rust/session-warp/tests/warp_post.rs`. Run `cargo test --locked --manifest-path rust/session-warp/Cargo.toml --test warp_post`.
 
 **Tip** · Navigation must not reset or create an edit. [Design](../docs/topics/workspace/prompt-submission.md) · [Source](../src/echo-draft-engine.ts)
 

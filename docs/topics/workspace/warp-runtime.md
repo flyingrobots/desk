@@ -271,7 +271,7 @@ stateDiagram-v2
 
 | Owner | Deadline and invalidation |
 | --- | --- |
-| Composer | 2 s since last accepted edit. Enter submits immediately. Escape, replacement or successful submission invalidates the timer. |
+| Composer | Enter submits immediately. By default a pause leaves the draft intact. Only when the graph records auto-send enabled does a qualifying edit arm a 2 s deadline. Escape, replacement, disabling auto-send or successful submission invalidates it. |
 | Utterance | 500 ms after speech ends. Renewed speech replaces the segment deadline. |
 | Room | Bid cap, follow-up and hand expiry belong to a round or lease. A new human turn fences old work. |
 | Attempt | Startup, stream gap, tool and stop deadlines belong to one attempt. A timeout cannot prove an external process stopped. |
