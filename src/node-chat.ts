@@ -4,7 +4,7 @@ import { Readable } from 'node:stream';
 import type { RecordSnapshot } from './blocks/record-list.js';
 import { agentColor } from './ui/agent-colors.js';
 import { agentPersona } from './agent-persona.js';
-import { MAX_AGENT_TURN_BYTES, MAX_BID_UNITS, MAX_LINE_BYTES, MAX_RECORDS, MAX_REPLY_UNITS } from './agent-protocol.js';
+import { BID_LIMITS, MAX_AGENT_TURN_BYTES, MAX_BID_UNITS, MAX_LINE_BYTES, MAX_RECORDS, MAX_REPLY_UNITS } from './agent-protocol.js';
 import { createReadStream, readFileSync } from 'node:fs';
 import { mkdir, open, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -328,7 +328,7 @@ export function promptWithContext(
 export function bidPromptWithContext(
   recentWindow: readonly { readonly role: 'user' | 'assistant'; readonly agent: string; readonly text: string }[],
   agent: string,
-  maxPromptBytes?: number,
+  maxPromptBytes: number = BID_LIMITS.maxPromptBytes,
 ): string {
   const header = `You are ${agent} in a live group chat at Desk.\n`
     + 'Score how strongly you should speak next (0-10) based on the recent conversation window, or pass.\n'
@@ -347,17 +347,14 @@ export function bidPromptWithContext(
     agent: entry.agent,
     text: entry.text,
   }));
-  let budget: HistoryBudget | undefined;
-  if (maxPromptBytes !== undefined) {
-    const basePayload = {
-      window: [],
-      ...(windowEntries.length > 0 ? { omittedMessages: windowEntries.length, totalMessages: windowEntries.length } : {}),
-      bidAs: agent,
-    };
-    const baseBytes = Buffer.byteLength(header + JSON.stringify(basePayload), 'utf8');
-    budget = { maxBytes: Math.max(0, maxPromptBytes - baseBytes) };
-  }
-  const { messages, omittedMessages } = boundedHistory(windowEntries, budget);
+  const basePayload = {
+    window: [],
+    ...(windowEntries.length > 0 ? { omittedMessages: windowEntries.length, totalMessages: windowEntries.length } : {}),
+    bidAs: agent,
+  };
+  const baseBytes = Buffer.byteLength(header + JSON.stringify(basePayload), 'utf8');
+  if (baseBytes > maxPromptBytes) throw Error('Bid prompt exceeds its limit.');
+  const { messages, omittedMessages } = boundedHistory(windowEntries, { maxBytes: maxPromptBytes - baseBytes });
   const payload = {
     window: messages,
     ...(omittedMessages > 0 ? { omittedMessages, totalMessages: windowEntries.length } : {}),

@@ -49,6 +49,7 @@ export interface Agents {
     profile: AgentProfile,
     window: readonly RoomMessage[],
     signal?: AbortSignal,
+    limits?: Preparation['limits'],
   ): Promise<AgentBidResult>;
   subscribeWarmup?(receive: (fact: RoomFact) => void): () => void;
   recordRoom?(fact: RoomFact, turn?: string): Promise<RoomFact>;
