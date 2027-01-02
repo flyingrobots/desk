@@ -4,6 +4,37 @@ Use the promoted Echo group-chat kernel for the live room. Bind its worldline to
 
 This is the design recommendation for [Desk #26](https://github.com/flyingrobots/desk/issues/26), dated 2026-12-31. It changes no runtime behavior.
 
+## Verified human post contract after #113
+
+The live Desk recorder grants floor preparation or a direct decision only against the latest committed human submission in the recorder’s session. A reader can identify that submission across restart. Publishing a reply requires additional authority. This [C00 audit for #208](https://github.com/flyingrobots/desk/issues/208) uses [revision `50bbac1`](https://github.com/flyingrobots/desk/tree/50bbac16412acdc285641df3e12ecc740c2f6e2a), whose tree `602b149bb4013ccc25844d16fc077de198524918` matches integrated #113 at `355e65a073061f3301a8a357bbb17e8a21e1f42d`. The earlier #26 inventory below retains its original baseline.
+
+| Evidence | Writer and reader at the audited revision |
+| --- | --- |
+| Submission and turn | Enter allocates a submission UUID and retains it for an unchanged retry. The recorder allocates a turn UUID or accepts the previous turn for a burst. It commits a `human:local` project activity containing normalized text, ordered mentions, target, projection and submission ID. Several submissions can share a turn. Read the human activity with its corresponding committed tick (`src/desk-app.ts:844`, `src/node-agents.ts:795`). |
+| Project, worldline and observed cut | The project event names its project and previous commit. Append and replay check this chain. The projection hashes project name, state root and log path. Each `openAgents` creates a new room session. The human fact carries neither an independently addressable room worldline nor the composer’s observed draft cut. [#178](https://github.com/flyingrobots/desk/issues/178) owns session-to-room binding and [#179](https://github.com/flyingrobots/desk/issues/179) owns draft revision correlation (`src/node-project.ts:312,403`, `src/node-agents.ts:767`). |
+| Floor release | `verifyHumanPost` checks the exact fact and returns `{submissionId, commitId}`. Under `desk.human-post.v1`, preparation and decision check that reference, the human actor, session, turn, committed posture and cancellation history. `authorizeFloor` commits the linked desk intent and rereads the latest matching preparation or decision before dispatch. A turn string alone confers no release. These are project activity receipts. The separate Rust `TicketedMutationReceiptV1` has no demonstrated role on this path (`src/room-ledger.ts:128,145`, `src/desk-app.ts:446`, `src/node-agents.ts:828`, `rust/chat-kernel/src/trusted_host.rs:40`). |
+| Stop | The app checks its in-memory burst generation and floor epoch across async boundaries. A committed Stop can revoke the pending submission ID and prior human reference together. A failed Stop blocks release in the running recorder until reconciliation. Its pending evidence can be lost on process exit. The human receipt contains no durable cancellation epoch or provider attempt ID (`src/desk-app.ts:327,466,876`, `src/node-agents.ts:863`). |
+
+Run these commands in order at the audited revision with its local build dependencies. The floor tests use Desk’s key-input path, a fixture draft engine, the real recorder and controlled providers.
+
+```sh
+npm run build:ui
+node --test test/floor-modes.test.mjs
+node --test test/room-ledger.test.mjs
+```
+
+The build passed and the suites passed 63/63 and 14/14 tests respectively. Commit IDs below identify this run. New runs allocate fresh IDs.
+
+| Input or delivery | Observed disposition |
+| --- | --- |
+| `hello`, then both providers pass | One human post, no mentions. Both bids observed committed tick `2da1b677b65d0535716a6a4c6b5da1b1a9eeb004093b08a12efb604250507e43` before either returned a pass. A fresh process read the identical post with the chat log removed (`test/floor-modes.test.mjs:1663`). |
+| `@codex hello` | One human post with text `hello` and mentions `['codex']`. The single controlled start received its turn after commit `2af16d172bda01495a3654905b3e584d98e85990922f9994af4e983783e7491b`. No bid ran (same test). |
+| Refusal, delayed receipt and redelivery | A refused second post left the first post and newer draft intact, with zero provider calls or floor decisions. Stop during admission rejected stale preparation and direct decision. Releasing the old acknowledgement after Stop launched only the fresh direct turn. Identical human redelivery reused one post, a second submission ID shared the turn, and changed content under that ID failed (`test/floor-modes.test.mjs:1423,1723,1748,1801`). |
+
+**Publication remains blocked.** A controlled recorder probe submitted `s208` twice on turn `t208`, verified its one human commit, committed a direct award, then committed Stop. The old award failed `verifyRoomRelease`. Delivering `recordRoom({kind: 'reply', id: 'local'}, 't208')` twice after Stop nevertheless committed two reply markers, `81a2954cc63fbe168bdce0a05fec8cd476e0c82897c80595fbf5eee1b05f7a1d` and `127af4235d2156975f9d3ff07420e0c792021508ce513de87243bfcfe10ba636`. These markers contain no answer text. A fresh recorder read the identical five ticks in order (`human, decision, cancel, reply, reply`), rejected reuse of the human receipt and launched the configured local provider zero times.
+
+Thread readers must wait for [#187’s display authority](https://github.com/flyingrobots/desk/issues/187) and [#188’s attempt fence](https://github.com/flyingrobots/desk/issues/188) before treating a reply marker as permission to publish. The probe counted provider launches on project readback. Full transcript replay, fork, grant changes and zero releases across all effect types remain outside this proof. [#204 owns the offline reopen proof](https://github.com/flyingrobots/desk/issues/204).
+
 ## Evidence
 
 I traced the post-title terminal path at `90bec05248741b97cfe6c19cbd80f028c6473054` with `git grep` and inspected the local prototype and kernel branches with `git show`. Paths below refer to that baseline unless qualified. The inventory groups stores by who can change a decision. It covers application state and host inputs, excluding title rendering, third-party internals and development fixtures. This is static evidence. I did not run providers, test hardware or measure tick latency.
