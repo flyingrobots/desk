@@ -1,4 +1,4 @@
-import { admitPreparedFloor } from './room-ledger.js';
+import { admitRoom } from './room-ledger.js';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
@@ -50,7 +50,6 @@ interface Event {
 interface Entry { event: Event; admission: string; tick: Tick }
 
 async function admit(kit: string | undefined, event: Event, owner: string) {
-  if (event.change.action === 'activity') return '';
   if (!kit) throw new Error('Project changes require the Desk SDK.');
   const sdk = join(kit, 'sdk');
   const artifacts = await Promise.all(['executable-operation-package', 'verification-report'].map(
@@ -310,6 +309,10 @@ export class Project implements ProjectEchoLifecyclePort {
   contribute(change: Collaboration) { return this.change('human:local', change); }
   change(actor: string, change: Change, invocation = '') { return this.enqueue({ actor, change, invocation }); }
 
+  chatProjection(path: string): string {
+    return hash(JSON.stringify([this.name, resolve(this.root), resolve(path)]));
+  }
+
   async transact(actor: string, operations: unknown, invocation = '', artifact?: FileArtifact) {
     const input = structuredClone(operations);
     if (!Array.isArray(input)) throw new Error('Expected an array of std.files operations.');
@@ -415,7 +418,8 @@ export class Project implements ProjectEchoLifecyclePort {
           }
         }
         const { change } = event;
-        if (change.action === 'activity' && change.room) admitPreparedFloor(state.activity, change.room);
+        const activityRule = change.action === 'activity' && change.room
+          ? admitRoom(state, change.room, actor, invocation, stored?.admission === '') : '';
         const batch = change.action === 'files' && !stored
           ? await evaluateFiles(this.kit, state, change, actor, invocation, artifact) : undefined;
         const prepared = batch && prepareAttachments(batch.rows);
@@ -428,8 +432,9 @@ export class Project implements ProjectEchoLifecyclePort {
           });
         }
         const owner = state.files.find(file => file.name === change.name)?.owner ?? actor;
-        const admission = change.action === 'files' ? hash(JSON.stringify(event)) : stored ? stored.admission : await admit(this.kit, event, owner);
-        if (change.action === 'files' ? stored && stored.admission !== admission : admission !== (change.action === 'activity' ? '' : gate)) {
+        const admission = change.action === 'files' ? hash(JSON.stringify(event)) : change.action === 'activity'
+          ? activityRule : stored ? stored.admission : await admit(this.kit, event, owner);
+        if ((stored && stored.admission !== admission) || (change.action !== 'files' && change.action !== 'activity' && admission !== gate)) {
           throw new Error('Project lawpack mismatch.');
         }
         this.assertNotRefused();

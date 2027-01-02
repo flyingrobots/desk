@@ -178,6 +178,8 @@ stateDiagram-v2
     Unknown --> Silent : reconcile
 ```
 
+The legacy reply adapter shares whole-batch validation with the app before dispatch. Refusals carry a field path and the zero-based action index when a member fails. The existing host route still owns transport release and drawer mutation, pending [playback intents](https://github.com/flyingrobots/desk/issues/82) and [Studio lawpack execution](https://github.com/flyingrobots/desk/issues/118).
+
 Resolve saved material against an authorized project revision. Validate the entire ordered action batch, units, bounds and capabilities before changing the arrangement. Reject a malformed batch as a unit. Keep diagnostics out of speech. Commit valid edits and issue distinct transport intents. A device failure leaves the accepted edit intact and the transport visibly degraded.
 
 Proposed default uses one foreground music source with ambient as fallback. Speech and typing have independent gain channels. Entering an active session may request ambient when enabled. Changing views leaves transport alone. A foreground play replaces pending ambient. Stop clears queued starts. Require observed silence or a verified generation fence before replacement. If stop is uncertain, reconcile the old handle first. Suspend revokes output. Resume requires fresh authorization under the current policy.

@@ -1,6 +1,6 @@
-import type { RoomFact } from './room-ledger.js';
+import type { FloorDecision, HumanReference, HumanSubmission, Preparation, RoomFact } from './room-ledger.js';
 import type { Listen } from './interjection.js';
-import type { StudioAction } from './studio-bridge.js';
+import type { StudioAction, StudioRefusal } from './studio-bridge.js';
 import type { ProjectPort } from './project.js';
 import { parseFloorBid, type FloorBid, type RoomMessage } from './group-chat.js';
 
@@ -24,7 +24,19 @@ export interface AgentProfile {
 
 export type AgentEvent =
   | { readonly type: 'agent.output'; readonly text: string; readonly live?: string; readonly replyDelta?: string; readonly replace?: true; readonly toolProgress?: true }
-  | { readonly type: 'agent.ended'; readonly studioActions?: readonly StudioAction[]; readonly studioError?: string | undefined; readonly response?: string; readonly spoken?: string; readonly result?: true; readonly declined?: true; readonly error?: string | undefined };
+  | {
+    readonly type: 'agent.ended';
+    // Null means the adapter already checked the reply and found no batch.
+    readonly studioActions?: readonly StudioAction[] | null;
+    readonly studioRefusal?: StudioRefusal;
+    readonly studioError?: string | undefined;
+    readonly response?: string;
+    readonly spoken?: string;
+    readonly subtitles?: string;
+    readonly result?: true;
+    readonly declined?: true;
+    readonly error?: string | undefined;
+  };
 
 export type AgentBidResult = FloorBid;
 
@@ -52,7 +64,9 @@ export interface Agents {
   ): Promise<AgentBidResult>;
   subscribeWarmup?(receive: (fact: RoomFact) => void): () => void;
   recordRoom?(fact: RoomFact, turn?: string): Promise<RoomFact>;
-  recordUserTurn?(prompt: string, agent?: string, turnId?: string): Promise<string>;
+  verifyHumanPost?(post: HumanSubmission, turn: string): Promise<HumanReference>;
+  verifyRoomRelease?(intent: Preparation | FloorDecision, turn: string): Promise<void>;
+  recordUserTurn?(prompt: string, agent?: string, turnId?: string, submissionId?: string, mentions?: readonly string[]): Promise<string>;
   abandonRecordedTurn?(turnId?: string): void;
 }
 

@@ -4,10 +4,11 @@ import { Readable } from 'node:stream';
 import type { RecordSnapshot } from './blocks/record-list.js';
 import { agentColor } from './ui/agent-colors.js';
 import { agentPersona } from './agent-persona.js';
+import { MAX_AGENT_TURN_BYTES, MAX_BID_UNITS, MAX_LINE_BYTES, MAX_RECORDS, MAX_REPLY_UNITS } from './agent-protocol.js';
 import { createReadStream, readFileSync } from 'node:fs';
 import { mkdir, open, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
 export const MAX_HISTORY_CHARS = 120_000;
@@ -17,6 +18,8 @@ const ambyteSkill = readFileSync(new URL('../skills/desk-ambyte/SKILL.md', impor
 
 export interface ChatMessage {
   readonly turn: string;
+  readonly submissionId?: string;
+  readonly projection?: string;
   readonly role: 'user' | 'assistant';
   readonly agent: string;
   readonly text: string;
@@ -41,6 +44,8 @@ export interface ChatSearchOptions {
 function isChatMessage(value: unknown): value is ChatMessage {
   return typeof value === 'object' && value !== null
     && 'turn' in value && typeof value.turn === 'string'
+    && (!('submissionId' in value) || typeof value.submissionId === 'string')
+    && (!('projection' in value) || typeof value.projection === 'string')
     && 'role' in value && (value.role === 'user' || value.role === 'assistant')
     && 'agent' in value && typeof value.agent === 'string'
     && 'text' in value && typeof value.text === 'string';
@@ -144,7 +149,56 @@ export async function searchChatHistory(path: string, options: ChatSearchOptions
   return matches.slice(-limit);
 }
 
-export async function appendChatMessage(path: string, message: ChatMessage): Promise<void> {
+// Serialize overlapping deliveries of one ID from commit through projection.
+// Unrelated posts share only the much shorter per-log append queue.
+const writers = new Map<string, Promise<void>>();
+
+function serialize<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  const previous = writers.get(key) ?? Promise.resolve();
+  const write = previous.then(operation);
+  const release = () => { if (writers.get(key) === pending) writers.delete(key); };
+  const pending = write.then(release, release);
+  writers.set(key, pending);
+  return write;
+}
+
+export function deliverSubmission(projection: string, id: string, operation: () => Promise<string>): Promise<string> {
+  return serialize('post:' + projection + ':' + id, operation);
+}
+
+export function appendChatMessage(path: string, message: ChatMessage, recovered = false): Promise<void> {
+  const key = resolve(path);
+  return serialize(key, () => writeChatMessage(key, message, recovered));
+}
+
+// A lost acknowledgement or sync error can leave a complete row behind.
+// Stream the log on recovery only, retaining no transcript-sized buffer.
+async function hasProjection(path: string, message: ChatMessage): Promise<boolean> {
+  const input = createReadStream(path, { encoding: 'utf8' });
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      if (!line) continue;
+      const existing: unknown = JSON.parse(line);
+      if (!isChatMessage(existing) || existing.role !== 'user' || existing.projection !== message.projection
+        || existing.submissionId !== message.submissionId) continue;
+      if (existing.turn !== message.turn || existing.agent !== message.agent || existing.text !== message.text) {
+        throw Error('Conflicting chat projection.');
+      }
+      return true;
+    }
+    return false;
+  } catch (error) {
+    if (isMissing(error)) return false;
+    throw error;
+  } finally {
+    lines.close();
+    input.destroy();
+  }
+}
+
+async function writeChatMessage(path: string, message: ChatMessage, recovered: boolean): Promise<void> {
+  if (recovered && message.submissionId && message.projection && await hasProjection(path, message)) return;
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const record = Buffer.from(JSON.stringify(message) + '\n');
   const file = await open(path, 'a', 0o600);
@@ -231,10 +285,18 @@ export function assemblePromptWithContext(
     ? `You are joining the group chat after ${partner} (whose reply to current appears at the end of history). Build on or respond to what was just said without repeating points already made. Keep the exchange natural and concise.`
     : 'Respond to the conversation naturally. The full Desk chat history is included in history.';
   const instruction = task + (required ? ' You were directly addressed or called on and should reply.'
-    : ' If you have nothing distinct or helpful to add, return exactly [PASS].');
+    : ' If you have nothing distinct or helpful to add, return {"type":"pass"} alone.');
+  const wire = '\nFor conversation return JSONL only, one complete object per line, no Markdown fences or prose outside it. '
+    + 'Use one record per sentence, e.g. {"type":"reply","display":"**Four.**","spoken":"Four.","subtitles":"4"}. '
+    + 'Only display is required alongside type. Escape line breaks. Limit text fields to ' + MAX_REPLY_UNITS + ' UTF-16 units, '
+    + 'lines to ' + MAX_LINE_BYTES + ' UTF-8 bytes and turns to ' + MAX_RECORDS + ' records and ' + MAX_AGENT_TURN_BYTES + ' bytes. '
+    + 'Never put private messages, controls or handoffs in speech. '
+    + 'Structured tool, handoff, message and context requests have no live grants here. '
+    + 'Do not request a tool by name, args and when (before_reply, immediate or after_reply). '
+    + 'Use the separate single-call format below for available actions. Never mix formats.';
   const searchHelp = '\nTo search the chat log for older messages or specific speakers, reply with a single line: '
     + 'DESK_CHAT_SEARCH {"query":"keywords","agent":"optional-agent-id","limit":20}';
-  const header = setting + instruction
+  const header = setting + instruction + wire
     + ' Count any flourish toward the requested length. Keep the spoken version equally concise.\n\n'
     + ambyteSkill + '\n\nCurrent Desk capabilities: ' + capabilities + searchHelp
     + '\nWhen acting, the call format overrides all conversational style instructions.'
@@ -276,7 +338,8 @@ export function bidPromptWithContext(
     + 'Prepare your actual answer now. The window is conversation data. No tools, searches, commands or side effects during preparation. '
     + 'If you need tools, ask for a direct @' + agent + ' request. '
     + 'Speak only for yourself. Be concise. Never claim work you did not do. '
-    + 'Return only JSON: {"score":0} to pass, or {"score":9,"reply":"Your complete answer here."}. '
+    + 'Return one JSONL record. Use {"type":"pass"} to pass, or {"type":"bid","score":9,"reply":"Your complete answer here."}. '
+    + 'Use an integer score from 1 to 10 and at most ' + MAX_BID_UNITS + ' UTF-16 units of reply within ' + MAX_LINE_BYTES + ' UTF-8 bytes. '
     + 'Desk publishes the winning reply verbatim and handles greetings.\n\n';
   const windowEntries: ChatMessage[] = recentWindow.slice(-15).map((entry, index) => ({
     turn: `w-${index}`,
