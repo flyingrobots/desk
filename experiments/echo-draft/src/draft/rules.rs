@@ -210,7 +210,8 @@ fn pair_boundary(prefix: &str, prompt: &str) -> bool {
             .rsplit(separator)
             .next()
             .is_some_and(|word| word.eq_ignore_ascii_case("both"))
-        && !prompt.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        // JS /\b/iu also folds long s and the Kelvin sign to ASCII word characters.
+        && !prompt.starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '\u{017f}' | '\u{212a}'))
 }
 
 // A queued submission has no authority to claim a prefix of the active draft.

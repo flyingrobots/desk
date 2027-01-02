@@ -315,14 +315,16 @@ test('Echo commits prompt content, clears an active draft and preserves queued i
   assert.equal(ticks.length, 43);
 });
 
-test('the address boundary cannot split a longer word after both of you', t => {
-  const pilot = new bindings.PilotDraft();
-  const first = pilot.read();
-  const active = pilot.replace(first.basis, 'both of yourselves');
-  t.after(() => { first.free(); active.free(); pilot.free(); });
-  assert.equal(pilot.submitPrompt(active.basis, 'rselves', true, 'both of you'), undefined);
-  assert.equal(pilot.tickArtifact(1), undefined);
-});
+for (const suffix of ['rselves', '\u017felves', '\u212Aids', '_all']) {
+  test('the pair address cannot split a longer word before ' + suffix, t => {
+    const pilot = new bindings.PilotDraft();
+    const first = pilot.read();
+    const active = pilot.replace(first.basis, 'both of you' + suffix);
+    t.after(() => { first.free(); active.free(); pilot.free(); });
+    assert.equal(pilot.submitPrompt(active.basis, suffix, true, 'both of you'), undefined);
+    assert.equal(pilot.tickArtifact(1), undefined);
+  });
+}
 
 test('equal-length edits and queued prompts commit distinct reachable content', () => {
   function submit(text, type = 'prompt.submit') {
