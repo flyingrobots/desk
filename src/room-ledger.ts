@@ -1,4 +1,5 @@
 import type { ProjectState } from './project.js';
+import genesis from './room-genesis.json' with { type: 'json' };
 import { type BidLimits, validBidLimits } from './agent-protocol.js';
 
 export interface HumanSubmission {
@@ -44,7 +45,29 @@ export interface FloorDecision {
 
 export type Warmup = { kind: 'warmup'; id: string; state: 'warming' | 'ready' | 'failed'; elapsedMs?: number };
 
+// desk.room-binding.v1 accepts only the W_chat genesis verified by the Rust host.
+// Keep this pin when introducing later cuts so old receipts still replay.
+const pinnedGenesis = JSON.stringify(genesis);
+const localHuman = genesis.roster.find(p => p.role === 'human' && p.config_rev === 'human@local')?.participant_id;
+const seats = genesis.roster.filter(p => p.role === 'agent').map(p => p.participant_id);
+
+export interface RoomBinding {
+  readonly project: string;
+  readonly projection: string;
+  readonly participant: string;
+  readonly ownerEpoch: number;
+  readonly basis: typeof genesis;
+}
+
+export interface RoomEntry {
+  readonly status: 'available';
+  readonly session: string;
+  readonly commitId: string;
+  readonly binding: RoomBinding;
+}
+
 export type RoomFact =
+  | { kind: 'bind'; binding: RoomBinding; projection: string; profiles: readonly string[] }
   | Preparation
   | (HumanSubmission & { kind: 'human'; projection?: string })
   | Warmup
@@ -69,6 +92,7 @@ export interface LedgerLine {
 const line = (text: string, tone: LedgerLine['tone'] = 'normal'): LedgerLine => ({ text, tone });
 export function describeRoom(fact: RoomFact): LedgerLine[] {
   switch (fact.kind) {
+    case 'bind': return [line('Room bound', 'muted')];
     case 'human': return [line('Message sent', 'muted')];
     case 'warmup': {
       if (fact.state === 'warming') return [line(fact.id + ' warming up…', 'muted')];
@@ -139,6 +163,16 @@ export function requireCurrentHuman(state: ProjectState, session: string, turn?:
 // activities can be replayed, but can never authorize a new floor release.
 export function admitRoom(state: ProjectState, room: RoomRecord, actor: string, invocation: string, legacy: boolean): string {
   const { fact, turn, session } = room;
+  if (fact.kind === 'bind') {
+    const { binding } = fact;
+    if (legacy || actor !== 'human:local' || !session || invocation !== session || turn !== undefined
+      || state.roomBindings?.has(session) || binding.ownerEpoch !== (state.roomBindings?.size ?? 0) + 1
+      || binding.project !== state.name || !/^[0-9a-f]{64}$/u.test(fact.projection)
+      || binding.projection !== fact.projection || !localHuman || binding.participant !== localHuman
+      || fact.profiles.length !== seats.length || seats.some((id, i) => id !== fact.profiles[i])
+      || JSON.stringify(binding.basis) !== pinnedGenesis) throw Error('Invalid or duplicate room binding.');
+    return 'desk.room-binding.v1';
+  }
   const guarded = fact.kind === 'human' || fact.kind === 'prepare' || fact.kind === 'decision';
   if (!guarded) return '';
   if (fact.kind === 'human') {

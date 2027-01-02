@@ -33,6 +33,8 @@ export interface ProjectState {
   history: ProjectFile[];
   ticks: Tick[];
   activity: { actor: string; text: string; room?: RoomRecord }[];
+  /** Disposable session lookup, derived from the verified activity/tick pairs. */
+  roomBindings?: Map<string, number>;
 }
 export interface ProjectPort {
   read(): Promise<ProjectState>;
