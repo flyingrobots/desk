@@ -180,6 +180,8 @@ export function serializeTrackSpec(spec: TrackSpecInput): string {
 function parseActionObject(raw: unknown): StudioAction | undefined {
   if (!isRecord(raw)) return undefined;
   const op = raw['op'] ?? raw['action'] ?? raw['type'];
+  // A JSONL directive cannot acquire Studio authority through a second tag.
+  if ('type' in raw && raw['type'] !== op) return undefined;
   if (op === 'ambient.stop') return { type: 'ambient.stop' };
   if (op === 'ambient.start') return { type: 'ambient.start' };
   if (op === 'studio.exit') return { type: 'studio.exit' };

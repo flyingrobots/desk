@@ -1,4 +1,6 @@
 import { validateTrackSpec, type StudioAction } from './studio-bridge.js';
+import { invalidTurn, parseAgentTurn, type TimedTool } from './agent-protocol.js';
+import { plainSpeech } from './agent-reply.js';
 import type { TickArtifactSink } from './echo-draft-engine.js';
 import { Project } from './node-project.js';
 import { execFile } from 'node:child_process';
@@ -573,4 +575,65 @@ export function openPureTools(emitTick?: TickArtifactSink): PureTools {
   const state = process.env['XDG_STATE_HOME'];
   const root = state !== undefined && isAbsolute(state) ? state : join(homedir(), '.local', 'state');
   return new PureTools(isAbsolute(directory) ? directory : undefined, join(root, 'desk', 'pure-tools'), process.env['DESK_PROJECT'] ?? 'desk', emitTick);
+}
+
+export interface StructuredReply {
+  readonly display: string;
+  readonly sentences: readonly string[];
+  readonly spoken: string;
+  readonly subtitles: string;
+}
+
+interface AgentTurnPorts {
+  /** Resolve only once the reply has been recorded and published. */
+  publish(reply: StructuredReply): Promise<void>;
+  /** Absent until the caller can supply independently admitted commands. */
+  execute?(call: TimedTool, signal: AbortSignal): Promise<void>;
+}
+
+export async function routeAgentTurn(
+  raw: string, ports: AgentTurnPorts, signal: AbortSignal,
+): Promise<'legacy' | 'pass' | 'published'> {
+  const records = parseAgentTurn(raw);
+  if (!records) return 'legacy';
+  const before: TimedTool[] = [];
+  const after: TimedTool[] = [];
+  const display: string[] = [];
+  const spoken: string[] = [];
+  const subtitles: string[] = [];
+  for (const record of records) {
+    switch (record.type) {
+      case 'reply': {
+        const words = record.spoken ?? plainSpeech(record.display);
+        display.push(record.display);
+        spoken.push(words);
+        subtitles.push(record.subtitles ?? words);
+        break;
+      }
+      case 'tool':
+        if (record.when === 'before_reply' || (record.when === 'immediate' && !display.length)) before.push(record);
+        else after.push(record);
+        break;
+      case 'pass':
+        if (before.length || after.length) throw invalidTurn();
+        return 'pass';
+      case 'bid': throw invalidTurn();
+      case 'message': case 'handoff': case 'context': break; // No delivery authority here.
+      default: record satisfies never;
+    }
+  }
+  if (!display.length) throw invalidTurn();
+  const execute = ports.execute;
+  if (!execute && (before.length || after.length)) throw new Error('Structured Desk tools unavailable.');
+  signal.throwIfAborted();
+  for (const call of before) {
+    await execute?.(call, signal);
+    signal.throwIfAborted();
+  }
+  await ports.publish({ display: display.join('\n'), sentences: display, spoken: spoken.join(' '), subtitles: subtitles.join(' ') });
+  for (const call of after) {
+    signal.throwIfAborted();
+    await execute?.(call, signal);
+  }
+  return 'published';
 }
