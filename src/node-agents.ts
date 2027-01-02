@@ -6,7 +6,7 @@ import type { TickArtifactSink } from './echo-draft-engine.js';
 import { StringDecoder } from 'node:string_decoder';
 import type { CaptureInvocation, FrozenContext, InvocationObserver } from './invocation-capture.js';
 import { plainSpeech, splitAgentReply } from './agent-reply.js';
-import { MAX_AGENT_TURN_BYTES, parseAgentTurn } from './agent-protocol.js';
+import { BID_LIMITS, type BidLimits, MAX_AGENT_TURN_BYTES, parseAgentTurn, validBidLimits } from './agent-protocol.js';
 import { signReply } from './agent-persona.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -112,11 +112,29 @@ export function parseAgentProfiles(value: unknown): AgentProfile[] {
   return profiles;
 }
 
+type ProviderEvent = AgentEvent & { readonly invalid?: true };
+class InvalidProviderOutput extends Error {}
+
+// The peer may ignore stream:true, omit Content-Length or keep sending
+// metadata without producing any reply bytes. Bound the envelope as well.
+async function bidEnvelope(res: Response, limits: BidLimits): Promise<unknown> {
+  if (!res.body) throw new InvalidProviderOutput('Missing provider response.');
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  for await (const chunk of res.body) {
+    bytes += chunk.byteLength;
+    if (bytes > limits.maxWireBytes) throw new InvalidProviderOutput('Bid response exceeded its limit.');
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
 function startOpenAiAgent(
   profile: AgentProfile,
   prompt: string,
-  emit: (event: AgentEvent) => void,
+  emit: (event: ProviderEvent) => void,
   observer?: InvocationObserver,
+  limits?: BidLimits,
 ) {
   const controller = new AbortController();
   let cancelled = false;
@@ -136,7 +154,9 @@ function startOpenAiAgent(
       throw error instanceof Error ? error : new Error('Invocation capture failed.');
     }
     responseBytes += Buffer.byteLength(delta);
-    if (responseBytes > MAX_AGENT_TURN_BYTES) throw new Error('LM Studio reply exceeded its limit.');
+    if (responseBytes > (limits?.maxOutputBytes ?? MAX_AGENT_TURN_BYTES)) {
+      throw new InvalidProviderOutput('LM Studio reply exceeded its limit.');
+    }
     response.push(delta);
     const lastNewline = delta.lastIndexOf('\n');
     live = (lastNewline === -1 ? live + delta : delta.slice(lastNewline + 1)).slice(-200);
@@ -152,31 +172,38 @@ function startOpenAiAgent(
           model,
           messages: [{ role: 'user', content: prompt }],
           stream: true,
+          ...(limits ? { max_tokens: limits.maxTokens } : {}),
         }),
         signal: controller.signal,
       });
+      if (cancelled) return;
       if (!res.ok) {
         controller.abort();
         throw new Error(`LM Studio HTTP ${res.status}`);
       }
       const contentType = res.headers.get('content-type') ?? '';
       if (!contentType.includes('text/event-stream') || res.body === null) {
-        const json: unknown = await res.json();
+        const json: unknown = limits ? await bidEnvelope(res, limits) : await res.json();
         const choices = isObject(json) && Array.isArray(json['choices']) ? json['choices'] : [];
         const first = isObject(choices[0]) ? choices[0] : undefined;
-        if (!isObject(json) || json["error"] || (first?.["finish_reason"] != null && first["finish_reason"] !== "stop")) {
-          throw new Error("LM Studio response interrupted.");
+        if (!isObject(json)) throw new InvalidProviderOutput('Invalid LM Studio response.');
+        if (json['error']) throw new Error('LM Studio response interrupted.');
+        if (first?.['finish_reason'] != null && first['finish_reason'] !== 'stop') {
+          throw new InvalidProviderOutput('LM Studio response interrupted.');
         }
         const msg = first && isObject(first['message']) ? first['message'] : undefined;
         const content = msg && typeof msg['content'] === 'string' ? msg['content'] : '';
-        if (!content) throw new Error('LM Studio returned no message.');
+        if (!content) throw new InvalidProviderOutput('LM Studio returned no message.');
         appendDelta(content);
       } else {
         const decoder = new StringDecoder('utf8');
         let sseBuffer = '';
         let complete = false;
+        let wireBytes = 0;
         stream: for await (const rawChunk of res.body) {
           if (cancelled) break;
+          wireBytes += rawChunk.byteLength;
+          if (limits && wireBytes > limits.maxWireBytes) throw new InvalidProviderOutput('Bid response exceeded its limit.');
           sseBuffer += decoder.write(Buffer.from(rawChunk));
           let nl = sseBuffer.indexOf('\n');
           while (nl >= 0) {
@@ -191,19 +218,20 @@ function startOpenAiAgent(
               break stream;
             }
             const parsed: unknown = JSON.parse(payload);
-            if (!isObject(parsed) || parsed['error']) throw new Error('LM Studio stream interrupted.');
+            if (!isObject(parsed)) throw new InvalidProviderOutput('Invalid LM Studio stream.');
+            if (parsed['error']) throw new Error('LM Studio stream interrupted.');
             const choices = parsed['choices'];
-            if (!Array.isArray(choices)) throw new Error('Invalid LM Studio stream.');
+            if (!Array.isArray(choices)) throw new InvalidProviderOutput('Invalid LM Studio stream.');
             const first = choices[0];
             if (!isObject(first)) continue;
             const reason = first['finish_reason'];
-            if (reason != null && reason !== 'stop') throw new Error('LM Studio stream ended early.');
+            if (reason != null && reason !== 'stop') throw new InvalidProviderOutput('LM Studio stream ended early.');
             const delta = first['delta'];
             if (isObject(delta) && typeof delta['content'] === 'string') appendDelta(delta['content']);
           }
-          if (sseBuffer.length > 1_000_000) throw new Error('LM Studio stream frame too large.');
+          if (sseBuffer.length > 1_000_000) throw new InvalidProviderOutput('LM Studio stream frame too large.');
         }
-        if (!complete || !responseBytes) throw new Error('Incomplete LM Studio stream.');
+        if (!complete || !responseBytes) throw new InvalidProviderOutput('Incomplete LM Studio stream.');
       }
       if (!cancelled) {
         closed = true;
@@ -216,11 +244,13 @@ function startOpenAiAgent(
       if (!cancelled) {
         closed = true;
         // Native JSON errors can quote a private fragment of a rejected frame.
+        controller.abort();
+        const invalid = error instanceof SyntaxError || error instanceof InvalidProviderOutput;
         let outcome = error instanceof SyntaxError ? 'Invalid LM Studio stream or response.'
           : error instanceof Error ? error.message : 'LM Studio request failed.';
         try { observer?.ended({ code: 1, signal: null, failure: outcome }); }
         catch (captureError) { outcome = captureError instanceof Error ? captureError.message : 'Invocation capture failed.'; }
-        emit({ type: 'agent.ended', error: outcome });
+        emit({ type: 'agent.ended', error: outcome, ...(limits && invalid ? { invalid: true } : {}) });
       }
     }
   })();
@@ -234,9 +264,13 @@ function startOpenAiAgent(
   };
 }
 
-function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEvent) => void, observer?: InvocationObserver, boundedToolReply = false) {
+function startAgent(
+  profile: AgentProfile, prompt: string, emit: (event: ProviderEvent) => void, observer?: InvocationObserver,
+  mode: 'chat' | 'tool' | BidLimits = 'chat',
+) {
+  const limits = typeof mode === 'object' ? mode : undefined;
   if (profile.transport === 'openai') {
-    return startOpenAiAgent(profile, prompt, emit, observer);
+    return startOpenAiAgent(profile, prompt, emit, observer, limits);
   }
   const args = profile.input === 'argument' ? [...profile.args, prompt] : profile.args;
   const ownProcessGroup = process.platform !== 'win32';
@@ -250,18 +284,37 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
   let closed = false;
   let cancelled = false;
   let captureFailed = false;
+  let invalid = false;
+  let stopError: string | undefined;
+  let escalation: ReturnType<typeof setTimeout> | undefined;
 
-  function terminate(signal: NodeJS.Signals): void {
+  function terminate(signal: NodeJS.Signals): boolean {
     const pid = child.pid;
-    if (pid === undefined) return;
-    if (!ownProcessGroup) {
-      if (!closed) child.kill(signal);
-      return;
+    // An inherited pipe can keep close pending after the group leader has
+    // exited. Its numeric PID no longer identifies a live attempt then.
+    if (stopError || closed || child.exitCode !== null || child.signalCode !== null || pid === undefined || pid <= 0) return false;
+    try {
+      return ownProcessGroup ? process.kill(-pid, signal) : child.kill(signal);
+    } catch (error) {
+      const code = error instanceof Error && 'code' in error ? error.code : undefined;
+      if (code === 'ESRCH') return false;
+      // Never throw through an abort listener or retry a denied signal.
+      // Preserve the uncertainty without exposing host diagnostics.
+      const reason = code === 'EPERM' || code === 'EACCES' ? code : 'signal failed';
+      stopError = 'Could not confirm agent stop (' + reason + ').';
+      process.emitWarning(stopError);
+      return false;
     }
-    try { process.kill(-pid, signal); }
-    catch (error) {
-      if (!(error instanceof Error) || !('code' in error) || error.code !== 'ESRCH') throw error;
-    }
+  }
+
+  function requestStop(): void {
+    if (escalation !== undefined || !terminate('SIGTERM')) return;
+    escalation = setTimeout(() => terminate('SIGKILL'), 2000);
+    escalation.unref();
+  }
+
+  function cancelEscalation(): void {
+    if (escalation !== undefined) clearTimeout(escalation);
   }
 
   function record(channel: 'stdout' | 'stderr', bytes: Buffer): void {
@@ -270,8 +323,7 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
     catch {
       captureFailed = true;
       failure = 'Invocation capture failed.';
-      terminate('SIGTERM');
-      setTimeout(() => terminate('SIGKILL'), 2000).unref();
+      requestStop();
     }
   }
 
@@ -293,28 +345,34 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
   const stdoutDecoder = new StringDecoder('utf8');
   const stderrDecoder = new StringDecoder('utf8');
   child.stdout.on('data', (bytes: Buffer) => {
+    if (limits && (cancelled || invalid)) return;
     // Legacy search requests may exceed the JSONL limit. Bound those separately.
-    if ((responseBytes += bytes.length) > (boundedToolReply ? MAX_AGENT_TURN_BYTES : 256_000)) {
-      failure = boundedToolReply ? 'Agent tool reply exceeded its aperture.' : 'Agent reply exceeded its limit.';
+    if ((responseBytes += bytes.length) > (limits?.maxOutputBytes ?? (mode === 'tool' ? MAX_AGENT_TURN_BYTES : 256_000))) {
+      invalid = true;
+      failure = mode === 'tool' ? 'Agent tool reply exceeded its aperture.' : 'Agent reply exceeded its limit.';
       terminate('SIGKILL');
       return;
     }
     record('stdout', bytes);
     const text = stdoutDecoder.write(bytes);
     response.push(text);
+    if (limits) return;
     live = (live + text).slice(-AGENT_OUTPUT_LIMIT);
     append(text);
   });
   child.stderr.on('data', (bytes: Buffer) => {
     record('stderr', bytes);
+    if (limits) return;
     append(stderrDecoder.write(bytes));
   });
   child.on('error', (error) => { failure = error.message; });
   child.stdin.on('error', (error) => {
     if (!('code' in error) || error.code !== 'EPIPE') failure = error.message;
   });
+  child.once('exit', cancelEscalation);
   child.on('close', (code, signal) => {
     closed = true;
+    cancelEscalation();
     const remaining = stdoutDecoder.end();
     response.push(remaining);
     live += remaining;
@@ -322,12 +380,13 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
     if (tail !== '') append(tail);
     if (flushTimer !== undefined) clearTimeout(flushTimer);
     flush();
-    let outcome = cancelled ? 'Stopped' : failure ?? (code === 0 ? undefined : `Agent exited with ${signal ?? code}.`);
+    let outcome = cancelled ? stopError ?? 'Stopped' : failure ?? (code === 0 ? undefined : `Agent exited with ${signal ?? code}.`);
     try { observer?.ended({ code, signal, failure: outcome }); }
     catch (error) { outcome = error instanceof Error ? error.message : 'Invocation capture failed.'; }
     emit({
       type: 'agent.ended', response: response.join(''),
       error: outcome,
+      ...(limits && invalid ? { invalid: true } : {}),
     });
   });
   child.stdin.end(profile.input === 'stdin' ? prompt : undefined);
@@ -335,8 +394,11 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
     dispose() {
       if (closed || cancelled) return;
       cancelled = true;
-      terminate('SIGTERM');
-      setTimeout(() => terminate('SIGKILL'), 2000).unref();
+      // A preparation has no cleanup dialogue or public progress stream.
+      // Stop the process group immediately and leave no delayed kill timer.
+      if (limits) terminate('SIGKILL');
+      else requestStop();
+      return stopError;
     },
   };
 }
@@ -395,7 +457,7 @@ function startChatAgent(
         if (event.type !== 'agent.ended') { emit(event); return; }
         if (event.error !== undefined) { reportError(new Error(event.error)); return; }
         void tool.finish(event.response?.trim() ?? '').then(publish).catch(reportError);
-      }, observer, true);
+      }, observer, 'tool');
     }
 
     async function launch(): Promise<void> {
@@ -639,7 +701,7 @@ const interject: Listen = (profile, context, signal) => new Promise(resolve => {
     if (event.type !== 'agent.ended') return;
     signal.removeEventListener('abort', cancel);
     resolve(signal.aborted || event.error ? undefined : parseInterjection(event.response ?? ''));
-  }, undefined, true);
+  }, undefined, 'tool');
   function cancel(): void {
     child.dispose();
     resolve(undefined);
@@ -650,22 +712,33 @@ const interject: Listen = (profile, context, signal) => new Promise(resolve => {
 export function parsePreparedBid(raw: string, id: string): AgentBidResult {
   try {
     const records = parseAgentTurn(raw, true);
-    if (!records) return parseFloorBid(raw);
-    const bid = records.at(-1);
-    if (records.length === 1 && bid?.type === 'pass') return { pass: true, score: 0 };
-    if (records.length === 1 && bid?.type === 'bid') {
+    if (!records) {
+      const legacy = parseFloorBid(raw);
+      // The score-only parser treats unrecognised text as a pass. Only
+      // an explicit pass may carry that meaning in a prepared round.
+      if (!legacy.pass || /^\s*(?:\[PASS\]|PASS)\s*$/iu.test(raw)) return legacy;
+    }
+    const bid = records?.length === 1 ? records[0] : undefined;
+    if (bid?.type === 'pass') return { pass: true, score: 0 };
+    if (bid?.type === 'bid') {
       return { pass: false, score: bid.score, prepared: signReply(id, bid.reply.trim()) };
     }
   } catch { /* Malformed proposals never become speech. */ }
-  return { pass: true, score: 0, error: 'Invalid prepared reply.' };
+  return { pass: true, score: 0, failure: 'invalid', error: 'Invalid prepared reply.' };
 }
 
 function bidChatAgent(path: string): NonNullable<Agents['bid']> {
-  return async (profile, window, signal): Promise<AgentBidResult> => {
-    if (signal?.aborted) return { pass: true, score: 0 };
+  return async (profile, window, signal, limits = BID_LIMITS): Promise<AgentBidResult> => {
+    // The admitted round owns the only deadline, including context reads.
+    const stopped = (): AgentBidResult => ({
+      pass: true, score: 0, failure: signal?.reason instanceof DOMException && signal.reason.name === 'TimeoutError'
+        ? 'timeout' : 'cancelled',
+    });
+    if (signal?.aborted) return stopped();
     try {
+      if (!validBidLimits(limits)) throw Error('Invalid bid limits.');
       const recent = await readChatContext(path);
-      if (signal?.aborted) return { pass: true, score: 0 };
+      if (signal?.aborted) return stopped();
       const windowTurns = new Set(window.flatMap((entry) => (entry.turnId !== undefined ? [entry.turnId] : [])));
       const live = window.map((entry) => ({
         role: entry.sender.isHuman ? ('user' as const) : ('assistant' as const),
@@ -729,13 +802,10 @@ function bidChatAgent(path: string): NonNullable<Agents['bid']> {
         flushNonWindowBefore(recent.length);
       }
       const combined = merged.slice(-RECENT_WINDOW_SIZE);
-      const maxPromptBytes = profile.transport !== 'openai' && profile.input === 'argument'
-        ? MAX_ARGUMENT_PROMPT_BYTES
-        : undefined;
-      const assembled = bidPromptWithContext(combined, profile.id, maxPromptBytes);
+      const assembled = bidPromptWithContext(combined, profile.id, limits.maxPromptBytes);
       return await new Promise<AgentBidResult>((resolve) => {
         if (signal?.aborted) {
-          resolve({ pass: true, score: 0 });
+          resolve(stopped());
           return;
         }
         let child: ReturnType<typeof startAgent> | undefined;
@@ -747,25 +817,26 @@ function bidChatAgent(path: string): NonNullable<Agents['bid']> {
           resolve(result);
         };
         const onAbort = (): void => {
-          child?.dispose();
-          finish({ pass: true, score: 0 });
+          const diagnostic = child?.dispose();
+          finish(typeof diagnostic === 'string' ? { ...stopped(), error: diagnostic } : stopped());
         };
         signal?.addEventListener('abort', onAbort, { once: true });
         child = startAgent(profile, assembled, (event) => {
           if (event.type !== 'agent.ended') return;
           if (signal?.aborted) {
-            finish({ pass: true, score: 0 });
+            finish(stopped());
             return;
           }
           if (event.error !== undefined) {
-            finish({ pass: true, score: 0, error: event.error });
+            finish({ pass: true, score: 0, error: event.error, ...(event.invalid ? { failure: 'invalid' } : {}) });
             return;
           }
           finish(parsePreparedBid(event.response ?? '', profile.id));
-        });
+        }, undefined, limits);
+        if (signal?.aborted) child.dispose();
       });
     } catch (error) {
-      if (signal?.aborted) return { pass: true, score: 0 };
+      if (signal?.aborted) return stopped();
       return { pass: true, score: 0, error: error instanceof Error ? error.message : 'Bid request failed.' };
     }
   };

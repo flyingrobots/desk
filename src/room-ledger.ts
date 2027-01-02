@@ -1,4 +1,5 @@
 import type { ProjectState } from './project.js';
+import { type BidLimits, validBidLimits } from './agent-protocol.js';
 
 export interface HumanSubmission {
   readonly submissionId: string;
@@ -15,7 +16,7 @@ export interface HumanReference {
 // A ballot records the outcome, never private model reasoning or provider output.
 export type Ballot =
   | { id: string; status: 'bid'; score: number; penalty: number }
-  | { id: string; status: 'pass' | 'error' | 'timeout' | 'cancelled' };
+  | { id: string; status: 'pass' | 'error' | 'invalid' | 'timeout' | 'cancelled' };
 
 export interface Preparation {
   kind: 'prepare';
@@ -23,6 +24,8 @@ export interface Preparation {
   ids: readonly string[];
   epoch: number;
   deadlineMs: number;
+  // Historical preparations predate the structured provider budget.
+  limits?: BidLimits;
   threshold: number;
   penalties: readonly number[];
 }
@@ -93,6 +96,7 @@ export function describeRoom(fact: RoomFact): LedgerLine[] {
     const { id } = ballot;
     if (ballot.status === 'pass') return line(id + ' passed', 'muted');
     if (ballot.status === 'error') return line(id + ' · bid failed', 'error');
+    if (ballot.status === 'invalid') return line(id + ' · invalid prepared reply', 'warning');
     if (ballot.status === 'cancelled') return line(id + ' · another reply was ready', 'muted');
     if (ballot.status !== 'bid') return line(id + ' · bid timed out', 'warning');
     const score = ballot.penalty ? ballot.score + ' − ' + ballot.penalty : ballot.score;
@@ -168,6 +172,7 @@ export function admitPreparedFloor(history: readonly { room?: RoomRecord }[], ne
   if (fact.kind === 'prepare') {
     if (!fact.ids.length || new Set(fact.ids).size !== fact.ids.length || fact.penalties.length !== fact.ids.length
       || !Number.isSafeInteger(fact.epoch) || fact.deadlineMs !== 30_000
+      || (fact.limits !== undefined && !validBidLimits(fact.limits))
       || (prior?.fact.kind === 'prepare' && prior.fact.epoch >= fact.epoch)
       || (prior?.fact.kind === 'decision' && (prior.fact.preparationEpoch ?? -1) >= fact.epoch)) {
       throw Error('Invalid floor preparation.');
@@ -182,6 +187,11 @@ export function admitPreparedFloor(history: readonly { room?: RoomRecord }[], ne
     throw Error('Stale floor preparation.');
   }
   const eligible: string[] = [];
+  if (intent.limits) {
+    const expired = fact.elapsedMs === intent.deadlineMs;
+    if (!Number.isSafeInteger(fact.elapsedMs) || expired !== fact.ballots.some(b => b.status === 'timeout')
+      || (expired && fact.reason !== 'silence')) throw Error('Invalid preparation deadline outcome.');
+  }
   for (const [index, ballot] of fact.ballots.entries()) {
     if (intent.ids[index] !== ballot.id) throw Error('Wrong floor seat.');
     if (ballot.status !== 'bid') continue;
