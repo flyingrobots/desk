@@ -6,7 +6,7 @@ Use the existing WARP room for both input methods. **The session decides when th
 
 ## Where the kernel starts
 
-The experiment defines [HumanPost](../../../experiments/group-chat-graph-model/rust-kernel/src/evidence.rs#L63-L71) with a human author and text. [Admission](../../../experiments/group-chat-graph-model/rust-kernel/src/admission.rs#L1117-L1147) checks the actor and carries a submission ID. The [room entries](../../../experiments/group-chat-graph-model/rust-kernel/src/admission.rs#L1798-L1812) bind that ID to message identity, sequence, epoch and mentions. Reuse this path. The durable retry guarantees below are proposed requirements for the live binding.
+The promoted room kernel defines [HumanPost](../../../rust/chat-kernel/src/evidence.rs#L63-L71) with a human author and text. [Admission](../../../rust/chat-kernel/src/admission.rs#L1117-L1147) checks the actor and carries a submission ID. The [room entries](../../../rust/chat-kernel/src/admission.rs#L1743-L1804) bind that ID to message identity, sequence, epoch and mentions. Reuse this path. The durable retry guarantees below are proposed requirements for the live binding.
 
 The [draft pilot](../../../experiments/echo-draft/src/lib.rs#L101-L104) dispatches to a local prompt queue. The [live room](../../../src/desk-app.ts) waits for a verified human post before an agent can prepare or answer. [The recorder](../../../src/node-agents.ts) commits the normalized text, mentions, target and submission ID as a `human:local` activity in the Echo project. Several messages can share a conversational turn. Each submission has a distinct ID. If the acknowledgement is lost, the recorder checks the published post by that ID and verifies its contents before returning the turn. The `desk.human-post.v1` rule binds preparation and the floor decision to the latest verified submission and commit in that session and turn. Desk checks this reference again before calling a provider. Legacy history remains readable without granting permission to speak.
 
@@ -17,6 +17,8 @@ A diagnostic log failure cannot undo the post. When a recovered post needs a con
 To exercise this boundary with the local Echo build, run `npm run build:ui` followed by `node --test --test-timeout=30000 test/floor-modes.test.mjs test/room-ledger.test.mjs`. The [live room tests](../../../test/floor-modes.test.mjs) check commit order against controlled providers and reopen the project in a fresh process without `chat.jsonl`. On “Could not save or verify message”, press Enter on the unchanged restored draft to retry the same submission. Editing starts a distinct submission. A late refusal leaves newer drafts and project comments alone. Ctrl+X stops pending admission even during dictation. A workspace without agent profiles keeps the editor preview out of shared chat history. The proof covers the human post only. Full transcript recovery, room scheduling and continuous voice admission remain separate work.
 
 ## Submission boundary
+
+The [Chat milestone](chat-first.md) specifies that Chat starts with explicit send. Enter submits and Shift+Enter inserts a newline. A pause leaves the draft intact. Apply the typing timer below only when the graph records that the user enabled auto-send.
 
 **Confirmed defaults in prototype `3541163`.** Send typed chat after **2 seconds** without an edit. Send voice after **500 ms** of silence and a final transcript. **Enter** sends immediately. Each edit restarts the typing timer. Voice never waits for the typing timer.
 
@@ -45,7 +47,7 @@ A draft edit creates a basis before any send trigger. The diagram's top-left arr
 | [Session](session-lifecycle.md) | Capture grant, attempt and utterance IDs, endpoint policy, clock observations, playback fence, submission intent and delivery status. |
 | [Room](../../../audit/warp-chat.md) | Registered participant, accepted message, turn lineage, mentions, floor epoch, bids, leases and interruption dispositions. |
 
-1. **Freeze one source.** Enter and the two-second typing deadline compete to consume the same draft revision. The first valid rewrite creates a submission ID and immutable content reference. A later event for that revision returns the existing disposition. Equal words deliberately sent on a later revision form a new turn.
+1. **Freeze one source.** Enter consumes the selected draft revision. When auto-send is enabled, the typing deadline competes for that same revision. The first valid rewrite creates a submission ID and immutable content reference. A later event for that revision returns the existing disposition. Equal words deliberately sent on a later revision form a new turn.
 2. **Bind the request.** Persist session, room, actor, source kind, draft revision or utterance ID, accepted text reference, digest, policy version and submission ID. The adapter maps this intent into the room envelope. Voice and typed messages use identical mention and floor rules. Dictated slash commands require explicit review before tool routing.
 3. **Commit once.** The room checks the submission ID and bound content before applying a new post. An identical retry returns the existing receipt. A changed payload under the same ID is a conflict. A durable accepted turn survives even if all agents pass.
 4. **Acknowledge by receipt.** Close the editing layer on send but keep its content recoverable. Clear only the matching source after verified room acceptance. Preserve newer edits. On refusal restore the rejected text for review. On timeout query the room by submission ID before retrying. Never allocate a second ID merely because an acknowledgment was lost.
@@ -127,6 +129,24 @@ Use the [external effects contract](external-effects.md). The send decision alwa
 | Accepted send | Internal decision consuming one source and producing a submission ID | Room transfer returns message ID, epoch, receipt or refusal. Only a subsequent bid slot or award can cause a provider call |
 
 Rewind before send restores the editable revision, timer and permissions at that point. A recorded wake can trigger the same logical send offline. No provider, device or live timer runs. Editing on a fork invalidates the old wake and any dependent transcript insertion or provider response. On live activation require a new edit or explicit send before releasing an inherited draft.
+
+## First live check
+
+[PR #176](https://github.com/flyingrobots/desk/pull/176) closed [#113](https://github.com/flyingrobots/desk/issues/113). The [all-pass and direct tests](../../../test/floor-modes.test.mjs#L1663) exercise the real [recorder](../../../src/node-agents.ts#L795-L840) and [submission path](../../../src/desk-app.ts#L842-L904) with a disposable Echo project and controlled agents. Rerun the [prepared reply checks](../../../test/room-ledger.test.mjs#L213) alongside them. Use the following checks when changing the room contract.
+
+| Exercise | Evidence to keep |
+| --- | --- |
+| Hold the human post commit, then let every agent pass | Count zero provider calls before verified acceptance. Read one Echo message with the submitted text, submission ID, turn ID and tick. |
+| Reopen the all-pass project in a fresh process without `chat.jsonl` | Recover exactly one copy of that human post from Echo with zero live effects. |
+| Address one agent directly | Verify the matching human receipt precedes the first invocation, even when no bidding takes place. |
+| Admit one prepared answer | The answer refers to the original turn. One human message and one public answer appear. No second request goes to the winner. |
+| Refuse a second post or fail its verification | Keep the refusal visible. Count zero provider starts. The first post’s receipt cannot authorize the second. |
+| Lose the acknowledgement of an accepted post | Read the post by submission ID before retrying. Repeating that submission must leave exactly one human post. A conversational turn ID alone cannot establish acceptance. |
+| Stop while admission is pending | A late receipt can establish that the post exists. It cannot revive a cancelled attempt or change the next turn. Keep the next draft intact. |
+
+For #113, include the all-pass tick and the reopened post in the pull request and run `npm test`. [#114](https://github.com/flyingrobots/desk/issues/114) restores the full transcript, including replies and passes, and checks search after restart.
+
+[#179](https://github.com/flyingrobots/desk/issues/179) joins the draft revision receipt from #108 to the room post after #178 binds the room. Deliver the same submission twice across a lost acknowledgement and verify the same receipt. Reject a changed payload under that ID. Clear only the matching draft revision and preserve newer edits.
 
 ## Acceptance and rollout
 

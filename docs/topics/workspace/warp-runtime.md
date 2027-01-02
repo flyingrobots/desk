@@ -31,35 +31,35 @@ Use the session command and attempt schema throughout. Names here describe propo
 
 | Boundary | Values and authority |
 | --- | --- |
-| External input | Bidder identity, seat, request ID, [score in integer tenths](../../../experiments/group-chat-graph-model/rust-kernel/src/admission.rs) up to 100 or pass, hand priority, arrival order, deadline sample and errors. A committed human message is an internal trigger. |
-| Live effect and result | Only a committed slot requests a bid. Send the bounded context, allowed response shape and cutoff. Capture response, timeout or cancellation against the slot. Award and transfer are graph rewrites. |
+| External input | Bidder identity, seat, request ID, prepared text or its authorized reference, [score in integer tenths](../../../rust/chat-kernel/src/admission.rs) up to 100 or pass, hand priority, arrival order, deadline sample and errors. A committed human message is an internal trigger. |
+| Live effect and result | Only a committed slot requests preparation. Send the bounded context, response shape and cutoff. Capture the outcome for each slot. Award and transfer are graph rewrites. |
 | Replay and rewind | Restore eligible seats and grants, replay bid values and recompute the winner. A changed context requires new bid evidence. An old award cannot start a live call. |
 
-Extend the [room kernel](../../../audit/warp-chat.md) with a versioned floor policy. A round links its triggering message, room epoch, eligible seat snapshot, ordered direct requests, bid slots and deadline. A single current floor edge points to a lease with holder, generation and cause. A bid slot permits a bid or pass. The same model call may also propose private work under the Kitten’s participation grant. Admit these separately so an expired bid cannot reopen a round and a pass cannot erase a pending read.
+Extend the [room kernel](../../../audit/warp-chat.md) with a versioned floor policy. A round links its triggering message, room epoch, eligible seat snapshot, ordered direct requests, bid slots and deadline. A single current floor edge points to a lease with holder, generation and cause. A preparation slot permits a complete proposed reply or a pass. The same model call may also propose private work under the Kitten’s participation grant. Admit these separately so an expired bid cannot reopen a round and a pass cannot erase a pending read.
 
 ```mermaid
 stateDiagram-v2
     Idle --> Bidding : ordinary turn
     Idle --> Awarded : eligible direct request
     Bidding --> Awarded : resolve winner
-    Bidding --> Idle : all pass
-    Awarded --> Speaking : begin generation
+    Bidding --> Idle : no eligible answer
+    Awarded --> Speaking : present reply or begin direct generation
     Speaking --> Yielding : grant interruption
     Yielding --> Awarded : transfer lease
     Speaking --> Idle : release
     Speaking --> Idle : human preempts
 ```
 
-1. Start on an accepted human post, including a final voice turn. Use zero human debounce and jitter, a 1 s bid cap and a 400 ms automatic follow-up delay. These are the proposed live overrides for the [slower kernel defaults](../../../experiments/group-chat-graph-model/rust-kernel/src/policy.rs). Composer idle time is separate.
-2. Serve eligible direct requests in mention order, once per seat. Report unavailable targets. Otherwise open parallel slots. Resolve when all finish or time expires. Treat missing and invalid bids as passes. Proposed tie rule uses highest valid score, then stable seat order. All-pass returns to idle. Bound automatic handoffs by the recorded bot-turn ceiling. Only a new human turn resets it.
+1. Start on an accepted human post, including final voice input. Keep composer timing separate. Record the policy version, threshold, penalties, deadline and arrival order. The [live prototype](kitten-turns.md#live-prototype) allows up to 30 seconds for preparation and closes as soon as an answer qualifies. Preserve the [kernel defaults](../../../rust/chat-kernel/src/policy.rs) for historical traces.
+2. For [Chat](chat-first.md), serve eligible direct requests in mention order, once per seat. Report unavailable targets. Otherwise open parallel preparation slots and award the first qualifying answer in admitted order. Commit the answer and award together. Cancel pending preparations. Preserve pass, timeout, failure and cancellation separately. Never publish a losing draft or launch a second call to generate the winner’s text. Return control to the human after one open reply or when the round closes without a winner. Bound any automatic handoffs in other presets by the recorded bot-turn ceiling.
 3. A listener can attach a reaction or a time-limited request to interrupt the current lease. Reactions grant no speech. Rank eligible requests by policy priority then seat order. At a permitted sentence boundary, fence the holder and pause playback. Require confirmed pause or stop before transferring audible output. Expire competing hands on transfer. A confirmed human takeover immediately revokes both claims.
 4. Preserve interrupted content and the verified position. After an interjection, the prior speaker needs a fresh award to continue. A reversible listening pause can resume the original attempt only while its lease remains valid. On uncertain pause keep new speech queued and offer text.
 
-**Proof.** Permute bid arrivals, tie two listeners and race the winning hand against human input. Headless and terminal runs must agree on the award for the same admitted evidence. A losing slot cannot launch a reply.
+**Proof.** Permute bid arrivals, tie two listeners and race the winning hand against human input. Headless and terminal runs must agree on the award for the same admitted evidence. A losing slot cannot publish. Timeout alone never authorizes generation.
 
 ### Floor inspector and rewind
 
-**Required for the workspace.** Open the same inspector from [Backstage in Chat](kitten-turns.md#backstage-inside-chat) or History. A pinned line resolves its own award. Rewind seeks the preceding contested award on this branch. Resolve the immutable cut, round, observed bids, scores, penalties, eligibility, winner and lease. Inspect each Kitten’s authorized [reading and silent actions](kitten-turns.md). Label missing evidence. A bid can explain why a Kitten asked to speak. It cannot reveal an answer that was never generated. Offer **Fork before award** and a fresh direct request. Keep the parent intact and the child offline until explicit activation with current authority.
+**Required for the workspace.** Open the same inspector from [Backstage in Chat](kitten-turns.md#backstage-inside-chat) or History. A pinned line resolves its own award. Rewind seeks the preceding contested award on this branch. Resolve the immutable cut, round, observed bids, scores, penalties, eligibility, winner and lease. Inspect each Kitten’s authorized [reading and silent actions](kitten-turns.md). Label missing evidence. A bid can explain why a Kitten asked to speak. Keep losing drafts private even when a bid’s score is visible. Offer **Fork before award** and a fresh direct request. Keep the parent intact and the child offline until explicit activation with current authority.
 
 Use the [browser experiment](../../../experiments/group-chat-graph-model/README.md#rewind-a-floor-decision) to audition the transition independently. In Desk, a verified seek supplies both endpoint IDs for the visual effect. Sweep scan lines over the graph, split color edges briefly and settle on the evidence. Respect reduced motion and instant mode. Frames cannot choose an award or advance logical time.
 
@@ -271,7 +271,7 @@ stateDiagram-v2
 
 | Owner | Deadline and invalidation |
 | --- | --- |
-| Composer | 2 s since last accepted edit. Enter submits immediately. Escape, replacement or successful submission invalidates the timer. |
+| Composer | Enter submits immediately. By default a pause leaves the draft intact. Only when the graph records auto-send enabled does a qualifying edit arm a 2 s deadline. Escape, replacement, disabling auto-send or successful submission invalidates it. |
 | Utterance | 500 ms after speech ends. Renewed speech replaces the segment deadline. |
 | Room | Bid cap, follow-up and hand expiry belong to a round or lease. A new human turn fences old work. |
 | Attempt | Startup, stream gap, tool and stop deadlines belong to one attempt. A timeout cannot prove an external process stopped. |

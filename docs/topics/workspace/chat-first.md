@@ -1,6 +1,8 @@
 # Chat as the default workspace
 
-**Delivery plan · proposed behavior.** Start here for the next Desk UI work. The [current workspace](README.md) still opens Cosmos. Extend the [UI graph](ui-state-machine.md) and [conversation history](conversation-history.md) together.
+**Accepted milestone · 2027-01-02.** Keep the title screen. Make a quiet, text-first group chat the next default workspace. Start with [#113](https://github.com/flyingrobots/desk/issues/113). A message you send must survive even when nobody answers.
+
+The [current workspace](README.md) still opens Cosmos. Build live Chat behind an opt-in preset until [CHAT-01 through CHAT-04](#delivery-order) pass together in Rune and Bijou. Keep the shared [UI graph](ui-state-machine.md), [conversation history](conversation-history.md) and [fresh model calls](kitten-turns.md#live-prototype). Speech and the animated scenes remain optional. WARP Drive and CHAT-05 can proceed separately.
 
 ## Try the read-only prototype
 
@@ -13,6 +15,18 @@ Use Left and Right to seek through WARP history and F4 to flip between cells and
 The three slices follow roster order clockwise from the top. A filled slice marks the author of the latest published message. The center lights for a human message and never opens the microphone. A thin rim in Rune or denser shading in Bijou marks the agent who holds the floor. These are replay cues. They do not measure audio.
 
 From cut 19, press Right three times for Local, five more for Codex and another five for Agy. Go backwards to retrace the sequence. Click a slice to flash it and shift that agent’s portrait without changing the room. The graphite finish and illuminated arcs take inspiration from [Paul Buffa’s chart](https://observablehq.com/@pstuffa/neumorphism-pie-chart).
+
+## One live conversation
+
+Connect the [thread block](../../../src/ui/chat-thread.ts) to the live room. Start with the parts of CHAT-01 through CHAT-03 needed for one complete exchange. Use the same WARP message IDs for live display, scrollback and replay. Keep the JSONL log out of the rendering path. Rune and Bijou should show the same conversation.
+
+1. **Write.** Focus the composer on entry. Show the intended recipients before sending. Enter sends once, Shift+Enter inserts a newline and a pause leaves the draft alone. Keep dictation available. Leave music, speech, the dial and animated portraits off by default in Chat.
+2. **Read.** Show the committed human message immediately. Under it, show one quiet line of confirmed activity. Replace it with the answer or a specific outcome. Put scores, timing and cancellation details behind **Activity**. Keep Stop and the next draft usable throughout.
+3. **Know whose turn it is.** For ordinary room questions, publish one qualifying [prepared answer](kitten-turns.md#live-prototype) and return control to the human. A direct mention addresses only that person. An explicit request for several people gives each a separate opportunity to answer. A fast reply must never erase another requested turn. Quiet mode should suppress unsolicited follow-ups and interjections.
+
+**Acceptance exercise.** Send one message, “@grok @codex please check this change”, while Local is stalled. Verify both recipients before sending. Let Grok finish first and start typing a follow-up. Codex must still answer or show a specific outcome. Neither reply may steal focus, move a reader away from earlier messages or erase the draft. Stop a pending attempt and deliver its result late. Reopen the conversation and verify the same messages in the same order, with no duplicate model or audio effects.
+
+Measure send to visible human message, first confirmed activity and first readable answer separately. Check a failed provider and an all-pass round as well. Promote Chat to the default only after the entry checks below pass.
 
 ## First minute
 
@@ -27,12 +41,12 @@ Enter the room and type immediately. See who is present, who answered and why so
  Grok     The second write can finish after the worker exits.
           ▸ 2 files inspected · 1 failed test         [Changes]
 
-          ▸ Grok won the floor · Codex passed · Local warming
+          ▸ Activity · Codex unavailable
  ──────────────────────────────────────────────────────────────
  [＋]  Message the room…                         [Mic] [Send]
 ```
 
-This example shows two explicit recipients. Expanding the floor line reveals the bid, pass and award in tick order. Selecting a pass shows its recorded reason or “No reason supplied”. A timeout, an unavailable model and a pass have different labels. The agent’s name opens its inspector. A private conversation requires a separate, visibly addressed thread and scoped read permissions.
+This example shows two explicit recipients. Expanding **Activity** shows what happened to each request in tick order. A timeout, an unavailable model and a pass have different labels. Selecting a pass shows its recorded reason or “No reason supplied”. The agent’s name opens its inspector. A private conversation requires a separate, visibly addressed thread and scoped read permissions.
 
 Use one centered reading column. On wide windows the activity drawer docks beside it. In narrow windows the drawer overlays the thread and restores focus on close. Leave the composer and Stop reachable during a reply. A long answer wraps naturally without a fixed-height card or a second click to read it.
 
@@ -84,6 +98,16 @@ Reviewed all 21 [AI Elements patterns](https://ui.shadcn.com/docs/ai-elements) i
 The [block contract](../../../src/blocks/view.ts) and [Rune adapter](../../../packages/bijou-rune/src/blocks.rs) already cover labels, buttons, panels, inputs and meters. An input role currently paints a container. Keep composition and cursor ownership in the shared editor. Rune Kit exports Collapsible, ListRow and FileTree, but the adapter needs explicit lowering and action bindings before Desk can use them directly. Both Rust manifests disable Kit defaults. Measure the cost of optional Markdown, terminal and timeline features before enabling them. Start with shared text runs and existing controls.
 
 ## Delivery order
+
+The [Taskalisk delivery plan](../../../audit/live-chat-plan.md) covers CHAT-01 through CHAT-04. Its [issue packet](../../../audit/live-chat-issues.md) includes the seven structured-turn tasks R01 through R07 and the live protocol check C23. [Milestone #177](https://github.com/flyingrobots/desk/issues/177) includes the [sequencing edges](../../../audit/live-chat-plan.md#intentional-order). The live room stays opt-in at [#200](https://github.com/flyingrobots/desk/issues/200) until [#207](https://github.com/flyingrobots/desk/issues/207) passes.
+
+1. **Keep the message** ([#113](https://github.com/flyingrobots/desk/issues/113)). Prove [one committed human post before preparation](prompt-submission.md#first-live-check) through the live entry point. In parallel, [#108](https://github.com/flyingrobots/desk/issues/108) proves the draft receipt. [#179](https://github.com/flyingrobots/desk/issues/179) correlates the two after #108 and [#178](https://github.com/flyingrobots/desk/issues/178) land.
+2. **Confirm the room contract** ([#208](https://github.com/flyingrobots/desk/issues/208)). Compare the integrated #113 receipt with the [landed #26 audit](../../../audit/warp-chat.md), the promoted kernel and prepared replies. Record who can commit a post, offer an answer, grant the floor and cancel an attempt.
+3. **Explain who speaks** ([#115](https://github.com/flyingrobots/desk/issues/115), after [#208](https://github.com/flyingrobots/desk/issues/208) and [#41](https://github.com/flyingrobots/desk/issues/41)). Validate structured replies in [#21](https://github.com/flyingrobots/desk/issues/21) before setting the provider bounds in [#41](https://github.com/flyingrobots/desk/issues/41). Use those bounds for the floor. Replay ordered proposals, explicit invitations and cancellations. Each requested recipient gets a visible outcome. A prepared winner needs no second inference.
+4. **Reopen the conversation** ([#114](https://github.com/flyingrobots/desk/issues/114), after [#208](https://github.com/flyingrobots/desk/issues/208), [#115](https://github.com/flyingrobots/desk/issues/115) and [#107](https://github.com/flyingrobots/desk/issues/107)). Settle the floor vocabulary in #115 first. Recover the transcript, search results and authorized context from Echo alone. Start the recovery prerequisites [#79](https://github.com/flyingrobots/desk/issues/79) and [#106](https://github.com/flyingrobots/desk/issues/106) independently of the floor work.
+5. **Make Chat the default.** Exercise the four cards below on the same live room. Verify focus, scroll position and draft recovery across renderer changes. Resume without generating replies or playing audio again.
+
+### Workspace checks
 
 - [ ] **CHAT-01 · Room projection.** Map a verified room cut into ordered turns, roster and floor facts. Test two bidders, one pass, timeout, interruption and late completion. Compare headless and rendered IDs. The [current reader](../../../src/node-chat.ts) reverses JSONL records for browsing. Keep that browser for inspection and remove its authority over the live transcript.
 - [ ] **CHAT-02 · Read and reply.** Compose Thread, Turn and Composer in [the workspace](../../../src/desk-app.ts). Test an empty room, multiline paste, wide glyphs, long code, scrollback during streaming and one submission per Enter. Check both faces at 80×24 and a maximized window.
