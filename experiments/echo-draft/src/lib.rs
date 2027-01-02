@@ -1,6 +1,8 @@
 //! Opt-in Desk adapter around Echo's pinned trusted text host.
 #![forbid(unsafe_code)]
 
+mod inspection;
+
 use std::cell::Cell;
 
 use warp_wasm::trusted_edit_host::{Basis, EditSession, MAX_TEXT_BYTES, Refusal, View};
@@ -55,6 +57,25 @@ pub struct PilotDraft {
     attempts: u32,
     local_draft: Option<LocalDraft>,
     stopped: bool,
+    // A successful commit can lose its host acknowledgement. Retain the
+    // preimage for inspection without accepting source text from the host.
+    inspection_source: Option<View>,
+}
+
+/// Read-only capability for one frozen source. It has no draft or room write port.
+#[wasm_bindgen]
+pub struct PilotInspection(inspection::Inspection);
+
+#[wasm_bindgen]
+impl PilotInspection {
+    /// Admit an inspection command and return its verified projection.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the inspection graph cannot verify the transition.
+    pub fn inspect(&mut self, command: &str) -> Result<Option<String>, JsError> {
+        self.0.inspect(command).map_err(js_error)
+    }
 }
 
 fn js_error(error: impl std::fmt::Display) -> JsError {
@@ -90,7 +111,31 @@ impl PilotDraft {
             attempts: 0,
             local_draft: None,
             stopped: false,
+            inspection_source: None,
         })
+    }
+
+    /// Open an independent inspection graph at a verified draft cut.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unreadable source atoms or graph initialization failure.
+    #[wasm_bindgen(js_name = openInspection)]
+    pub fn open_inspection(&self, basis: &str) -> Result<Option<PilotInspection>, JsError> {
+        let current;
+        let source = match &self.inspection_source {
+            Some(view) if self.basis_token(&view.basis) == basis => view,
+            _ => {
+                current = read_complete(&self.session)?;
+                if self.basis_token(&current.basis) != basis {
+                    return Ok(None);
+                }
+                &current
+            }
+        };
+        let graph =
+            inspection::Inspection::new(basis, draft_text(&source.text)?).map_err(js_error)?;
+        Ok(Some(PilotInspection(graph)))
     }
 
     #[wasm_bindgen(js_name = submitPrompt)]
@@ -269,10 +314,11 @@ impl PilotDraft {
     fn commit(&mut self, current: View, atom: &str) -> Result<PilotReading, JsError> {
         self.attempts += 1;
 
-        let commit = match self
+        let proposal = self
             .session
-            .propose(&current.basis, 0, current.total_len, atom)
-        {
+            .propose(&current.basis, 0, current.total_len, atom);
+        self.inspection_source = Some(current);
+        let commit = match proposal {
             Ok(commit) => commit,
             Err(error) => {
                 if matches!(&error, Refusal::Echo(_)) {

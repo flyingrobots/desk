@@ -1,4 +1,4 @@
-import { openInspection } from './draft-inspection.js';
+import { openInspection, type PilotInspection } from './draft-inspection.js';
 import { createEventBus } from '@flyingrobots/bijou-tui';
 import type { DeskEngine, DraftChanged } from './desk-engine.js';
 import { DeskEchoTickSchema } from './generated/cli/cli.zod.js';
@@ -17,6 +17,7 @@ interface PilotReading {
 }
 
 interface PilotDraft {
+  openInspection(basis: string): PilotInspection | undefined;
   read(): PilotReading;
   replace(basis: string, text: string): PilotReading;
   tickArtifact(index: number): unknown;
@@ -76,10 +77,12 @@ export function openEchoDraftEngine(
   return {
     get unavailable() { return stopped; },
     inspect(command) {
-      if (!stopped || publishing || disposed || command.source !== latest.basis) return;
-      // Never restore the failed writer. Only inspection metadata goes to
-      // this session-local view, with no external receipt sink or effects.
-      inspection ??= openInspection(latest, openEchoDraftEngine(module, 'normal', undefined, true));
+      if (!stopped || publishing || disposed || !latest.basis) return;
+      if (!inspection) {
+        const view = pilot.openInspection(latest.basis);
+        if (!view) return;
+        inspection = openInspection(view);
+      }
       return inspection.move(command);
     },
     dispatch(command) {
@@ -188,6 +191,7 @@ function hasPilotDraft(module: unknown): module is { PilotDraft: new () => Pilot
     && 'read' in prototype && typeof prototype.read === 'function'
     && 'replace' in prototype && typeof prototype.replace === 'function'
     && 'tickArtifact' in prototype && typeof prototype.tickArtifact === 'function'
+    && 'openInspection' in prototype && typeof prototype.openInspection === 'function'
     && 'submitPrompt' in prototype && typeof prototype.submitPrompt === 'function'
     && 'free' in prototype && typeof prototype.free === 'function';
 }

@@ -11,7 +11,7 @@ import test from 'node:test';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from '../../dist/desk-app.js';
-import { openInspection, inspectPosition } from '../../dist/draft-inspection.js';
+import { openInspection } from '../../dist/draft-inspection.js';
 import { openEchoDraftEngine } from '../../dist/echo-draft-engine.js';
 
 const directory = new URL('../../target/desk-echo/', import.meta.url);
@@ -22,6 +22,8 @@ test('the pilot Wasm binary excludes trusted control exports', () => {
   const exports = WebAssembly.Module.exports(new WebAssembly.Module(binary)).map(({ name }) => name);
   assert.deepEqual(Object.keys(bindings), ['PilotDraft']);
   assert.ok(exports.includes('pilotdraft_replace'));
+  assert.ok(exports.includes('pilotdraft_openInspection'));
+  assert.ok(exports.includes('pilotinspection_inspect'));
   assert.ok(!exports.includes('dispatch_control_intent_trusted'));
   assert.ok(!exports.includes('witness_committing_tick'));
   assert.ok(!exports.includes('edit_propose'));
@@ -482,24 +484,85 @@ for (const [where, keys, expected, reject] of [
   });
 }
 
-test('inspection respects emoji boundaries and CRLF', () => {
+test('the pilot owns inspection admission and does not accept a caller-selected position', t => {
+  const draft = new bindings.PilotDraft();
+  const initial = draft.read();
+  const posted = draft.replace(initial.basis, 'x👩‍💻y');
+  const submission = draft.submitPrompt(posted.basis, posted.text, true);
+  t.after(() => { initial.free(); posted.free(); submission.free(); draft.free(); });
+  assert.equal(draft.openInspection('foreign'), undefined);
+  const view = draft.openInspection(posted.basis);
+  t.after(() => view.free());
+  const request = { type: 'draft.inspect', source: posted.basis, from: 3, key: 'left' };
+  const move = input => view.inspect(JSON.stringify(input));
+  assert.equal(move({ ...request, cursor: 7 }), undefined);
+  assert.equal(move({ ...request, previous: null }), undefined);
+  assert.equal(move({ ...request, actor: 'agent' }), undefined);
+  assert.equal(view.inspect('{'), undefined);
+  assert.equal(view.inspect(' '.repeat(4097)), undefined);
+  assert.equal(move({ ...request, source: initial.basis }), undefined);
+  assert.equal(move({ ...request, key: 'delete' }), undefined);
+  const first = JSON.parse(move(request));
+  assert.equal(first.cursor, 1);
+  assert.match(first.commitId, /^[0-9a-f]{64}$/u);
+  const next = { ...request, from: 1, previous: first.commitId, key: 'right' };
+  assert.equal(move(request), undefined);
+  assert.equal(move({ ...next, previous: '0'.repeat(64) }), undefined);
+  assert.equal(move({ ...next, from: 0 }), undefined);
+  assert.equal(move({ ...next, cursor: 0 }), undefined);
+  const second = JSON.parse(move(next));
+  assert.equal(second.cursor, 6);
+  assert.equal(second.previous, first.commitId);
+  assert.notEqual(second.commitId, first.commitId);
+  assert.equal(move(next), undefined);
+  const latest = draft.read();
+  t.after(() => latest.free());
+  assert.equal(latest.basis, submission.basis);
+  assert.equal(latest.text, '');
+  assert.equal(draft.tickArtifact(2), undefined);
+});
+
+function capturePilot() {
+  let pilot;
+  return {
+    get pilot() { return pilot; },
+    PilotDraft: class extends bindings.PilotDraft {
+      constructor() { super(); pilot = this; }
+    },
+  };
+}
+
+function firstPosition(pilot, source, from, key) {
+  const view = openInspection(pilot.openInspection(source));
+  try {
+    return view.move({ type: 'draft.inspect', source, from, key })?.cursor;
+  } finally {
+    view.dispose();
+  }
+}
+
+test('inspection respects emoji boundaries and CRLF', t => {
   const text = '🌱\r\nx';
-  assert.equal(inspectPosition(text, 0, 'end'), 2);
-  assert.equal(inspectPosition(text, 2, 'right'), 4);
-  assert.equal(inspectPosition(text, 3, 'left'), undefined);
-  assert.equal(inspectPosition(text, 1, 'home'), undefined);
-  assert.equal(inspectPosition(text, 1, 'home', true), undefined);
-  assert.equal(inspectPosition(text, 5, 'home'), 4);
-  assert.equal(inspectPosition(text, 3, 'home', true), 0);
-  assert.equal(inspectPosition(text, 3, 'end', true), 2);
-  assert.equal(inspectPosition(text, 3, 'left', true), 2);
-  assert.equal(inspectPosition(text, 3, 'right', true), 4);
-  assert.equal(inspectPosition(text, text.length + 1, 'right', true), undefined);
+  const pilot = new bindings.PilotDraft();
+  const initial = pilot.read();
+  const source = pilot.replace(initial.basis, text);
+  t.after(() => { initial.free(); source.free(); pilot.free(); });
+  const first = (from, key) => firstPosition(pilot, source.basis, from, key);
+  assert.equal(first(0, 'end'), 2);
+  assert.equal(first(2, 'right'), 4);
+  assert.equal(first(1, 'home'), undefined);
+  assert.equal(first(5, 'home'), 4);
+  assert.equal(first(3, 'home'), 0);
+  assert.equal(first(3, 'end'), 2);
+  assert.equal(first(3, 'left'), 2);
+  assert.equal(first(3, 'right'), 4);
+  assert.equal(first(text.length + 1, 'right'), undefined);
 });
 
 test('read-only recovery can scroll through a long draft without editing', async t => {
   let ticks = 0;
-  const engine = openEchoDraftEngine(bindings, 'normal', () => {
+  const module = capturePilot();
+  const engine = openEchoDraftEngine(module, 'normal', () => {
     if (++ticks === 2) throw Error('receipt unavailable');
   });
   const ctx = initDefaultContext();
@@ -518,8 +581,6 @@ test('read-only recovery can scroll through a long draft without editing', async
   assert.match(frame(), /Echo unavailable/u);
   assert.doesNotMatch(frame(), /prefix/u);
   const { cursor, basis } = runtime.model;
-  let source;
-  engine.subscribeToDraft(event => { source = event; }).dispose();
   const trace = [];
   const move = async (key, expected) => {
     const previous = runtime.model.inspection?.commitId;
@@ -546,7 +607,7 @@ test('read-only recovery can scroll through a long draft without editing', async
   assert.equal(runtime.model.inspection.previous, last.commitId);
   assert.equal(trace.length, 43);
   // Replay the same observed keys offline against the original confirmed cut.
-  const replay = openInspection(source, openEchoDraftEngine(bindings, 'normal', undefined, true));
+  const replay = openInspection(module.pilot.openInspection(basis));
   t.after(() => replay.dispose());
   for (const { cursor: expected, commitId, ...input } of trace) {
     assert.deepEqual(replay.move(input), { ...input, cursor: expected, commitId });
@@ -563,7 +624,8 @@ test('read-only recovery can scroll through a long draft without editing', async
 for (const [first, second] of [['🇺', '🇸'], ['a', '\u0301']]) {
   test('inspection can leave a cursor inside a newly combined grapheme ' + first + second, async t => {
     let ticks = 0;
-    const engine = openEchoDraftEngine(bindings, 'normal', () => {
+    const module = capturePilot();
+    const engine = openEchoDraftEngine(module, 'normal', () => {
       if (++ticks === 3) throw Error('receipt unavailable');
     });
     const ctx = initDefaultContext();
@@ -587,7 +649,7 @@ for (const [first, second] of [['🇺', '🇸'], ['a', '\u0301']]) {
     assert.equal(original, prefix.length + first.length);
     const text = runtime.model.text;
     for (const [key, target] of [['left', prefix.length], ['right', text.length], ['home', prefix.length], ['end', text.length]]) {
-      assert.equal(inspectPosition(text, original, key, true), target);
+      assert.equal(firstPosition(module.pilot, basis, original, key), target);
     }
     await runtime.press('\x1b[D');
     const firstStep = runtime.model.inspection;
@@ -598,9 +660,7 @@ for (const [first, second] of [['🇺', '🇸'], ['a', '\u0301']]) {
     await runtime.pulse(1);
     const rows = Array.from({ length: 24 }, (_, y) => runtime.frame.getRow(y).map(c => c.char).join(''));
     assert.match(rows.join('\n'), /prefix/u);
-    let source;
-    engine.subscribeToDraft(event => { source = event; }).dispose();
-    const replay = openInspection(source, openEchoDraftEngine(bindings));
+    const replay = openInspection(module.pilot.openInspection(basis));
     t.after(() => replay.dispose());
     assert.deepEqual(replay.move({ type: 'draft.inspect', source: basis, from: original, key: 'left' }), firstStep);
     assert.equal(runtime.model.cursor, original);
