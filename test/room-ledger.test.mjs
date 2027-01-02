@@ -139,9 +139,9 @@ test('overlapping sessions append to one Echo lineage and replay without a provi
   assert.deepEqual(ticks, state.ticks.map(t => t.commitId));
   assert.equal(ticks.length, new Set(ticks).size);
   const facts = state.activity.map(row => row.room).filter(Boolean);
-  assert.notEqual(facts[0].session, facts[1].session);
+  assert.notEqual(facts.find(r => r.fact.kind === 'roster').session, facts.find(r => r.fact.kind === 'interrupted').session);
   assert.ok(facts.every(r => Number.isSafeInteger(r.recordedAtMs)));
-  assert.deepEqual(facts.filter(r => r.turn === turn).map(r => r.fact.kind), ['decision', 'reply']);
+  assert.deepEqual(facts.filter(r => r.turn === turn).map(r => r.fact.kind), ['human', 'decision', 'reply']);
   assert.ok(state.activity.some(row => row.text.includes('Invoked')));
   assert.ok(!state.activity.some(row => row.text.includes('Joined ')));
   const chat = (await readFile(env.DESK_CHAT_LOG, 'utf8')).trim().split('\n').map(JSON.parse);

@@ -1,3 +1,4 @@
+import { fakeTurnRecorder } from './turn-recorder.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { plainSpeech, splitAgentReply } from '../dist/agent-reply.js';
@@ -229,6 +230,7 @@ test('Ctrl+X aborts speech and cancels pending debounced or typing turns', async
   };
   const agents = {
     profiles: ['codex', 'agy'].map((id) => ({ id, command: id, args: [], input: 'stdin' })),
+    recordUserTurn: fakeTurnRecorder(),
     defaultAgent: 'codex',
     start(_profile, _prompt, emit) {
       starts += 1;

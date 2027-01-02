@@ -78,6 +78,7 @@ type FloorEvent =
   | { readonly type: 'floor.bid.failures'; readonly epoch: number; readonly failures: readonly { readonly id: string; readonly error: string }[] };
 
 type Message =
+  | { type: 'post.refused'; text: string }
   | { type: 'dictation'; id: number; event: DictationEvent }
   | EditorEvent
   | { type: 'cosmos.suspend' }
@@ -270,10 +271,8 @@ export function createCosmosRuntime(
   let burstGeneration = 0;
   let currentBurstTurnId: string | undefined;
   let pendingTurnChain: Promise<string | undefined> = Promise.resolve(undefined);
-  let burstMessages = new Set<RoomMessage>();
   let activeBurstMessages: RoomMessage[] = [];
   let burstWindowOpen = false;
-  const recordedMessageTurnIds = new WeakMap<RoomMessage, string>();
   const presentedReplies = new Set<string>();
 
   function resetBurstState(): void {
@@ -281,7 +280,6 @@ export function createCosmosRuntime(
     agents?.abandonRecordedTurn?.(currentBurstTurnId);
     burstWindowOpen = false;
     activeBurstMessages = [];
-    burstMessages = new Set<RoomMessage>();
     currentBurstTurnId = undefined;
     pendingTurnChain = Promise.resolve(undefined);
   }
@@ -297,28 +295,19 @@ export function createCosmosRuntime(
     if (engineName !== undefined) void speechService?.warm?.(engineName, speechLifetime.signal).catch(() => undefined);
   }
 
-  function annotateWindow(window: readonly RoomMessage[]): readonly RoomMessage[] {
-    return window.map((entry) => {
-      if (entry.turnId !== undefined) return entry;
-      const recorded = recordedMessageTurnIds.get(entry) ?? (burstMessages.has(entry) ? currentBurstTurnId : undefined);
-      return recorded !== undefined ? { ...entry, turnId: recorded } : entry;
-    });
-  }
-
   const roomAgents: readonly RoomAgentPort[] = (agents?.profiles ?? []).map((profile): RoomAgentPort => ({
     id: profile.id,
     async bid(window, signal) {
-      await pendingTurnChain;
-      if (signal.aborted) return { pass: true, score: 0 };
+      if (!await pendingTurnChain || signal.aborted) return { pass: true, score: 0 };
       if (agents?.bid !== undefined) {
-        return await agents.bid(configuredAgent(profile, currentSettings), annotateWindow(window), signal);
+        return await agents.bid(configuredAgent(profile, currentSettings), window, signal);
       }
       const preferred = agents?.defaultAgent ?? agents?.profiles[0]?.id;
       return profile.id === preferred ? { pass: false, score: 10 } : { pass: true, score: 0 };
     },
     async generate(history, signal, options) {
-      await pendingTurnChain;
-      if (signal.aborted || agents === undefined) return null;
+      const turnId = await pendingTurnChain;
+      if (!turnId || signal.aborted || agents === undefined) return null;
       burstWindowOpen = false;
       const expectedEpoch = room.epoch;
       const burst = activeBurstMessages.length > 0 ? activeBurstMessages : latestHumanBurst(history);
@@ -371,9 +360,6 @@ export function createCosmosRuntime(
                 emitFromRoom({ type: 'floor.agent.output', epoch: expectedEpoch, id: profile.id, event });
                 return;
               }
-              if (currentBurstTurnId === undefined && handle?.turnId !== undefined) {
-                currentBurstTurnId = handle.turnId;
-              }
               if (event.error !== undefined) {
                 if (!startedReturned) {
                   deferredEndedEvent = event;
@@ -397,7 +383,7 @@ export function createCosmosRuntime(
               }
               const replyValue: GeneratedReply = {
                 text: event.response ?? '',
-                ...(currentBurstTurnId !== undefined ? { turnId: currentBurstTurnId } : {}),
+                turnId,
               };
               if (!startedReturned) {
                 deferredEndedEvent = event;
@@ -407,13 +393,10 @@ export function createCosmosRuntime(
               presentCompleted(event);
               finish(replyValue);
             },
-            currentBurstTurnId,
+            turnId,
             options.mentioned,
           );
           startedReturned = true;
-          if (currentBurstTurnId === undefined && handle.turnId !== undefined) {
-            currentBurstTurnId = handle.turnId;
-          }
           if (signal.aborted) {
             handle.dispose();
             finish(null);
@@ -422,12 +405,7 @@ export function createCosmosRuntime(
           if (deferredEndedEvent !== undefined) {
             presentCompleted(deferredEndedEvent);
           }
-          if (deferredResult !== undefined) {
-            const withTurn = deferredResult !== null && !deferredResult.declined && currentBurstTurnId !== undefined
-              ? { ...deferredResult, turnId: currentBurstTurnId }
-              : deferredResult;
-            finish(withTurn);
-          }
+          if (deferredResult !== undefined) finish(deferredResult);
         } catch (error) {
           if (!signal.aborted && room.epoch === expectedEpoch) {
             emitFromRoom({
@@ -801,7 +779,7 @@ export function createCosmosRuntime(
       return [{ ...model, view: 'agent-output', agentNotice: 'Enter a prompt for the agent.' }, []];
     }
 
-    if (agents === undefined || profileIds.length === 0) {
+    if (agents === undefined) {
       room.stop();
       resetBurstState();
       presentedReplies.clear();
@@ -836,7 +814,6 @@ export function createCosmosRuntime(
         burstGeneration += 1;
         currentBurstTurnId = undefined;
         pendingTurnChain = Promise.resolve(undefined);
-        burstMessages = new Set<RoomMessage>();
         activeBurstMessages = [];
         burstWindowOpen = true;
       }
@@ -846,34 +823,28 @@ export function createCosmosRuntime(
         text: submitted.text,
         rawText: text,
         mentions: normalized.mentions,
-        ...(currentBurstTurnId !== undefined ? { turnId: currentBurstTurnId } : {}),
       };
-      if (currentBurstTurnId !== undefined) {
-        recordedMessageTurnIds.set(message, currentBurstTurnId);
-      }
-      if (agents.recordUserTurn !== undefined) {
-        const record = agents.recordUserTurn;
-        pendingTurnChain = pendingTurnChain.then(
-          async (priorId) => {
-            try {
-              const id = await record(submitted.text, 'floor', priorId);
-              recordedMessageTurnIds.set(message, id);
-              if (burstGeneration === myBurstGeneration) {
-                currentBurstTurnId = id;
-                return id;
-              }
-              return undefined;
-            } catch {
-              return priorId;
-            }
-          },
-          () => undefined,
-        );
-      }
-      burstMessages.add(message);
-      activeBurstMessages.push(message);
-      room.onMessage(message);
-      return submitted;
+      pendingTurnChain = pendingTurnChain.then(async () => {
+        if (burstGeneration !== myBurstGeneration) return undefined;
+        // Share the last committed turn across queued messages. The receipt
+        // authorizing this submission must still come from its own write.
+        const priorId = currentBurstTurnId;
+        try {
+          if (!agents.recordUserTurn) throw Error('Missing room recorder.');
+          const id = await agents.recordUserTurn(submitted.text, 'floor', priorId, undefined, normalized.mentions);
+          if (burstGeneration !== myBurstGeneration) return undefined;
+          if (!id || (priorId !== undefined && id !== priorId)) throw Error('Wrong turn receipt.');
+          currentBurstTurnId = id;
+          activeBurstMessages.push(message);
+          emitFromRoom(submitted);
+          return id;
+        } catch {
+          if (burstGeneration === myBurstGeneration) emitFromRoom({ type: 'post.refused', text });
+          return undefined;
+        }
+      });
+      room.onMessage(message, pendingTurnChain);
+      return undefined;
     };
 
     const interruptedRun = model.agentRun?.running ? { ...model.agentRun, running: false } : model.agentRun;
@@ -1332,6 +1303,7 @@ export function createCosmosRuntime(
             editor?.dispose();
             dictation?.cancel();
             room.stop();
+            resetBurstState();
             activeToolAgent?.dispose();
             speechLifetime.abort();
             ambient?.stop();
@@ -1782,6 +1754,20 @@ export function createCosmosRuntime(
       }
       if (msg.type === 'draft.changed') {
         return [model, []];
+      }
+      if (msg.type === 'post.refused') {
+        const notifications = pushNotification(model.notifications, {
+          title: 'Could not save message',
+          message: msg.text,
+          variant: 'TOAST', tone: 'ERROR', durationMs: 6000, placement: 'UPPER_RIGHT',
+        }, model.notificationTime);
+        const failure: LedgerLine = { text: 'Could not save: ' + msg.text, tone: 'error' };
+        const next = { ...model, notifications, ledger: [...model.ledger, failure].slice(-48) };
+        if (model.text || model.mic || model.view !== 'workspace') return [next, []];
+        return [{ ...openEditor(next), cursor: msg.text.length, reviewDraft: true }, [() => {
+          engine.dispatch({ type: 'draft.replace', text: msg.text, basis: model.basis });
+          return undefined;
+        }]];
       }
       if (msg.type === 'prompt.submitted') {
         const commands: Cmd<Message>[] = [];

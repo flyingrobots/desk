@@ -52,7 +52,7 @@ export interface Agents {
   ): Promise<AgentBidResult>;
   subscribeWarmup?(receive: (fact: RoomFact) => void): () => void;
   recordRoom?(fact: RoomFact, turn?: string): Promise<RoomFact>;
-  recordUserTurn?(prompt: string, agent?: string, turnId?: string): Promise<string>;
+  recordUserTurn?(prompt: string, agent?: string, turnId?: string, submissionId?: string, mentions?: readonly string[]): Promise<string>;
   abandonRecordedTurn?(turnId?: string): void;
 }
 

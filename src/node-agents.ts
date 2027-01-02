@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { describeRoom } from './room-ledger.js';
+import { describeRoom, humanPostIndex } from './room-ledger.js';
 import { listenerPrompt, parseInterjection, type Listen } from './interjection.js';
 import { studioReply, type StudioAction } from './studio-bridge.js';
 import type { TickArtifactSink } from './echo-draft-engine.js';
@@ -766,14 +766,42 @@ export async function openAgents(
   const logPath = chatLogPath();
   const start = startChatAgent(logPath, tools, capture, options?.sessionNonce);
   const bid = bidChatAgent(logPath);
-  const recordUserTurn: NonNullable<Agents['recordUserTurn']> = async (prompt, agent = 'floor', turnId) => {
+  const roomSession = randomUUID();
+  const recordUserTurn: NonNullable<Agents['recordUserTurn']> = async (
+    prompt, agent = 'floor', turnId, submissionId = randomUUID(), mentions = [],
+  ) => {
     const turn = turnId ?? randomUUID();
-    await appendChatMessage(logPath, { turn, role: 'user', agent, text: prompt });
-    return turn;
+    const fact = { kind: 'human', submissionId, agent, text: prompt, mentions } as const;
+    const room = { session: roomSession, recordedAtMs: Date.now(), turn, fact };
+    let published = true;
+    const state = await tools.project.change('human:local', {
+      action: 'activity', name: 'turn', detail: 'Message sent', room,
+    }, submissionId).catch(async () => {
+      // An acknowledgement can be lost after Echo has durably published the post.
+      published = false;
+      return tools.project.read();
+    });
+    const index = humanPostIndex(state.activity, submissionId);
+    const activity = state.activity[index];
+    const committed = activity?.room;
+    const tick = state.ticks[index];
+    if (activity?.actor !== 'human:local' || !committed?.turn || !isDeepStrictEqual(committed.fact, fact)
+      || (published && !isDeepStrictEqual(committed, room)) || (turnId !== undefined && committed.turn !== turnId)
+      || tick?.posture !== 'committed' || !tick.commitId) {
+      throw Error('Missing or conflicting human post receipt.');
+    }
+    if (published) {
+      try {
+        await appendChatMessage(logPath, { turn, role: 'user', agent, text: prompt });
+      } catch {
+        // The diagnostic copy cannot revoke a committed human post.
+        process.emitWarning('Desk could not copy the committed message to the chat log.');
+      }
+    }
+    return committed.turn;
   };
   const abandonRecordedTurn: NonNullable<Agents['abandonRecordedTurn']> = () => {};
   const toolShelf = () => tools.shelf();
-  const roomSession = randomUUID();
   const recordRoom: NonNullable<Agents['recordRoom']> = async (fact, turn) => {
     const room = { session: roomSession, recordedAtMs: Date.now(), ...(turn ? { turn } : {}), fact };
     const detail = describeRoom(fact).map(row => row.text).join(' · ');
