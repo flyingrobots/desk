@@ -1,4 +1,4 @@
-import { admitPreparedFloor } from './room-ledger.js';
+import { admitPreparedFloor, humanPostIndex } from './room-ledger.js';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
@@ -415,7 +415,15 @@ export class Project implements ProjectEchoLifecyclePort {
           }
         }
         const { change } = event;
-        if (change.action === 'activity' && change.room) admitPreparedFloor(state.activity, change.room);
+        if (change.action === 'activity' && change.room) {
+          const { fact, turn } = change.room;
+          if (fact.kind === 'human' && (actor !== 'human:local' || !turn || !fact.submissionId
+            || fact.submissionId !== invocation || fact.submissionId === turn
+            || humanPostIndex(state.activity, fact.submissionId) !== -1)) {
+            throw Error('Invalid or duplicate human submission.');
+          }
+          admitPreparedFloor(state.activity, change.room);
+        }
         const batch = change.action === 'files' && !stored
           ? await evaluateFiles(this.kit, state, change, actor, invocation, artifact) : undefined;
         const prepared = batch && prepareAttachments(batch.rows);
