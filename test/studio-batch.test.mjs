@@ -5,7 +5,7 @@ import { testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from '../dist/desk-app.js';
 import { silentTrack } from './studio-fixture.mjs';
 import { studioReply, validateStudioBatch } from '../dist/studio-bridge.js';
-import { fakeTurnRecorder } from './turn-recorder.mjs';
+import { cli } from './agent-cli-fixture.mjs';
 
 function block(actions) {
   return 'Studio request.\n```desk-studio\n' + JSON.stringify(actions) + '\n```';
@@ -24,12 +24,18 @@ async function studioRuntime(t, event, { canPlay = true } = {}) {
       draft({ type: 'draft.changed', text: command.text, revision: 1n });
     },
   };
-  let complete;
+  const { agents: admitted } = await cli(t, event.response);
+  const finished = Promise.withResolvers();
   const agents = {
-    profiles: [{ id: 'local', command: '', args: [], input: 'stdin' }],
-    recordUserTurn: fakeTurnRecorder(),
-    async recordRoom(fact) { return fact; },
-    start(_profile, _prompt, emit) { complete = emit; return { dispose() {} }; },
+    ...admitted,
+    start(profile, prompt, emit, prior, required) {
+      return admitted.start(profile, prompt, message => {
+        if (message.type === 'agent.ended') {
+          emit(event.studioActions === undefined ? message : { ...message, studioActions: event.studioActions });
+          finished.resolve();
+        } else emit(message);
+      }, prior, required);
+    },
   };
   const calls = [];
   let playingAmbient = false;
@@ -50,8 +56,7 @@ async function studioRuntime(t, event, { canPlay = true } = {}) {
   calls.length = 0;
   for (const key of 'i@local Studio test\r') await runtime.press(key);
   await runtime.pulse(4.5);
-  assert.ok(complete, 'app must start the requested agent');
-  complete({ type: 'agent.ended', ...event });
+  await finished.promise;
   await runtime.settle();
   return {
     before: drawer,

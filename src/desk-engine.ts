@@ -11,12 +11,20 @@ export interface DraftChanged {
 
 export interface PromptSubmitted {
   readonly type: 'prompt.submitted';
+  readonly commitId?: string;
+  readonly basis?: string;
   readonly text: string;
 }
 
 export type DeskCommand =
   | { readonly type: 'draft.replace'; readonly text: string; readonly basis?: string | undefined }
-  | { readonly type: 'prompt.submit'; readonly text: string };
+  | {
+    readonly type: 'prompt.submit';
+    readonly text: string;
+    readonly basis?: string | undefined;
+    /** Set false for queued messages, even if the live draft has identical text. */
+    readonly clearDraft?: boolean;
+  };
 
 export interface DeskEngine {
   dispatch(command: DeskCommand): PromptSubmitted | undefined;

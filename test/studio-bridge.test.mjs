@@ -35,6 +35,7 @@ test('parseStudioActions parses studio, ambient, and synth.play actions', () => 
 
   if (actions[3]?.type === 'synth.play') {
     const serialized = serializeTrackSpec(actions[3].track);
+    assert.match(serialized, /^DESK-TRACK\/1 patches=1 notes=1\n/);
     assert.match(serialized, /^TRACK bpm=66 ticks_per_beat=4/m);
     assert.match(serialized, /^PATCH waveform=5 /m);
     assert.match(serialized, /^NOTE channel=0 midi=38 start=0 dur=16 /m);

@@ -239,6 +239,7 @@ export function validateTrackSpec(raw: unknown): TrackSpecInput | undefined {
 
 export function serializeTrackSpec(spec: TrackSpecInput): string {
   const lines: string[] = [
+    `DESK-TRACK/1 patches=${spec.patches.length} notes=${spec.notes.length}`,
     `TRACK bpm=${spec.bpm} ticks_per_beat=${spec.ticksPerBeat}`,
     `DELAY left_ms=${spec.delay.leftMs} right_ms=${spec.delay.rightMs} feedback=${spec.delay.feedback} damp=${spec.delay.damp} mix=${spec.delay.mix}`,
     `REVERB room_size=${spec.reverb.roomSize} damp=${spec.reverb.damp} mix=${spec.reverb.mix}`,
@@ -351,7 +352,7 @@ export function validateStudioBatch(raw: unknown): StudioBatch {
 }
 
 // Only a final, unquoted fence may carry controls. Reject the whole batch on error.
-export function studioReply(reply: string): StudioBatch & { readonly display: string } {
+export function studioReply(reply: string): StudioBatch & { readonly display: string; readonly rejectedTaggedBatch?: true } {
   const plain = { display: reply, actions: [] };
   const trimmed = reply.trimEnd();
   if (!/\r?\n\x60{3}$/u.test(trimmed)) return plain;
@@ -365,8 +366,21 @@ export function studioReply(reply: string): StudioBatch & { readonly display: st
   } catch {
     return { display, actions: [], refusal: { path: 'actions', code: 'invalid_json' } };
   }
-  const batch = validateStudioBatch(Array.isArray(value) ? value : [value]);
-  return { ...batch, display: display || (batch.refusal === undefined ? 'Sent to Studio.' : '') };
+  const items: unknown[] = Array.isArray(value) ? value : [value];
+  const batch = validateStudioBatch(items);
+  if (batch.refusal !== undefined) {
+    // An invalid fence with a directive tag is ambiguous with a JSONL turn.
+    const tagged = items.some(item => {
+      if (!isRecord(item)) return false;
+      if ('score' in item) return true;
+      if (!('type' in item)) return false;
+      const type = item['type'];
+      return typeof type !== 'string' || !/^(?:ambient|studio|synth)\./u.test(type)
+        || type !== (item['op'] ?? item['action'] ?? type);
+    });
+    return { ...batch, display, ...(tagged ? { rejectedTaggedBatch: true } : {}) };
+  }
+  return { ...batch, display: display || 'Sent to Studio.' };
 }
 
 export function parseStudioActions(reply: string): readonly StudioAction[] {
