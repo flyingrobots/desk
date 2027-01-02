@@ -1,157 +1,144 @@
 # Live Chat issue packet
 
-**Proposed · 2027-01-02.** [Read the delivery plan](live-chat-plan.md). This packet is a review copy. It changes no GitHub data. The milestone reuses 17 existing issues. The 30 additional bodies below are in Taskalisk RFC filing order. A number from the offline preview must never appear in a GitHub change.
+**Filed 2027-01-02.** [Milestone #177](https://github.com/flyingrobots/desk/issues/177) belongs to [roadmap #98](https://github.com/flyingrobots/desk/issues/98). This snapshot maps each [Taskalisk row](live-chat-plan.md) to its GitHub issue and records the filed body. For current execution status and later scope changes, follow the issue links.
 
 ## Existing edges
 
-Each arrow goes from prerequisite to dependent. The command changes the dependent’s frontmatter. No edge is removed. Hold each affected child pending approval and a fresh live plan.
+The room inventory [#26](https://github.com/flyingrobots/desk/issues/26) and the playback investigation [#70](https://github.com/flyingrobots/desk/issues/70) had already landed on main in the earlier Symphony inventory train. Their issues now record the evidence. The new check [#208](https://github.com/flyingrobots/desk/issues/208) depends on both the room audit and the human post in #113. The proposed order from #113 to #26 now runs from #113 to #208. This keeps finished research out of the work queue.
 
-**[#113](https://github.com/flyingrobots/desk/issues/113) → [#26](https://github.com/flyingrobots/desk/issues/26) · sequencing only**
-
-Review the real human post receipt before freezing the room contract.
-
-```sh
-taskalisk edit --add-edge "flyingrobots/desk#113->flyingrobots/desk#26"
-```
-
-**[#21](https://github.com/flyingrobots/desk/issues/21) → [#41](https://github.com/flyingrobots/desk/issues/41) · sequencing only**
-
-Set provider limits after the structured reply format settles, so a cap cannot truncate a valid proposal.
-
-```sh
-taskalisk edit --add-edge "flyingrobots/desk#21->flyingrobots/desk#41"
-```
-
-**[#41](https://github.com/flyingrobots/desk/issues/41) → [#115](https://github.com/flyingrobots/desk/issues/115) · contract**
-
-The floor needs a bounded proposal with distinct timeout and pass outcomes.
-
-```sh
-taskalisk edit --add-edge "flyingrobots/desk#41->flyingrobots/desk#115"
-```
-
-**[#115](https://github.com/flyingrobots/desk/issues/115) → [#114](https://github.com/flyingrobots/desk/issues/114) · sequencing only**
-
-Settle the floor event vocabulary before switching the history readers.
-
-```sh
-taskalisk edit --add-edge "flyingrobots/desk#115->flyingrobots/desk#114"
-```
-
-**[#114](https://github.com/flyingrobots/desk/issues/114) → [#22](https://github.com/flyingrobots/desk/issues/22) · contract**
-
-Lookback and causal queries need authorized history at one Echo cut.
-
-```sh
-taskalisk edit --add-edge "flyingrobots/desk#114->flyingrobots/desk#22"
-```
-
-**[#115](https://github.com/flyingrobots/desk/issues/115) → [#23](https://github.com/flyingrobots/desk/issues/23) · contract**
-
-Handoffs require the recorded queue and speaker lease.
-
-```sh
-taskalisk edit --add-edge "flyingrobots/desk#115->flyingrobots/desk#23"
-```
+| Predecessor | Consumer | Reason |
+| --- | --- | --- |
+| [#113](https://github.com/flyingrobots/desk/issues/113) | [#208](https://github.com/flyingrobots/desk/issues/208) | Sequence. Confirm the integrated post before the contract check. |
+| [#208](https://github.com/flyingrobots/desk/issues/208) | [#178](https://github.com/flyingrobots/desk/issues/178) | Bind the live room to the verified project and session authority. |
+| [#208](https://github.com/flyingrobots/desk/issues/208) | [#115](https://github.com/flyingrobots/desk/issues/115) | Use the recorded actor and basis for floor admission. |
+| [#208](https://github.com/flyingrobots/desk/issues/208) | [#114](https://github.com/flyingrobots/desk/issues/114) | Read the verified public message at the same cut. |
+| [#21](https://github.com/flyingrobots/desk/issues/21) | [#41](https://github.com/flyingrobots/desk/issues/41) | Sequence. Set provider limits after the structured reply format settles, so a cap cannot truncate a valid proposal. |
+| [#41](https://github.com/flyingrobots/desk/issues/41) | [#115](https://github.com/flyingrobots/desk/issues/115) | The floor needs a bounded proposal with distinct timeout and pass outcomes. |
+| [#115](https://github.com/flyingrobots/desk/issues/115) | [#114](https://github.com/flyingrobots/desk/issues/114) | Sequence. Settle the floor event vocabulary before switching the history readers. |
+| [#114](https://github.com/flyingrobots/desk/issues/114) | [#22](https://github.com/flyingrobots/desk/issues/22) | Lookback and causal queries need authorized history at one Echo cut. |
+| [#115](https://github.com/flyingrobots/desk/issues/115) | [#23](https://github.com/flyingrobots/desk/issues/23) | Handoffs require the recorded queue and speaker lease. |
 
 ## Acceptance corrections
 
-These two section replacements keep legacy controls and timeout vocabulary from defining the new interaction. All other sections stay unchanged. Apply them only after the respective edge changes have been read back.
-
-### #41
-
-```markdown
-## Acceptance
-- [ ] A stalled bidder reaches the recorded preparation deadline. A responsive participant may still present a valid prepared answer. Test the boundary with a fake provider and clock.
-- [ ] A timed-out bid has no raised hand. The room retains timeout, voluntary pass, provider failure and invalid output as distinct outcomes. A late result cannot award itself the floor.
-- [ ] The token and byte budget accepts a complete valid structured bid. A truncated record cannot become a fallback speaker. The focused tests and npm test pass.
-```
-
-### #115
-
-```markdown
-## Acceptance
-- [ ] The current floor-mode action, a prepared offer, an explicit invitation, a grant, a queued follow-up and Stop each commit an Echo tick. F4 only switches the renderer.
-- [ ] Each named recipient receives an ordered outcome. A pass or timeout never invites a substitute. An open round grants at most one qualifying prepared answer without a second model call.
-- [ ] Replaying the recorded observations reconstructs floor mode, proposal order, invitations, leases, cancellations and delivery order without invoking candidates. A stale completion cannot publish.
-- [ ] npm test passes including test/floor-modes.test.mjs with the real room adapter.
-```
+- [#113](https://github.com/flyingrobots/desk/issues/113) uses the real unified floor and recorder. A failed post cannot borrow a prior ID to launch a provider.
+- [#41](https://github.com/flyingrobots/desk/issues/41) requires a complete valid preparation to fit the provider budget. A timeout and a voluntary pass have distinct outcomes.
+- [#115](https://github.com/flyingrobots/desk/issues/115) exercises the unified floor and cancellation. F4 changes presentation only. An eligible prepared answer can win without waiting for a stalled candidate.
 
 ## Milestone
 
-**Title** · Milestone: Make live Chat the default workspace
-
-This is the complete creation body. After creation replace only `NEW` in the milestone’s `.id` with the returned issue number. Run Taskalisk doctor and check the result before adding membership.
-
-````markdown
-```yaml
-.dag: issue-dag/2
-.id: flyingrobots/desk#NEW
-.kind: container
-.children: [flyingrobots/desk#113, flyingrobots/desk#26, flyingrobots/desk#21, flyingrobots/desk#41, flyingrobots/desk#108, flyingrobots/desk#109, flyingrobots/desk#115, flyingrobots/desk#106, flyingrobots/desk#107, flyingrobots/desk#114, flyingrobots/desk#116, flyingrobots/desk#22, flyingrobots/desk#23, flyingrobots/desk#111, flyingrobots/desk#120, flyingrobots/desk#121, flyingrobots/desk#123]
-```
-
-## Outcome
-After the existing title, a new Desk session opens a quiet live conversation. A person can direct a question to two participants, type the next message during a reply, inspect every invitation and reopen the same thread in Rune or Bijou.
-
-## Out of scope
-CHAT-05 inspection and branching, private user DMs, continuous recording and a persistent model conversation stay outside this milestone. WARP Drive stays under flyingrobots/desk#45. Studio and Echo dependencies retain their existing owners.
-
-## Done when
-- [ ] Each explicit submission commits once before inference. A withheld, refused or repeated post cannot launch a duplicate attempt.
-- [ ] Eligible agents prepare structured replies from fresh, authorized inputs. Only an awarded speaker publishes. A silent slot can use an independently authorized command or arrange private recall.
-- [ ] The room accounts for every requested participant. Stalls, cancellation and optional audio cannot block typing or hide the public result.
-- [ ] Headless, Rune and Bijou traces agree on public IDs and order. Reopening with caches removed releases no effects. Switching faces preserves the room, draft and reader position.
-- [ ] A clean launch opens Chat after the title. An existing preference still wins.
-````
-
-### Roadmap membership
-
-The proposed frontmatter for [#98](https://github.com/flyingrobots/desk/issues/98) follows. Resolve `NEW` and review the numbered block before applying it. Leave the rest of the body unchanged.
-
-```yaml
-.dag: issue-dag/2
-.id: flyingrobots/desk#98
-.kind: container
-.children: [flyingrobots/desk#45, flyingrobots/desk#73, flyingrobots/desk#87, flyingrobots/desk#88, flyingrobots/desk#94, flyingrobots/desk#95, flyingrobots/desk#NEW]
-```
-
-### Task membership
-
-Each new task joins the milestone after its number is known. Here is the complete first membership change for C01. The milestone number replaces `NEW`, and the returned task number replaces `C01`. Review the numbered block before applying it. Render roadmap views before and after each membership change. Append each subsequent task once to the last verified block, showing the complete resolved frontmatter each time.
-
-```yaml
-.dag: issue-dag/2
-.id: flyingrobots/desk#NEW
-.kind: container
-.children: [flyingrobots/desk#113, flyingrobots/desk#26, flyingrobots/desk#21, flyingrobots/desk#41, flyingrobots/desk#108, flyingrobots/desk#109, flyingrobots/desk#115, flyingrobots/desk#106, flyingrobots/desk#107, flyingrobots/desk#114, flyingrobots/desk#116, flyingrobots/desk#22, flyingrobots/desk#23, flyingrobots/desk#111, flyingrobots/desk#120, flyingrobots/desk#121, flyingrobots/desk#123, flyingrobots/desk#C01]
-```
-
-The final membership should be the 17 initial children followed by these RFC rows in filing order.
-
-[C01](#c01) · [C02](#c02) · [C03](#c03) · [C04](#c04) · [C05](#c05) · [C06](#c06) · [C07](#c07) · [C08](#c08) · [R01](#r01) · [R02](#r02) · [C11](#c11) · [C09](#c09) · [C10](#c10) · [R05](#r05) · [R06](#r06) · [C12](#c12) · [C13](#c13) · [C14](#c14) · [C15](#c15) · [C16](#c16) · [R04](#r04) · [R07](#r07) · [C17](#c17) · [C18](#c18) · [C22](#c22) · [C19](#c19) · [C20](#c20) · [R03](#r03) · [C23](#c23) · [C21](#c21)
+The milestone has 17 existing Desk issues and 31 additional tasks. The [delivery plan](live-chat-plan.md#2-existing-work-and-ownership) also shows open dependencies owned by other milestones or Echo. On the filing date #26 was complete. The remaining 47 milestone members total 98 estimated task-hours.
 
 ## Issue bodies
 
-Taskalisk produced creation previews for [C01](#c01), [R01](#r01), [C11](#c11), [C16](#c16). Each preview has all its prerequisite numbers. Review each title and body independently. The approved creation command inserts one `.id` line with the returned GitHub reference. Creation does not authorize execution.
+Each link opens the live ticket. A row label jumps to its filed text below. Dependencies include completed parents.
 
-For a held row, `flyingrobots/desk#Cxx` or `flyingrobots/desk#Rxx` denotes a missing issue number. These are deliberately invalid references. Recompile with all filed mappings, substitute the actual references and preview the exact resolved body before requesting approval. Never drop an unfiled parent to make a row pass.
+| Row | GitHub issue | Declared prerequisites |
+| --- | --- | --- |
+| [C00](#c00) | [#208](https://github.com/flyingrobots/desk/issues/208) · Verify the room contract against a committed human post | [#26](https://github.com/flyingrobots/desk/issues/26), [#113](https://github.com/flyingrobots/desk/issues/113) |
+| [C01](#c01) | [#178](https://github.com/flyingrobots/desk/issues/178) · Bind one room to the live session | [#26](https://github.com/flyingrobots/desk/issues/26), [#208](https://github.com/flyingrobots/desk/issues/208) |
+| [C02](#c02) | [#179](https://github.com/flyingrobots/desk/issues/179) · Correlate a submitted draft with one room message | [#108](https://github.com/flyingrobots/desk/issues/108), [#178](https://github.com/flyingrobots/desk/issues/178) |
+| [C03](#c03) | [#180](https://github.com/flyingrobots/desk/issues/180) · Project an authorized live thread | [#114](https://github.com/flyingrobots/desk/issues/114), [#178](https://github.com/flyingrobots/desk/issues/178) |
+| [C04](#c04) | [#181](https://github.com/flyingrobots/desk/issues/181) · Render the live thread through shared Wesley blocks | [#180](https://github.com/flyingrobots/desk/issues/180) |
+| [C05](#c05) | [#182](https://github.com/flyingrobots/desk/issues/182) · Keep the reader anchored during new replies | [#181](https://github.com/flyingrobots/desk/issues/181) |
+| [C06](#c06) | [#183](https://github.com/flyingrobots/desk/issues/183) · Focus a graph-owned multiline composer | [#109](https://github.com/flyingrobots/desk/issues/109), [#178](https://github.com/flyingrobots/desk/issues/178) |
+| [C07](#c07) | [#184](https://github.com/flyingrobots/desk/issues/184) · Preview the intended recipients before sending | [#115](https://github.com/flyingrobots/desk/issues/115), [#183](https://github.com/flyingrobots/desk/issues/183) |
+| [C08](#c08) | [#185](https://github.com/flyingrobots/desk/issues/185) · Send the active draft exactly once | [#179](https://github.com/flyingrobots/desk/issues/179), [#181](https://github.com/flyingrobots/desk/issues/181), [#184](https://github.com/flyingrobots/desk/issues/184) |
+| [R01](#r01) | [#186](https://github.com/flyingrobots/desk/issues/186) · Admit a structured stream one record at a time | [#115](https://github.com/flyingrobots/desk/issues/115), [#116](https://github.com/flyingrobots/desk/issues/116) |
+| [R02](#r02) | [#187](https://github.com/flyingrobots/desk/issues/187) · Publish only the authorized display stream | [#114](https://github.com/flyingrobots/desk/issues/114), [#186](https://github.com/flyingrobots/desk/issues/186) |
+| [C11](#c11) | [#188](https://github.com/flyingrobots/desk/issues/188) · Fence a cancelled reply at its recorded attempt | [#115](https://github.com/flyingrobots/desk/issues/115), [#116](https://github.com/flyingrobots/desk/issues/116) |
+| [C09](#c09) | [#189](https://github.com/flyingrobots/desk/issues/189) · Settle one prepared answer for an open question | [#186](https://github.com/flyingrobots/desk/issues/186), [#187](https://github.com/flyingrobots/desk/issues/187), [#188](https://github.com/flyingrobots/desk/issues/188) |
+| [C10](#c10) | [#190](https://github.com/flyingrobots/desk/issues/190) · Preserve every explicit invitation | [#184](https://github.com/flyingrobots/desk/issues/184), [#189](https://github.com/flyingrobots/desk/issues/189) |
+| [R05](#r05) | [#191](https://github.com/flyingrobots/desk/issues/191) · Eject context behind an opaque handle | [#22](https://github.com/flyingrobots/desk/issues/22), [#186](https://github.com/flyingrobots/desk/issues/186) |
+| [R06](#r06) | [#192](https://github.com/flyingrobots/desk/issues/192) · Fetch older evidence on the next fresh turn | [#191](https://github.com/flyingrobots/desk/issues/191) |
+| [C12](#c12) | [#193](https://github.com/flyingrobots/desk/issues/193) · Build each new invocation from an authorized room cut | [#23](https://github.com/flyingrobots/desk/issues/23), [#192](https://github.com/flyingrobots/desk/issues/192) |
+| [C13](#c13) | [#194](https://github.com/flyingrobots/desk/issues/194) · Show a quiet status line for each turn | [#116](https://github.com/flyingrobots/desk/issues/116), [#180](https://github.com/flyingrobots/desk/issues/180) |
+| [C14](#c14) | [#195](https://github.com/flyingrobots/desk/issues/195) · Expand an authorized turn ledger | [#194](https://github.com/flyingrobots/desk/issues/194) |
+| [C15](#c15) | [#196](https://github.com/flyingrobots/desk/issues/196) · Expose Stop while composing a follow-up | [#188](https://github.com/flyingrobots/desk/issues/188), [#194](https://github.com/flyingrobots/desk/issues/194) |
+| [C16](#c16) | [#197](https://github.com/flyingrobots/desk/issues/197) · Persist the quiet Chat preset | [#121](https://github.com/flyingrobots/desk/issues/121) |
+| [R04](#r04) | [#198](https://github.com/flyingrobots/desk/issues/198) · Authorize a timed tool directive exactly once | [#111](https://github.com/flyingrobots/desk/issues/111), [#186](https://github.com/flyingrobots/desk/issues/186), [#187](https://github.com/flyingrobots/desk/issues/187) |
+| [R07](#r07) | [#199](https://github.com/flyingrobots/desk/issues/199) · Let a silent participant finish private work | [#23](https://github.com/flyingrobots/desk/issues/23), [#189](https://github.com/flyingrobots/desk/issues/189), [#192](https://github.com/flyingrobots/desk/issues/192), [#193](https://github.com/flyingrobots/desk/issues/193), [#198](https://github.com/flyingrobots/desk/issues/198) |
+| [C17](#c17) | [#200](https://github.com/flyingrobots/desk/issues/200) · Mount live Chat behind the workspace selector | [#181](https://github.com/flyingrobots/desk/issues/181), [#185](https://github.com/flyingrobots/desk/issues/185), [#187](https://github.com/flyingrobots/desk/issues/187), [#190](https://github.com/flyingrobots/desk/issues/190), [#193](https://github.com/flyingrobots/desk/issues/193), [#196](https://github.com/flyingrobots/desk/issues/196), [#197](https://github.com/flyingrobots/desk/issues/197), [#199](https://github.com/flyingrobots/desk/issues/199) |
+| [C18](#c18) | [#201](https://github.com/flyingrobots/desk/issues/201) · Restore a conversation across presentation changes | [#182](https://github.com/flyingrobots/desk/issues/182), [#195](https://github.com/flyingrobots/desk/issues/195), [#200](https://github.com/flyingrobots/desk/issues/200) |
+| [C22](#c22) | [#202](https://github.com/flyingrobots/desk/issues/202) · Review a final dictated draft in Chat | [#183](https://github.com/flyingrobots/desk/issues/183) |
+| [C19](#c19) | [#203](https://github.com/flyingrobots/desk/issues/203) · Prove the live two-recipient conversation | [#195](https://github.com/flyingrobots/desk/issues/195), [#200](https://github.com/flyingrobots/desk/issues/200), [#202](https://github.com/flyingrobots/desk/issues/202) |
+| [C20](#c20) | [#204](https://github.com/flyingrobots/desk/issues/204) · Prove an offline reopen from Echo alone | [#182](https://github.com/flyingrobots/desk/issues/182), [#203](https://github.com/flyingrobots/desk/issues/203) |
+| [R03](#r03) | [#205](https://github.com/flyingrobots/desk/issues/205) · Route speech and captions from the same published sentence | [#123](https://github.com/flyingrobots/desk/issues/123), [#187](https://github.com/flyingrobots/desk/issues/187) |
+| [C23](#c23) | [#206](https://github.com/flyingrobots/desk/issues/206) · Prove structured replies through the live adapter | [#200](https://github.com/flyingrobots/desk/issues/200), [#203](https://github.com/flyingrobots/desk/issues/203), [#205](https://github.com/flyingrobots/desk/issues/205) |
+| [C21](#c21) | [#207](https://github.com/flyingrobots/desk/issues/207) · Make Chat the first workspace after the title | [#201](https://github.com/flyingrobots/desk/issues/201), [#204](https://github.com/flyingrobots/desk/issues/204), [#206](https://github.com/flyingrobots/desk/issues/206) |
 
-## C01
+## C00
 
-**Title** · Bind one room to the live session
-
-Creation preview available.
+[#208](https://github.com/flyingrobots/desk/issues/208) · **Verify the room contract against a committed human post**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#208
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#26]
+.blocked_by: [flyingrobots/desk#26, flyingrobots/desk#113]
+.size_hours: 1
+rfc: audit/live-chat-plan.md#1/C00
+rfc_row_sha256: 90426477c48c38202bb7492fdb44f9cd4b1e254771b6818ed392f4533a270bd8
+```
+
+## Outcome
+A committed human post has a documented identity and authority that every room reader and floor decision can verify.
+
+## Scope
+`audit/warp-chat.md`, `docs/topics/workspace/prompt-submission.md`, `src/desk-app.ts`, `src/node-agents.ts`, `rust/chat-kernel/src/trusted_host.rs`, `test/floor-modes.test.mjs`. Estimate · 65 changed lines including tests.
+
+## Out of scope
+Default entry belongs to C21. New workspace modes stay outside this milestone.
+
+## Prerequisites
+- [ ] `flyingrobots/desk#113` — Sequence. Check a real human receipt before freezing the contract for the next consumers.
+- [ ] `flyingrobots/desk#26` — Use the original room research as the baseline.
+
+## Safe intermediate state
+The room and its default entry remain unchanged. Record only verified facts and evidence gaps.
+
+## Acceptance
+- [ ] Trace one all-pass post and one direct post through the real recorder. Identify the committed message, authorization basis and receipt observed before any provider call.
+- [ ] Trace a refusal and a delayed completion after Stop. Verify no publication or provider launch can use an old receipt. An unresolved mismatch blocks the consumer.
+
+## Background
+`audit/live-chat-plan.md` row C00 · CHAT-01. `docs/topics/workspace/chat-first.md` defines the interaction.
+
+## Approach
+Use the integrated #113 trace and the current kernel. Map the submission ID, turn ID, project, actor, worldline, observed cut, receipt and cancellation epoch to their actual writers and readers. Mark any missing guarantee explicitly and link the blocking implementation issue. Keep this check read-only.
+
+## Test plan
+- Inspect the integrated cases from #113 in `test/floor-modes.test.mjs`. Run `npm run build:ui` followed by `node --test test/floor-modes.test.mjs`.
+- Repeat the same input trace with a delayed or duplicate final observation. Compare admitted IDs and dispositions. Offline replay releases zero effects.
+
+## Contracts touched
+Verified room contract after #113. Documentation and trace verification only. Historical receipts keep their original interpretation.
+
+## Docs and changelog
+The evidence for C00 links to its acceptance trace. No default changes in this task.
+
+## Risks
+A stale observation could change a later turn. Verify correlation across restart and replay.
+
+## Definition of Done
+The pull request links the before and after evidence for C00 and identifies the verified verified room contract after #113 in the trace.
+````
+
+## C01
+
+[#178](https://github.com/flyingrobots/desk/issues/178) · **Bind one room to the live session**
+
+````markdown
+```yaml
+.dag: issue-dag/2
+.id: flyingrobots/desk#178
+.kind: task
+.type: task
+.blocked_by: [flyingrobots/desk#26, flyingrobots/desk#208]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/C01
-rfc_row_sha256: d3591e93cc5a1206806828d9975156241657747127d263a73b6e227d7bad65a7
+rfc_row_sha256: 6c53f7d1a221615db8d964fc10b21864ab0d6c1d97483da9b99476e4a64aa35b
 ```
 
 ## Outcome
@@ -165,6 +152,7 @@ Default entry belongs to C21. New workspace modes stay outside this milestone.
 
 ## Prerequisites
 - [ ] `flyingrobots/desk#26` — The room contract names the project, worldline and authorization basis.
+- [ ] `flyingrobots/desk#208` (C00) — The room binding must agree with the verified post and session authority.
 
 ## Safe intermediate state
 The current default stays in place. Exercise this change through an isolated trace before live selection.
@@ -198,16 +186,15 @@ The pull request links the before and after evidence for C01 and identifies the 
 
 ## C02
 
-**Title** · Correlate a submitted draft with one room message
-
-Held for [C01](#c01).
+[#179](https://github.com/flyingrobots/desk/issues/179) · **Correlate a submitted draft with one room message**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#179
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#C01, flyingrobots/desk#108]
+.blocked_by: [flyingrobots/desk#108, flyingrobots/desk#178]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/C02
 rfc_row_sha256: 2314b176db28fdca8cab152d85b2896b107ac51c4d11887a658ded7febb1ea6e
@@ -223,7 +210,7 @@ A submitted draft revision identifies one accepted message across retries.
 Default entry belongs to C21. New workspace modes stay outside this milestone.
 
 ## Prerequisites
-- [ ] Row C01 — The room key scopes submission identity.
+- [ ] `flyingrobots/desk#178` (C01) — The room key scopes submission identity.
 - [ ] `flyingrobots/desk#108` — The draft tick supplies the immutable revision.
 
 ## Safe intermediate state
@@ -258,16 +245,15 @@ The pull request links the before and after evidence for C02 and identifies the 
 
 ## C03
 
-**Title** · Project an authorized live thread
-
-Held for [C01](#c01).
+[#180](https://github.com/flyingrobots/desk/issues/180) · **Project an authorized live thread**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#180
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#C01, flyingrobots/desk#114]
+.blocked_by: [flyingrobots/desk#114, flyingrobots/desk#178]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/C03
 rfc_row_sha256: b8ea61d72bd9233df331d3fa4260744e3e33f8d7e0573874ac15c4b4066345c4
@@ -283,7 +269,7 @@ One authorized observation supplies the complete public Chat view at a named cut
 Default entry belongs to C21. New workspace modes stay outside this milestone.
 
 ## Prerequisites
-- [ ] Row C01 — The binding fixes which room may be read.
+- [ ] `flyingrobots/desk#178` (C01) — The binding fixes which room may be read.
 - [ ] `flyingrobots/desk#114` — History supplies bounded messages at a verified revision.
 
 ## Safe intermediate state
@@ -318,16 +304,15 @@ The pull request links the before and after evidence for C03 and identifies the 
 
 ## C04
 
-**Title** · Render the live thread through shared Wesley blocks
-
-Held for [C03](#c03).
+[#181](https://github.com/flyingrobots/desk/issues/181) · **Render the live thread through shared Wesley blocks**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#181
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#C03]
+.blocked_by: [flyingrobots/desk#180]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/C04
 rfc_row_sha256: 3d618d8d80a5e9b02b94342199b5116dcece54b76489fc1b2d55733261682eab
@@ -343,7 +328,7 @@ A single thread block presents the same ordered conversation in Rune and Bijou.
 Default entry belongs to C21. New workspace modes stay outside this milestone.
 
 ## Prerequisites
-- [ ] Row C03 — Both faces need the same public observation.
+- [ ] `flyingrobots/desk#180` (C03) — Both faces need the same public observation.
 
 ## Safe intermediate state
 The current default stays in place. Exercise this change through an isolated trace before live selection.
@@ -377,16 +362,15 @@ The pull request links the before and after evidence for C04 and identifies the 
 
 ## C05
 
-**Title** · Keep the reader anchored during new replies
-
-Held for [C04](#c04).
+[#182](https://github.com/flyingrobots/desk/issues/182) · **Keep the reader anchored during new replies**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#182
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#C04]
+.blocked_by: [flyingrobots/desk#181]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/C05
 rfc_row_sha256: a47d4a9e0306657a73977e93982adfa47a3ec2dfcee07cf9a16524c00f10fa97
@@ -402,7 +386,7 @@ A reader away from the bottom stays on the selected text during reflow.
 Default entry belongs to C21. New workspace modes stay outside this milestone.
 
 ## Prerequisites
-- [ ] Row C04 — The measured thread exposes stable rows for a text offset.
+- [ ] `flyingrobots/desk#181` (C04) — The measured thread exposes stable rows for a text offset.
 
 ## Safe intermediate state
 The current default stays in place. Exercise this change through an isolated trace before live selection.
@@ -436,16 +420,15 @@ The pull request links the before and after evidence for C05 and identifies the 
 
 ## C06
 
-**Title** · Focus a graph-owned multiline composer
-
-Held for [C01](#c01).
+[#183](https://github.com/flyingrobots/desk/issues/183) · **Focus a graph-owned multiline composer**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#183
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#C01, flyingrobots/desk#109]
+.blocked_by: [flyingrobots/desk#109, flyingrobots/desk#178]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/C06
 rfc_row_sha256: a2837afd579556f97424dfa7e3d9ee65c96907e80082a862f8f73b325c3d17b6
@@ -461,7 +444,7 @@ The focused composer retains a graph-backed draft while replies arrive.
 Default entry belongs to C21. New workspace modes stay outside this milestone.
 
 ## Prerequisites
-- [ ] Row C01 — The active room owns the editable draft.
+- [ ] `flyingrobots/desk#178` (C01) — The active room owns the editable draft.
 - [ ] `flyingrobots/desk#109` — Rejected edits must remain inside the Echo route.
 
 ## Safe intermediate state
@@ -496,16 +479,15 @@ The pull request links the before and after evidence for C06 and identifies the 
 
 ## C07
 
-**Title** · Preview the intended recipients before sending
-
-Held for [C06](#c06).
+[#184](https://github.com/flyingrobots/desk/issues/184) · **Preview the intended recipients before sending**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#184
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#C06, flyingrobots/desk#115]
+.blocked_by: [flyingrobots/desk#115, flyingrobots/desk#183]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/C07
 rfc_row_sha256: c45e397ed072a39878914f8ccd359bfacccfc74c02bb3b7a4ce0317a1c2ea550
@@ -521,7 +503,7 @@ The composer identifies the requested participants from the current roster.
 Default entry belongs to C21. New workspace modes stay outside this milestone.
 
 ## Prerequisites
-- [ ] Row C06 — Addressing starts from a verified draft.
+- [ ] `flyingrobots/desk#183` (C06) — Addressing starts from a verified draft.
 - [ ] `flyingrobots/desk#115` — Preview must use the same routing policy as admission.
 
 ## Safe intermediate state
@@ -556,16 +538,15 @@ The pull request links the before and after evidence for C07 and identifies the 
 
 ## C08
 
-**Title** · Send the active draft exactly once
-
-Held for [C02](#c02), [C07](#c07), [C04](#c04).
+[#185](https://github.com/flyingrobots/desk/issues/185) · **Send the active draft exactly once**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#185
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#C02, flyingrobots/desk#C07, flyingrobots/desk#C04]
+.blocked_by: [flyingrobots/desk#179, flyingrobots/desk#181, flyingrobots/desk#184]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/C08
 rfc_row_sha256: 792ca56fbb0dde5e779dbc664e0bb16e32c778a0ddb1efca55eb7ee3200ac85b
@@ -581,9 +562,9 @@ An explicit send consumes the reviewed draft once.
 Default entry belongs to C21. New workspace modes stay outside this milestone.
 
 ## Prerequisites
-- [ ] Row C02 — The post receipt settles a send.
-- [ ] Row C07 — The visible recipients must match the send basis.
-- [ ] Row C04 — Verify the human post in the same visible thread that will show the answer.
+- [ ] `flyingrobots/desk#179` (C02) — The post receipt settles a send.
+- [ ] `flyingrobots/desk#184` (C07) — The visible recipients must match the send basis.
+- [ ] `flyingrobots/desk#181` (C04) — Verify the human post in the same visible thread that will show the answer.
 
 ## Safe intermediate state
 The current default stays in place. Exercise this change through an isolated trace before live selection.
@@ -617,13 +598,12 @@ The pull request links the before and after evidence for C08 and identifies the 
 
 ## R01
 
-**Title** · Admit a structured stream one record at a time
-
-Creation preview available.
+[#186](https://github.com/flyingrobots/desk/issues/186) · **Admit a structured stream one record at a time**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#186
 .kind: task
 .type: task
 .blocked_by: [flyingrobots/desk#115, flyingrobots/desk#116]
@@ -677,16 +657,15 @@ The pull request links the before and after evidence for R01 and identifies the 
 
 ## R02
 
-**Title** · Publish only the authorized display stream
-
-Held for [R01](#r01).
+[#187](https://github.com/flyingrobots/desk/issues/187) · **Publish only the authorized display stream**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#187
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#R01, flyingrobots/desk#114]
+.blocked_by: [flyingrobots/desk#114, flyingrobots/desk#186]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/R02
 rfc_row_sha256: 0fef5975780af30271014fdbd078f6d2e726f1808d55993d7d8a146d7e30b689
@@ -702,7 +681,7 @@ Only the floor holder’s display text reaches the transcript.
 Default entry belongs to C21. Private user DMs belong to CHAT-05.
 
 ## Prerequisites
-- [ ] Row R01 — Only admitted records have trusted sequence and speaker identity.
+- [ ] `flyingrobots/desk#186` (R01) — Only admitted records have trusted sequence and speaker identity.
 - [ ] `flyingrobots/desk#114` — Verified history owns provisional and final text.
 
 ## Safe intermediate state
@@ -737,13 +716,12 @@ The pull request links the before and after evidence for R02 and identifies the 
 
 ## C11
 
-**Title** · Fence a cancelled reply at its recorded attempt
-
-Creation preview available.
+[#188](https://github.com/flyingrobots/desk/issues/188) · **Fence a cancelled reply at its recorded attempt**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#188
 .kind: task
 .type: task
 .blocked_by: [flyingrobots/desk#115, flyingrobots/desk#116]
@@ -797,16 +775,15 @@ The pull request links the before and after evidence for C11 and identifies the 
 
 ## C09
 
-**Title** · Settle one prepared answer for an open question
-
-Held for [R01](#r01), [R02](#r02), [C11](#c11).
+[#189](https://github.com/flyingrobots/desk/issues/189) · **Settle one prepared answer for an open question**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#189
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#R01, flyingrobots/desk#R02, flyingrobots/desk#C11]
+.blocked_by: [flyingrobots/desk#186, flyingrobots/desk#187, flyingrobots/desk#188]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/C09
 rfc_row_sha256: 3a396272a9043bd420f0be5ed9c0d35ae91eedf5543008b8c8b5e6d2b901d26f
@@ -822,9 +799,9 @@ An undirected Chat question produces at most one prepared public answer.
 Default entry belongs to C21. Private user DMs belong to CHAT-05.
 
 ## Prerequisites
-- [ ] Row R01 — The current floor may award only a verified proposal from the structured protocol.
-- [ ] Row R02 — Publication of the winner uses the admitted display stream.
-- [ ] Row C11 — An unfinished speech attempt must be revocable without losing private work.
+- [ ] `flyingrobots/desk#186` (R01) — The current floor may award only a verified proposal from the structured protocol.
+- [ ] `flyingrobots/desk#187` (R02) — Publication of the winner uses the admitted display stream.
+- [ ] `flyingrobots/desk#188` (C11) — An unfinished speech attempt must be revocable without losing private work.
 
 ## Safe intermediate state
 The current default stays in place. Exercise this change through an isolated trace before live selection.
@@ -858,16 +835,15 @@ The pull request links the before and after evidence for C09 and identifies the 
 
 ## C10
 
-**Title** · Preserve every explicit invitation
-
-Held for [C09](#c09), [C07](#c07).
+[#190](https://github.com/flyingrobots/desk/issues/190) · **Preserve every explicit invitation**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#190
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#C09, flyingrobots/desk#C07]
+.blocked_by: [flyingrobots/desk#184, flyingrobots/desk#189]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/C10
 rfc_row_sha256: 901417cadc6bb6d70bfd17545f7ab87e9ef12a0066cf06871a496f3247b75596
@@ -883,8 +859,8 @@ Each explicitly requested agent receives exactly one public outcome.
 Default entry belongs to C21. Private user DMs belong to CHAT-05.
 
 ## Prerequisites
-- [ ] Row C09 — Sequence. Verify the single-speaker path before exercising multiple invitations.
-- [ ] Row C07 — Sequence. Settle the roster and mention-order examples in the preview before testing the invitation queue.
+- [ ] `flyingrobots/desk#189` (C09) — Sequence. Verify the single-speaker path before exercising multiple invitations.
+- [ ] `flyingrobots/desk#184` (C07) — Sequence. Settle the roster and mention-order examples in the preview before testing the invitation queue.
 
 ## Safe intermediate state
 The current default stays in place. Exercise this change through an isolated trace before live selection.
@@ -918,16 +894,15 @@ The pull request links the before and after evidence for C10 and identifies the 
 
 ## R05
 
-**Title** · Eject context behind an opaque handle
-
-Held for [R01](#r01).
+[#191](https://github.com/flyingrobots/desk/issues/191) · **Eject context behind an opaque handle**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#191
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#22, flyingrobots/desk#R01]
+.blocked_by: [flyingrobots/desk#22, flyingrobots/desk#186]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/R05
 rfc_row_sha256: 3dcb56b3e7a9f10b95ae63dbdbc4c9519172a3fb16940848a36fd1323245466b
@@ -944,7 +919,7 @@ Default entry belongs to C21. Private user DMs belong to CHAT-05.
 
 ## Prerequisites
 - [ ] `flyingrobots/desk#22` — Each participant has its own bounded lookback.
-- [ ] Row R01 — Context commands require an admitted private frame.
+- [ ] `flyingrobots/desk#186` (R01) — Context commands require an admitted private frame.
 
 ## Safe intermediate state
 The current default stays in place. Exercise this change through an isolated trace before live selection.
@@ -978,16 +953,15 @@ The pull request links the before and after evidence for R05 and identifies the 
 
 ## R06
 
-**Title** · Fetch older evidence on the next fresh turn
-
-Held for [R05](#r05).
+[#192](https://github.com/flyingrobots/desk/issues/192) · **Fetch older evidence on the next fresh turn**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#192
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#R05]
+.blocked_by: [flyingrobots/desk#191]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/R06
 rfc_row_sha256: fa576739b853e8787a80f853dabd7ed5670a241175a868acbf7a3d8b18d457f6
@@ -1003,7 +977,7 @@ A valid recall request delivers authorized evidence once on the next eligible in
 Default entry belongs to C21. Private user DMs belong to CHAT-05.
 
 ## Prerequisites
-- [ ] Row R05 — The handle names an immutable selection with bounded visibility.
+- [ ] `flyingrobots/desk#191` (R05) — The handle names an immutable selection with bounded visibility.
 
 ## Safe intermediate state
 The current default stays in place. Exercise this change through an isolated trace before live selection.
@@ -1037,16 +1011,15 @@ The pull request links the before and after evidence for R06 and identifies the 
 
 ## C12
 
-**Title** · Build each new invocation from an authorized room cut
-
-Held for [R06](#r06).
+[#193](https://github.com/flyingrobots/desk/issues/193) · **Build each new invocation from an authorized room cut**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#193
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#R06, flyingrobots/desk#23]
+.blocked_by: [flyingrobots/desk#23, flyingrobots/desk#192]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/C12
 rfc_row_sha256: 7d612cb5db8142b5ee4fff7a49c061cd9b1dc275df82d96b363b4f9ac8ba73bc
@@ -1062,7 +1035,7 @@ Each model attempt begins with only the authorized context for that participant.
 Default entry belongs to C21. Private user DMs belong to CHAT-05.
 
 ## Prerequisites
-- [ ] Row R06 — Fresh prompts must include authorized one-time recall.
+- [ ] `flyingrobots/desk#192` (R06) — Fresh prompts must include authorized one-time recall.
 - [ ] `flyingrobots/desk#23` — Private deliveries must reach the intended recipient once.
 
 ## Safe intermediate state
@@ -1097,16 +1070,15 @@ The pull request links the before and after evidence for C12 and identifies the 
 
 ## C13
 
-**Title** · Show a quiet status line for each turn
-
-Held for [C03](#c03).
+[#194](https://github.com/flyingrobots/desk/issues/194) · **Show a quiet status line for each turn**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#194
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#C03, flyingrobots/desk#116]
+.blocked_by: [flyingrobots/desk#116, flyingrobots/desk#180]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/C13
 rfc_row_sha256: 912b7ad8fea90aa46224495caa3fe10bcdf6373020d4eb0cc090f655161adcfd
@@ -1122,7 +1094,7 @@ One compact status line explains a turn while no answer is visible.
 Default entry belongs to C21. Private user DMs belong to CHAT-05.
 
 ## Prerequisites
-- [ ] Row C03 — The current cut supplies the public participants and disposition.
+- [ ] `flyingrobots/desk#180` (C03) — The current cut supplies the public participants and disposition.
 - [ ] `flyingrobots/desk#116` — Invocation evidence distinguishes activity from an unconfirmed launch.
 
 ## Safe intermediate state
@@ -1157,16 +1129,15 @@ The pull request links the before and after evidence for C13 and identifies the 
 
 ## C14
 
-**Title** · Expand an authorized turn ledger
-
-Held for [C13](#c13).
+[#195](https://github.com/flyingrobots/desk/issues/195) · **Expand an authorized turn ledger**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#195
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#C13]
+.blocked_by: [flyingrobots/desk#194]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/C14
 rfc_row_sha256: 451d6c3a69f4b505a16c6cef4da47709922a4c3257b189bbe2cacfff1aa399a4
@@ -1182,7 +1153,7 @@ Activity reveals the authorized sequence behind a single turn.
 Default entry belongs to C21. Private user DMs belong to CHAT-05.
 
 ## Prerequisites
-- [ ] Row C13 — The inline status identifies the turn whose evidence is requested.
+- [ ] `flyingrobots/desk#194` (C13) — The inline status identifies the turn whose evidence is requested.
 
 ## Safe intermediate state
 The current default stays in place. Exercise this change through an isolated trace before live selection.
@@ -1216,16 +1187,15 @@ The pull request links the before and after evidence for C14 and identifies the 
 
 ## C15
 
-**Title** · Expose Stop while composing a follow-up
-
-Held for [C11](#c11), [C13](#c13).
+[#196](https://github.com/flyingrobots/desk/issues/196) · **Expose Stop while composing a follow-up**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#196
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#C11, flyingrobots/desk#C13]
+.blocked_by: [flyingrobots/desk#188, flyingrobots/desk#194]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/C15
 rfc_row_sha256: fee742b88978c16f5b2be79b49e1ba520143ad54ca29a6cbcbe6452d522db347
@@ -1241,8 +1211,8 @@ Stop remains reachable while the next draft has focus.
 Default entry belongs to C21. Private user DMs belong to CHAT-05.
 
 ## Prerequisites
-- [ ] Row C11 — The action requires an attempt-scoped cancellation command.
-- [ ] Row C13 — The status identifies the current target.
+- [ ] `flyingrobots/desk#188` (C11) — The action requires an attempt-scoped cancellation command.
+- [ ] `flyingrobots/desk#194` (C13) — The status identifies the current target.
 
 ## Safe intermediate state
 The current default stays in place. Exercise this change through an isolated trace before live selection.
@@ -1276,13 +1246,12 @@ The pull request links the before and after evidence for C15 and identifies the 
 
 ## C16
 
-**Title** · Persist the quiet Chat preset
-
-Creation preview available.
+[#197](https://github.com/flyingrobots/desk/issues/197) · **Persist the quiet Chat preset**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#197
 .kind: task
 .type: task
 .blocked_by: [flyingrobots/desk#121]
@@ -1335,16 +1304,15 @@ The pull request links the before and after evidence for C16 and identifies the 
 
 ## R04
 
-**Title** · Authorize a timed tool directive exactly once
-
-Held for [R01](#r01), [R02](#r02).
+[#198](https://github.com/flyingrobots/desk/issues/198) · **Authorize a timed tool directive exactly once**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#198
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#R01, flyingrobots/desk#111, flyingrobots/desk#R02]
+.blocked_by: [flyingrobots/desk#111, flyingrobots/desk#186, flyingrobots/desk#187]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/R04
 rfc_row_sha256: 62e11067a5ab5dd9fec3f5548d4d488a712cc61ce2279eb0d6acabb03485d7c2
@@ -1360,9 +1328,9 @@ A typed tool command can execute only under its own grant at the declared time.
 Default entry belongs to C21. Private user DMs belong to CHAT-05.
 
 ## Prerequisites
-- [ ] Row R01 — Each command needs a verified frame identity.
+- [ ] `flyingrobots/desk#186` (R01) — Each command needs a verified frame identity.
 - [ ] `flyingrobots/desk#111` — Pure tool execution returns an admitted result.
-- [ ] Row R02 — After-reply commands require a verified publication.
+- [ ] `flyingrobots/desk#187` (R02) — After-reply commands require a verified publication.
 
 ## Safe intermediate state
 The current default stays in place. Exercise this change through an isolated trace before live selection.
@@ -1396,16 +1364,15 @@ The pull request links the before and after evidence for R04 and identifies the 
 
 ## R07
 
-**Title** · Let a silent participant finish private work
-
-Held for [R04](#r04), [R06](#r06), [C09](#c09), [C12](#c12).
+[#199](https://github.com/flyingrobots/desk/issues/199) · **Let a silent participant finish private work**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#199
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#R04, flyingrobots/desk#R06, flyingrobots/desk#23, flyingrobots/desk#C09, flyingrobots/desk#C12]
+.blocked_by: [flyingrobots/desk#23, flyingrobots/desk#189, flyingrobots/desk#192, flyingrobots/desk#193, flyingrobots/desk#198]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/R07
 rfc_row_sha256: 4be03bf36829b4a332efbc7d295dee8244b456eaed387383e5a935bf31d01c4d
@@ -1421,11 +1388,11 @@ A listener can finish permitted private work without publishing or delaying the 
 Default entry belongs to C21. Private user DMs belong to CHAT-05.
 
 ## Prerequisites
-- [ ] Row R04 — Tool work requires independently authorized attempts.
-- [ ] Row R06 — Recall must survive a pass.
+- [ ] `flyingrobots/desk#198` (R04) — Tool work requires independently authorized attempts.
+- [ ] `flyingrobots/desk#192` (R06) — Recall must survive a pass.
 - [ ] `flyingrobots/desk#23` — Private messages need the recipient inbox.
-- [ ] Row C09 — The open round must close without waiting for listeners.
-- [ ] Row C12 — Delivery to a listener must be checked against the next fresh prompt.
+- [ ] `flyingrobots/desk#189` (C09) — The open round must close without waiting for listeners.
+- [ ] `flyingrobots/desk#193` (C12) — Delivery to a listener must be checked against the next fresh prompt.
 
 ## Safe intermediate state
 The current default stays in place. Exercise this change through an isolated trace before live selection.
@@ -1459,16 +1426,15 @@ The pull request links the before and after evidence for R07 and identifies the 
 
 ## C17
 
-**Title** · Mount live Chat behind the workspace selector
-
-Held for [C04](#c04), [C08](#c08), [C16](#c16), [C10](#c10), [C12](#c12), [C15](#c15), [R02](#r02), [R07](#r07).
+[#200](https://github.com/flyingrobots/desk/issues/200) · **Mount live Chat behind the workspace selector**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#200
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#C04, flyingrobots/desk#C08, flyingrobots/desk#C16, flyingrobots/desk#C10, flyingrobots/desk#C12, flyingrobots/desk#C15, flyingrobots/desk#R02, flyingrobots/desk#R07]
+.blocked_by: [flyingrobots/desk#181, flyingrobots/desk#185, flyingrobots/desk#187, flyingrobots/desk#190, flyingrobots/desk#193, flyingrobots/desk#196, flyingrobots/desk#197, flyingrobots/desk#199]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/C17
 rfc_row_sha256: 9d4b39e64ef385719cd264da4ea32b6660a60f2a7f7dcf5c8832aa80ebcfd38e
@@ -1484,14 +1450,14 @@ Selecting Chat after the title opens the real bound room.
 Default entry belongs to C21. New workspace modes stay outside this milestone.
 
 ## Prerequisites
-- [ ] Row C04 — The selected face needs a live thread.
-- [ ] Row C08 — The composer must submit to the bound room.
-- [ ] Row C16 — Selection must restore verified defaults.
-- [ ] Row C10 — Directed turns must route correctly.
-- [ ] Row C12 — Live dispatch needs a bounded prompt.
-- [ ] Row C15 — The workspace must expose cancellation.
-- [ ] Row R02 — The live display needs the authorized sentence stream.
-- [ ] Row R07 — Silent work must be isolated from public presentation.
+- [ ] `flyingrobots/desk#181` (C04) — The selected face needs a live thread.
+- [ ] `flyingrobots/desk#185` (C08) — The composer must submit to the bound room.
+- [ ] `flyingrobots/desk#197` (C16) — Selection must restore verified defaults.
+- [ ] `flyingrobots/desk#190` (C10) — Directed turns must route correctly.
+- [ ] `flyingrobots/desk#193` (C12) — Live dispatch needs a bounded prompt.
+- [ ] `flyingrobots/desk#196` (C15) — The workspace must expose cancellation.
+- [ ] `flyingrobots/desk#187` (R02) — The live display needs the authorized sentence stream.
+- [ ] `flyingrobots/desk#199` (R07) — Silent work must be isolated from public presentation.
 
 ## Safe intermediate state
 The selector requires an explicit choice. First entry still uses the previous default.
@@ -1525,16 +1491,15 @@ The pull request links the before and after evidence for C17 and identifies the 
 
 ## C18
 
-**Title** · Restore a conversation across presentation changes
-
-Held for [C17](#c17), [C05](#c05), [C14](#c14).
+[#201](https://github.com/flyingrobots/desk/issues/201) · **Restore a conversation across presentation changes**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#201
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#C17, flyingrobots/desk#C05, flyingrobots/desk#C14]
+.blocked_by: [flyingrobots/desk#182, flyingrobots/desk#195, flyingrobots/desk#200]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/C18
 rfc_row_sha256: 3260aea12d11e78f5b9cddabc9ff5f93acb961f003bd3c1ba84c9ec55aeb41dd
@@ -1550,9 +1515,9 @@ A change of face or preset preserves the active conversation.
 Default entry belongs to C21. New workspace modes stay outside this milestone.
 
 ## Prerequisites
-- [ ] Row C17 — The selector supplies a mounted live conversation.
-- [ ] Row C05 — The reader position has a durable identity.
-- [ ] Row C14 — An open drawer has a recorded focus target.
+- [ ] `flyingrobots/desk#200` (C17) — The selector supplies a mounted live conversation.
+- [ ] `flyingrobots/desk#182` (C05) — The reader position has a durable identity.
+- [ ] `flyingrobots/desk#195` (C14) — An open drawer has a recorded focus target.
 
 ## Safe intermediate state
 Chat remains opt-in. A failure blocks default entry.
@@ -1586,16 +1551,15 @@ The pull request links the before and after evidence for C18 and identifies the 
 
 ## C22
 
-**Title** · Review a final dictated draft in Chat
-
-Held for [C06](#c06).
+[#202](https://github.com/flyingrobots/desk/issues/202) · **Review a final dictated draft in Chat**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#202
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#C06]
+.blocked_by: [flyingrobots/desk#183]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/C22
 rfc_row_sha256: bdb3bd009f9b30fc1261f10cfee5ce0809eb60f9434a63d1d23bb401ce465786
@@ -1611,7 +1575,7 @@ A final dictation result enters the same editable Chat draft as typed text.
 Default entry belongs to C21. New workspace modes stay outside this milestone.
 
 ## Prerequisites
-- [ ] Row C06 — The composer owns the current reviewed draft.
+- [ ] `flyingrobots/desk#183` (C06) — The composer owns the current reviewed draft.
 
 ## Safe intermediate state
 The current default stays in place. Exercise this change through an isolated trace before live selection.
@@ -1645,16 +1609,15 @@ The pull request links the before and after evidence for C22 and identifies the 
 
 ## C19
 
-**Title** · Prove the live two-recipient conversation
-
-Held for [C17](#c17), [C14](#c14), [C22](#c22).
+[#203](https://github.com/flyingrobots/desk/issues/203) · **Prove the live two-recipient conversation**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#203
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#C17, flyingrobots/desk#C14, flyingrobots/desk#C22]
+.blocked_by: [flyingrobots/desk#195, flyingrobots/desk#200, flyingrobots/desk#202]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/C19
 rfc_row_sha256: 73506f852cf09949b492cca187b0519ec656f1998999fbb01a4de3928c85a3ff
@@ -1670,9 +1633,9 @@ One reproducible trace explains a direct conversation in both renderers.
 Default entry belongs to C21. New workspace modes stay outside this milestone.
 
 ## Prerequisites
-- [ ] Row C17 — The real entry path must exist.
-- [ ] Row C14 — The exercise verifies each recipient’s final evidence.
-- [ ] Row C22 — The input trace includes review of a sealed synthetic utterance.
+- [ ] `flyingrobots/desk#200` (C17) — The real entry path must exist.
+- [ ] `flyingrobots/desk#195` (C14) — The exercise verifies each recipient’s final evidence.
+- [ ] `flyingrobots/desk#202` (C22) — The input trace includes review of a sealed synthetic utterance.
 
 ## Safe intermediate state
 Chat remains opt-in. A failure blocks default entry.
@@ -1706,16 +1669,15 @@ The pull request links the before and after evidence for C19 and identifies the 
 
 ## C20
 
-**Title** · Prove an offline reopen from Echo alone
-
-Held for [C19](#c19), [C05](#c05).
+[#204](https://github.com/flyingrobots/desk/issues/204) · **Prove an offline reopen from Echo alone**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#204
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#C19, flyingrobots/desk#C05]
+.blocked_by: [flyingrobots/desk#182, flyingrobots/desk#203]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/C20
 rfc_row_sha256: 7ee8534ef3bcc665e6d37eb1cb8f4b06a404df8c39dcdfd3984ce5165384a6ee
@@ -1731,8 +1693,8 @@ Reopening a saved room reproduces its authorized transcript without live effects
 Default entry belongs to C21. New workspace modes stay outside this milestone.
 
 ## Prerequisites
-- [ ] Row C19 — Sequence. Freeze the accepted live trace before checking restart parity.
-- [ ] Row C05 — The recovered window must resolve the authorized anchor.
+- [ ] `flyingrobots/desk#203` (C19) — Sequence. Freeze the accepted live trace before checking restart parity.
+- [ ] `flyingrobots/desk#182` (C05) — The recovered window must resolve the authorized anchor.
 
 ## Safe intermediate state
 Chat remains opt-in. A failure blocks default entry.
@@ -1766,16 +1728,15 @@ The pull request links the before and after evidence for C20 and identifies the 
 
 ## R03
 
-**Title** · Route speech and captions from the same published sentence
-
-Held for [R02](#r02).
+[#205](https://github.com/flyingrobots/desk/issues/205) · **Route speech and captions from the same published sentence**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#205
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#R02, flyingrobots/desk#123]
+.blocked_by: [flyingrobots/desk#123, flyingrobots/desk#187]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/R03
 rfc_row_sha256: bee2b0ffd1c4e80aae5e698c569456ed2d50a23ac294ca09c23ab181f83c3084
@@ -1791,7 +1752,7 @@ Each opted-in playback segment matches the published sentence and its subtitle.
 Default entry belongs to C21. Private user DMs belong to CHAT-05.
 
 ## Prerequisites
-- [ ] Row R02 — The published sentence supplies the sole public source.
+- [ ] `flyingrobots/desk#187` (R02) — The published sentence supplies the sole public source.
 - [ ] `flyingrobots/desk#123` — Speech needs a witnessed playback attempt.
 
 ## Safe intermediate state
@@ -1826,16 +1787,15 @@ The pull request links the before and after evidence for R03 and identifies the 
 
 ## C23
 
-**Title** · Prove structured replies through the live adapter
-
-Held for [C17](#c17), [R03](#r03), [C19](#c19).
+[#206](https://github.com/flyingrobots/desk/issues/206) · **Prove structured replies through the live adapter**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#206
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#C17, flyingrobots/desk#R03, flyingrobots/desk#C19]
+.blocked_by: [flyingrobots/desk#200, flyingrobots/desk#203, flyingrobots/desk#205]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/C23
 rfc_row_sha256: 44b06f262710a123fc1dec2f4854fc5c36ebd07279fd72f8e9f8caf95f4e05ea
@@ -1851,9 +1811,9 @@ A recorded live conversation reproduces the same public and private outcomes fro
 Default entry belongs to C21. New workspace modes stay outside this milestone.
 
 ## Prerequisites
-- [ ] Row C17 — The opt-in live entry point supplies the real adapter and listener path.
-- [ ] Row R03 — Display, narration and subtitles have separate destinations.
-- [ ] Row C19 — Sequence. Check split protocol records on the same live fixture after the two-recipient baseline passes.
+- [ ] `flyingrobots/desk#200` (C17) — The opt-in live entry point supplies the real adapter and listener path.
+- [ ] `flyingrobots/desk#205` (R03) — Display, narration and subtitles have separate destinations.
+- [ ] `flyingrobots/desk#203` (C19) — Sequence. Check split protocol records on the same live fixture after the two-recipient baseline passes.
 
 ## Safe intermediate state
 Chat remains opt-in. A failure blocks default entry.
@@ -1887,16 +1847,15 @@ The pull request links the before and after evidence for C23 and identifies the 
 
 ## C21
 
-**Title** · Make Chat the first workspace after the title
-
-Held for [C18](#c18), [C23](#c23), [C20](#c20).
+[#207](https://github.com/flyingrobots/desk/issues/207) · **Make Chat the first workspace after the title**
 
 ````markdown
 ```yaml
 .dag: issue-dag/2
+.id: flyingrobots/desk#207
 .kind: task
 .type: task
-.blocked_by: [flyingrobots/desk#C18, flyingrobots/desk#C23, flyingrobots/desk#C20]
+.blocked_by: [flyingrobots/desk#201, flyingrobots/desk#204, flyingrobots/desk#206]
 .size_hours: 1
 rfc: audit/live-chat-plan.md#1/C21
 rfc_row_sha256: c416415b91cb0952c62c46a1292a769f8fc177fc17f379c8df1239651927da1f
@@ -1912,9 +1871,9 @@ A new session enters Chat by default after the existing title screen.
 Inspector and branching (CHAT-05) stay separate.
 
 ## Prerequisites
-- [ ] Row C18 — Switching and restoration must preserve the same session.
-- [ ] Row C23 — Structured response parity is a release condition.
-- [ ] Row C20 — Offline restart is a release condition.
+- [ ] `flyingrobots/desk#201` (C18) — Switching and restoration must preserve the same session.
+- [ ] `flyingrobots/desk#206` (C23) — Structured response parity is a release condition.
+- [ ] `flyingrobots/desk#204` (C20) — Offline restart is a release condition.
 
 ## Safe intermediate state
 A saved workspace preference still wins. Existing rooms reopen with the same identities.

@@ -8,7 +8,7 @@ GitHub owns issue scope, acceptance and dependencies. The [WARP checklist](warp-
 
 ## Live chat
 
-**Decision · 2027-01-02.** Follow the [accepted delivery order](../docs/topics/workspace/chat-first.md#delivery-order). The first release covers CHAT-01 through CHAT-04. CHAT-05 and WARP Drive are separate work. The [compiled milestone proposal](live-chat-plan.md) and [issue packet](live-chat-issues.md) distinguish new sequencing from existing GitHub edges. The inventory below retains its January 1 snapshot.
+**Decision · 2027-01-02.** Follow the [accepted delivery order](../docs/topics/workspace/chat-first.md#delivery-order). The first release covers CHAT-01 through CHAT-04. CHAT-05 and WARP Drive are separate work. [Milestone #177](https://github.com/flyingrobots/desk/issues/177) is filed. Use the [compiled plan](live-chat-plan.md) and [issue packet](live-chat-issues.md) for live dependencies. The inventory below retains its January 1 snapshot.
 
 The [thread](../src/ui/chat-thread.ts) consumes a room observation in [offline replay](../experiments/rune-block/chat-preview.mjs). The [live entry](../experiments/rune-block/window.mjs) still mounts the workspace. The [promoted kernel](../rust/chat-kernel/Cargo.toml) and closed [#141](https://github.com/flyingrobots/desk/issues/141) establish a starting point for room work. They do not establish that the live workspace uses the kernel to select a speaker.
 
@@ -24,7 +24,7 @@ The [thread](../src/ui/chat-thread.ts) consumes a room observation in [offline r
 
 ## Recorded prerequisites
 
-Arrows mean the issue on the left must close first. These are the declared relationships relevant to Chat, including completed parents. Container membership, recommended sequence and local card dependencies do not add edges.
+Arrows mean the issue on the left must close first. The following list records the January 1 baseline. The [January 2 graph](live-chat-plan.md#intentional-order) also encodes sequencing, including the new [#208](https://github.com/flyingrobots/desk/issues/208) contract check after #113. The earlier #26 and #70 investigations are complete.
 
 - [#19](https://github.com/flyingrobots/desk/issues/19) (closed) → [#108](https://github.com/flyingrobots/desk/issues/108). [#104](https://github.com/flyingrobots/desk/issues/104) (closed) → [#113](https://github.com/flyingrobots/desk/issues/113). There is no recorded edge between [#108](https://github.com/flyingrobots/desk/issues/108) and [#113](https://github.com/flyingrobots/desk/issues/113).
 - [#26](https://github.com/flyingrobots/desk/issues/26) and [#113](https://github.com/flyingrobots/desk/issues/113) → [#115](https://github.com/flyingrobots/desk/issues/115). [#26](https://github.com/flyingrobots/desk/issues/26) and [#107](https://github.com/flyingrobots/desk/issues/107) → [#114](https://github.com/flyingrobots/desk/issues/114). [#79](https://github.com/flyingrobots/desk/issues/79) and [#106](https://github.com/flyingrobots/desk/issues/106) → [#107](https://github.com/flyingrobots/desk/issues/107).
@@ -34,6 +34,8 @@ Arrows mean the issue on the left must close first. These are the declared relat
 - [#159](https://github.com/flyingrobots/desk/issues/159) and [#160](https://github.com/flyingrobots/desk/issues/160) (closed) → [#161](https://github.com/flyingrobots/desk/issues/161) → [#162](https://github.com/flyingrobots/desk/issues/162). [#3](https://github.com/flyingrobots/desk/issues/3) still lists [#162](https://github.com/flyingrobots/desk/issues/162) and [echo#1728](https://github.com/flyingrobots/echo/issues/1728). The native host work did not close [#107](https://github.com/flyingrobots/desk/issues/107) or [#114](https://github.com/flyingrobots/desk/issues/114).
 
 ### Scope changes to propose
+
+The table records January 1 suggestions. The [filing record](live-chat-issues.md#acceptance-corrections) documents the subsequent changes to #41, #113 and #115.
 
 | Issue | Mismatch | Suggested acceptance change |
 | --- | --- | --- |
