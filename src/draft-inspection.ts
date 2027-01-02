@@ -3,7 +3,9 @@ import type { DeskEngine, DraftChanged, DraftInspection, InspectDraft } from './
 
 // Inputs and positions are UTF-16 offsets into one immutable draft. Only the
 // inspection worldline advances. Its atoms contain no copy of the draft text.
-export function inspectPosition(text: string, from: number, key: InspectDraft['key']): number | undefined {
+export function inspectPosition(
+  text: string, from: number, key: InspectDraft['key'], initial = false,
+): number | undefined {
   if (!Number.isSafeInteger(from) || from < 0 || from > text.length) return;
   let start = 0;
   let left = 0;
@@ -16,7 +18,13 @@ export function inspectPosition(text: string, from: number, key: InspectDraft['k
     left = start;
     start += part.length;
   }
-  if (start !== from) return;
+  if (start !== from) {
+    // Inserting before a combining mark can join the two sides of the
+    // original cursor. Only the observed editor offset may be interior.
+    if (!initial) return;
+    right = start;
+    from = left;
+  }
   switch (key) {
     case 'left': return left;
     case 'right': return right;
@@ -38,7 +46,7 @@ export function openInspection(source: DraftChanged, view: DeskEngine & { dispos
       const { type, source: basis, previous, from, key } = command;
       if (type !== 'draft.inspect' || !basis || basis !== source.basis || previous !== latest?.commitId
         || (latest && latest.cursor !== from) || view.unavailable) return;
-      const cursor = inspectPosition(source.text, from, key);
+      const cursor = inspectPosition(source.text, from, key, latest === undefined);
       if (cursor === undefined) return;
       const step = { type, source: basis, previous, from, key, cursor };
       const text = JSON.stringify({ version: 1, actor: 'human:local', ...step });

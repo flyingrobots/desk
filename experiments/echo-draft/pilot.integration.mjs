@@ -489,6 +489,11 @@ test('inspection respects emoji boundaries and CRLF', () => {
   assert.equal(inspectPosition(text, 3, 'left'), undefined);
   assert.equal(inspectPosition(text, 1, 'home'), undefined);
   assert.equal(inspectPosition(text, 5, 'home'), 4);
+  assert.equal(inspectPosition(text, 3, 'home', true), 0);
+  assert.equal(inspectPosition(text, 3, 'end', true), 2);
+  assert.equal(inspectPosition(text, 3, 'left', true), 2);
+  assert.equal(inspectPosition(text, 3, 'right', true), 4);
+  assert.equal(inspectPosition(text, text.length + 1, 'right', true), undefined);
 });
 
 test('read-only recovery can scroll through a long draft without editing', async t => {
@@ -545,10 +550,46 @@ test('read-only recovery can scroll through a long draft without editing', async
   for (const { cursor: expected, commitId, ...input } of trace) {
     assert.deepEqual(replay.move(input), { ...input, cursor: expected, commitId });
   }
-  assert.equal(replay.move({ type: 'draft.inspect', from: 0, key: 'home', source: 'foreign' }), undefined);
+  const head = trace.at(-1);
+  const next = { type: 'draft.inspect', from: head.cursor, previous: head.commitId, key: 'home', source: basis };
+  assert.equal(replay.move({ ...next, source: 'foreign' }), undefined);
+  assert.equal(replay.move({ ...next, from: 1 }), undefined);
+  assert.equal(replay.move(next).previous, head.commitId);
   assert.equal(runtime.model.text, text);
   assert.equal(ticks, 2);
 });
+
+for (const [first, second] of [['🇺', '🇸'], ['a', '\u0301']]) {
+  test('inspection can leave a cursor inside a newly combined grapheme ' + first + second, async t => {
+    let ticks = 0;
+    const engine = openEchoDraftEngine(bindings, 'normal', () => {
+      if (++ticks === 3) throw Error('receipt unavailable');
+    });
+    const ctx = initDefaultContext();
+    let paste;
+    const app = createDeskApp(ctx, engine, undefined, undefined, [], undefined, 0,
+      undefined, emit => { paste = emit; return { dispose() {} }; });
+    const runtime = await testRuntime(app, { ctx, pulseFps: false });
+    t.after(async () => { await runtime.teardown(); engine.dispose(); });
+    await runtime.resize(100, 24);
+    const prefix = 'prefix\nb\nc\nd\ne\nf\ng\n';
+    paste(prefix + second);
+    await runtime.settle();
+    await runtime.press('\x1b[D');
+    paste(first);
+    await runtime.settle();
+    await runtime.press('\r');
+    assert.equal(engine.unavailable, true);
+    assert.equal(runtime.model.text, prefix + first + second);
+    assert.equal(runtime.model.cursor, prefix.length + first.length);
+    await runtime.press('\x1b[D');
+    assert.equal(runtime.model.inspection?.cursor, prefix.length);
+    await runtime.press('\x1b[C');
+    assert.equal(runtime.model.inspection.cursor, runtime.model.text.length);
+    assert.equal(runtime.model.cursor, prefix.length + first.length);
+    assert.equal(ticks, 3);
+  });
+}
 
 for (const committed of [false, true]) {
   test(`failed pilot readback stops the adapter, committed=${committed}`, async t => {
