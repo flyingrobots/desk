@@ -2,14 +2,14 @@
 title: "RFC 0001: Schema-driven Desk settings"
 summary: "Author each setting once and project it into Rust, TypeScript, the CLI, and the workspace."
 type: rfc
-status: proposed
+status: accepted
 visibility: private
 created: 2026-12-16T17:17:00-08:00
 ---
 
 # RFC 0001: Schema-driven Desk settings
 
-**Status: Proposed for review**
+**Accepted in part.** The [F2 settings decision](adr-desk-settings-echo-boundary.md) governs ownership, the canonical schema, startup precedence and persistence. It supersedes the original two-setting scope and session-only proposal. The diagrams, flags and generator layout below remain illustrative.
 
 Give Desk one authored GraphQL file, `schema/desk.graphql`. Inside it, each setting has one canonical field. The CLI exposes that field, the workspace displays or applies it, and Rust owns its effective value. Theme and cursor visibility are the first two examples.
 
@@ -235,11 +235,11 @@ npm start -- open --theme PORCELAIN --cursor HIDE
 
 _Listing 2. Proposed launch options for a light session with the editor cursor hidden._
 
-Persistence is the remaining scope decision. The proposal keeps the first slice session-scoped. With saved preferences, startup precedence would be defaults, saved preferences, then explicit launch flags. Temporary launch flags would leave saved preferences intact.
+Saved participant preferences survive restart. Explicit launch flags override saved values for the session only. See the [startup rules](adr-desk-settings-echo-boundary.md#what-survives-restart) for scope and recovery.
 
 ## Acceptance and approval
 
-Approval covers the single authored SDL and the first two settings. Verify that every CLI flag and UI binding resolves to its canonical field, generation is repeatable, invalid CLI values fail before opening the terminal, and the effective value reaches the first frame and updates after a drawer edit. Persistence can be approved independently.
+The decision covers the single authored SDL and the full F2 inventory. Verify that every CLI flag and UI binding resolves to its canonical field, generation is repeatable, invalid CLI values fail before opening the terminal, and the effective value reaches the first frame and updates after a drawer edit.
 
 ```mermaid
 requirementDiagram

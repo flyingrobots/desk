@@ -113,7 +113,32 @@ To investigate a turn, match the `turn` in the chat log to `event.change.room.tu
 
 On interactive launch with configured agents, Desk silently synthesizes a short sample in the same Kokoro worker used for replies. It sends a single one-token “Hi” probe per distinct loopback server and selected model on OpenAI-compatible profiles. These background requests use no room history, create no chat messages and never invoke CLI agents. They can load models into memory. The ledger reports readiness or failure and elapsed time. Offline previews skip both probes.
 
-Desk shows text as it arrives and starts local speech at the first complete sentence. Agents that buffer their output appear only when they release it. Desk prefers Kokoro when it is installed and otherwise uses the available system voice. Kokoro gives Codex and `agy` separate voices with a light echo. Use **F2 → Display → Read agent replies** to switch engines or turn speech off for the session. Kokoro synthesizes the reply in sentence-sized chunks, and Desk plays each chunk while the next is prepared. Subtitles advance during speech and fade after playback. **Download Kokoro** installs and prepares the standalone local engine when `uv` and an audio player are available.
+Desk can preview plain prose as it arrives. For structured replies Desk waits for a complete valid turn and records the reply before showing its sentences. Desk prefers Kokoro when it is installed and otherwise uses the available system voice. Kokoro gives Codex and `agy` separate voices with a light echo. Use **F2 → Display → Read agent replies** to switch engines or turn speech off for the session. Kokoro synthesizes the reply in sentence-sized chunks, and Desk plays each chunk while the next is prepared. Subtitles advance during speech and fade after playback. **Download Kokoro** installs and prepares the standalone local engine when `uv` and an audio player are available.
+
+### Kitten reply protocol
+
+Return one JSON object per nonblank line. The [CLI and speech test](../../../test/agent-jsonl.test.mjs) uses this turn.
+
+```jsonl
+{"type":"reply","display":"**Four.**","spoken":"Two plus two.","subtitles":"4"}
+{"type":"message","to":"agy","body":"private"}
+{"type":"reply","display":"Next.","spoken":"Next up!"}
+```
+
+Desk displays the two `display` values on separate lines and speaks “Two plus two. Next up!” The message stays out of the public reply and speech. The adapter validates message, handoff and context records. Delivery, changes to the floor and context updates are unavailable. A structured tool request rejects the turn with `Structured Desk tools unavailable.` until an independent grant and release path exists.
+
+The [wire validator](../../../src/agent-protocol.ts) accepts at most 64 records, 16,384 UTF-8 bytes per nonblank line and 96,000 bytes per turn. CLI stdout has a separate 256,000-byte ceiling for legacy replies. Text limits below count UTF-16 code units. Text must contain a non-whitespace character. Use LF or CRLF. A single enclosing Markdown fence with no language, `json` or `jsonl` is accepted. Unknown tags, extra fields, duplicate keys, non-finite numbers, nesting beyond 16 levels and mixed prose and directives invalidate the turn. The error `Invalid Desk JSONL turn.` carries no model output.
+
+| `type` | Fields and behavior |
+| --- | --- |
+| `reply` | One sentence in `display`. Optional `spoken` defaults to plain speech from the display. Optional `subtitles` defaults to the speech text. Each field has an 8,192-unit limit. The terminal event carries subtitles. The current player still times captions from speech. |
+| `bid` | During preparation return just one bid with integer `score` from 1 to 10 and a complete `reply` of up to 4,096 units. |
+| `pass` | No other fields. Ends a turn without a reply. A direct invitation requires a reply. |
+| `handoff`, `message` | Use `to` with a lowercase profile ID of up to 64 characters and either `reason` for a handoff (512 units) or `body` for a message (4,096). |
+| `context` | Specify `lookback` (integer 0–256), `query` or both. A query contains `agent`, `contains` (256 units) or both. Alternatively use `op` of `eject` with `ids` and `label` (256), `fetch` with `handle` and `purpose` (512), or `pin` with `ids` and integer `turns` (1–32). Supply 1–32 IDs. IDs and handles take up to 128 ASCII letters, digits, underscores, periods, colons or hyphens. |
+| `tool` | Supply a `name` matching `[a-z][a-z0-9-]{0,31}`, an `args` object and a `when` value. In the [controlled timing tests](../../../test/agent-protocol.test.mjs), `before_reply` precedes publication, `after_reply` requires successful publication and `immediate` follows its position relative to the first reply record. Requests retain their order within each phase. |
+
+Ordinary prose, `---DESK SPEECH---`, `[PASS]`, legacy prepared answers and separate `DESK_TOOL` and `DESK_CHAT_SEARCH` calls remain supported. Do not combine those formats with JSONL.
 
 ## Project profile history
 

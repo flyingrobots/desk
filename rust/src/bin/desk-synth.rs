@@ -3,11 +3,13 @@
 
 mod audio;
 mod live;
+mod track_input;
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
+use track_input::Refusal;
 
 use desk_core::ambient::track::{
     DelaySpec, NoteEvent, OscillatorPatch, ReverbSpec, TrackSpec, Waveform, render_track_frames,
@@ -38,8 +40,8 @@ struct CliOptions {
     playback: Playback,
 }
 
-fn parse_args() -> CliOptions {
-    let args: Vec<String> = env::args().skip(1).collect();
+fn parse_args(args: &[String]) -> Result<CliOptions, Refusal> {
+    let mut selected = false;
     let mut opts = CliOptions {
         out_path: None,
         play: true,
@@ -52,37 +54,63 @@ fn parse_args() -> CliOptions {
         match flag.as_str() {
             "--out" => {
                 idx += 1;
-                if let Some(val) = args.get(idx) {
-                    opts.out_path = Some(PathBuf::from(val));
-                    opts.play = false;
-                }
+                let val = args
+                    .get(idx)
+                    .filter(|s| !s.starts_with("--"))
+                    .ok_or(Refusal::Source)?;
+                opts.out_path = Some(PathBuf::from(val));
+                opts.play = false;
             }
-            "--track-stdin" => opts.track_stdin = true,
+            "--track-stdin" | "--demo" if !selected => {
+                selected = true;
+                opts.track_stdin = flag == "--track-stdin";
+            }
             "--loop" => opts.playback = Playback::Loop,
             "--telemetry" => opts.telemetry = true,
             "--play" => opts.play = true,
-            _ => {}
+            _ => return Err(Refusal::Source),
         }
         idx += 1;
     }
-    opts
+    selected.then_some(opts).ok_or(Refusal::Source)
 }
 
 fn main() -> ExitCode {
-    if env::args().nth(1).as_deref() == Some("--live") {
+    let args: Vec<_> = env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--live")
+        && !args
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "--demo" | "--track-stdin"))
+    {
         return live::play();
     }
-    let opts = parse_args();
-    let mut spec = if opts.track_stdin {
-        parse_track_stdin().unwrap_or_else(demo_track)
+    match run(&args, io::stdin().lock(), render) {
+        Ok(code) => code,
+        Err(reason) => {
+            eprintln!("desk-synth: {reason:?}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(
+    args: &[String],
+    input: impl BufRead,
+    player: impl FnOnce(CliOptions, &TrackSpec) -> ExitCode,
+) -> Result<ExitCode, Refusal> {
+    let opts = parse_args(args)?;
+    let spec = if opts.track_stdin {
+        track_input::parse(input)?
     } else {
         demo_track()
     };
-    spec.bpm = normalize_bpm(spec.bpm);
+    Ok(player(opts, &spec))
+}
 
-    let mut frames = render_track_frames(&spec, SAMPLE_RATE);
+fn render(opts: CliOptions, spec: &TrackSpec) -> ExitCode {
+    let mut frames = render_track_frames(spec, SAMPLE_RATE);
     if matches!(opts.playback, Playback::Loop) {
-        let period = loop_length(&spec);
+        let period = loop_length(spec);
         if period == 0 || period > frames.len() {
             eprintln!("Loop exceeds the render limit");
             return ExitCode::FAILURE;
@@ -141,134 +169,6 @@ fn main() -> ExitCode {
     }
 
     ExitCode::SUCCESS
-}
-
-fn parse_track_stdin() -> Option<TrackSpec> {
-    let stdin = io::stdin();
-    let mut spec = TrackSpec {
-        bpm: 72.0,
-        ticks_per_beat: 4,
-        patches: Vec::new(),
-        notes: Vec::new(),
-        delay: DelaySpec {
-            left_ms: 351.0,
-            right_ms: 468.0,
-            feedback: 0.55,
-            damp: 0.50,
-            mix: 0.40,
-        },
-        reverb: ReverbSpec {
-            room_size: 0.80,
-            damp: 0.30,
-            mix: 0.50,
-        },
-    };
-    let mut saw_track = false;
-    for line in stdin.lock().lines().map_while(Result::ok) {
-        let trimmed = line.trim();
-        if trimmed == "END" {
-            break;
-        }
-        if let Some(rest) = trimmed.strip_prefix("TRACK ") {
-            saw_track = true;
-            for (k, v) in kv_pairs(rest) {
-                match k {
-                    "bpm" => {
-                        if let Ok(parsed) = v.parse::<f64>() {
-                            spec.bpm = normalize_bpm(parsed);
-                        }
-                    }
-                    "ticks_per_beat" => spec.ticks_per_beat = v.parse().unwrap_or(4),
-                    _ => {}
-                }
-            }
-        } else if let Some(rest) = trimmed.strip_prefix("DELAY ") {
-            apply_delay(&mut spec.delay, rest);
-        } else if let Some(rest) = trimmed.strip_prefix("REVERB ") {
-            apply_reverb(&mut spec.reverb, rest);
-        } else if let Some(rest) = trimmed.strip_prefix("PATCH ") {
-            spec.patches.push(parse_patch(rest));
-        } else if let Some(rest) = trimmed.strip_prefix("NOTE ") {
-            spec.notes.push(parse_note(rest));
-        }
-    }
-    saw_track.then_some(spec)
-}
-
-fn kv_pairs(s: &str) -> impl Iterator<Item = (&str, &str)> {
-    s.split_whitespace().filter_map(|tok| tok.split_once('='))
-}
-
-fn apply_delay(delay: &mut DelaySpec, rest: &str) {
-    for (k, v) in kv_pairs(rest) {
-        match k {
-            "left_ms" => delay.left_ms = v.parse().unwrap_or(delay.left_ms),
-            "right_ms" => delay.right_ms = v.parse().unwrap_or(delay.right_ms),
-            "feedback" => delay.feedback = v.parse().unwrap_or(delay.feedback),
-            "damp" => delay.damp = v.parse().unwrap_or(delay.damp),
-            "mix" => delay.mix = v.parse().unwrap_or(delay.mix),
-            _ => {}
-        }
-    }
-}
-
-fn apply_reverb(reverb: &mut ReverbSpec, rest: &str) {
-    for (k, v) in kv_pairs(rest) {
-        match k {
-            "room_size" => reverb.room_size = v.parse().unwrap_or(reverb.room_size),
-            "damp" => reverb.damp = v.parse().unwrap_or(reverb.damp),
-            "mix" => reverb.mix = v.parse().unwrap_or(reverb.mix),
-            _ => {}
-        }
-    }
-}
-
-fn parse_patch(rest: &str) -> OscillatorPatch {
-    let mut patch = OscillatorPatch {
-        waveform: Waveform::Triangle,
-        detune_cents: 6.0,
-        cutoff_hz: 1_200.0,
-        resonance: 0.2,
-        attack_ms: 20.0,
-        decay_ms: 250.0,
-        sustain: 0.7,
-        release_ms: 500.0,
-    };
-    for (k, v) in kv_pairs(rest) {
-        match k {
-            "waveform" => patch.waveform = Waveform::from_id(v.parse().unwrap_or(1)),
-            "detune" => patch.detune_cents = v.parse().unwrap_or(patch.detune_cents),
-            "cutoff" => patch.cutoff_hz = v.parse().unwrap_or(patch.cutoff_hz),
-            "resonance" => patch.resonance = v.parse().unwrap_or(patch.resonance),
-            "attack" => patch.attack_ms = v.parse().unwrap_or(patch.attack_ms),
-            "decay" => patch.decay_ms = v.parse().unwrap_or(patch.decay_ms),
-            "sustain" => patch.sustain = v.parse().unwrap_or(patch.sustain),
-            "release" => patch.release_ms = v.parse().unwrap_or(patch.release_ms),
-            _ => {}
-        }
-    }
-    patch
-}
-
-fn parse_note(rest: &str) -> NoteEvent {
-    let mut note = NoteEvent {
-        channel: 0,
-        midi: 60,
-        start_tick: 0,
-        duration_ticks: 4,
-        velocity: 0.75,
-    };
-    for (k, v) in kv_pairs(rest) {
-        match k {
-            "channel" => note.channel = v.parse().unwrap_or(0),
-            "midi" => note.midi = v.parse().unwrap_or(60),
-            "start" => note.start_tick = v.parse().unwrap_or(0),
-            "dur" => note.duration_ticks = v.parse().unwrap_or(4),
-            "vel" => note.velocity = v.parse().unwrap_or(0.75),
-            _ => {}
-        }
-    }
-    note
 }
 
 fn encode_telemetry(frames: &[StereoFrame], bpm: f64, loop_period: Option<usize>) -> String {

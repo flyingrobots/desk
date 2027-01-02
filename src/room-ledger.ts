@@ -1,19 +1,38 @@
+import type { ProjectState } from './project.js';
+import { type BidLimits, validBidLimits } from './agent-protocol.js';
+
+export interface HumanSubmission {
+  readonly submissionId: string;
+  readonly agent: string;
+  readonly text: string;
+  readonly mentions: readonly string[];
+}
+
+export interface HumanReference {
+  readonly submissionId: string;
+  readonly commitId: string;
+}
+
 // A ballot records the outcome, never private model reasoning or provider output.
 export type Ballot =
   | { id: string; status: 'bid'; score: number; penalty: number }
-  | { id: string; status: 'pass' | 'error' | 'timeout' | 'cancelled' };
+  | { id: string; status: 'pass' | 'error' | 'invalid' | 'timeout' | 'cancelled' };
 
 export interface Preparation {
   kind: 'prepare';
+  human?: HumanReference;
   ids: readonly string[];
   epoch: number;
   deadlineMs: number;
+  // Historical preparations predate the structured provider budget.
+  limits?: BidLimits;
   threshold: number;
   penalties: readonly number[];
 }
 
 export interface FloorDecision {
   kind: 'decision';
+  human?: HumanReference;
   preparationEpoch?: number;
   elapsedMs?: number;
   prepared?: { id: string; text: string; epoch: number };
@@ -27,10 +46,12 @@ export type Warmup = { kind: 'warmup'; id: string; state: 'warming' | 'ready' | 
 
 export type RoomFact =
   | Preparation
+  | (HumanSubmission & { kind: 'human'; projection?: string })
   | Warmup
   | FloorDecision
   | { kind: 'roster' | 'poll'; ids: readonly string[] }
-  | { kind: 'limit' | 'cancel' }
+  | { kind: 'limit' }
+  | { kind: 'cancel'; human?: HumanReference }
   | { kind: 'firstOutput' | 'synthesis' | 'reply' | 'decline' | 'failure' | 'interrupted' | 'voice' | 'voiced' | 'voiceError'; id: string };
 
 export interface RoomRecord {
@@ -48,6 +69,7 @@ export interface LedgerLine {
 const line = (text: string, tone: LedgerLine['tone'] = 'normal'): LedgerLine => ({ text, tone });
 export function describeRoom(fact: RoomFact): LedgerLine[] {
   switch (fact.kind) {
+    case 'human': return [line('Message sent', 'muted')];
     case 'warmup': {
       if (fact.state === 'warming') return [line(fact.id + ' warming up…', 'muted')];
       const elapsed = ((fact.elapsedMs ?? 0) / 1000).toFixed(1) + 's';
@@ -74,6 +96,7 @@ export function describeRoom(fact: RoomFact): LedgerLine[] {
     const { id } = ballot;
     if (ballot.status === 'pass') return line(id + ' passed', 'muted');
     if (ballot.status === 'error') return line(id + ' · bid failed', 'error');
+    if (ballot.status === 'invalid') return line(id + ' · invalid prepared reply', 'warning');
     if (ballot.status === 'cancelled') return line(id + ' · another reply was ready', 'muted');
     if (ballot.status !== 'bid') return line(id + ' · bid timed out', 'warning');
     const score = ballot.penalty ? ballot.score + ' − ' + ballot.penalty : ballot.score;
@@ -92,6 +115,51 @@ export function describeRoom(fact: RoomFact): LedgerLine[] {
   return lines;
 }
 
+export function humanPostIndex(history: readonly { room?: RoomRecord }[], submissionId: string): number {
+  return history.findIndex(({ room }) => room?.fact.kind === 'human' && room.fact.submissionId === submissionId);
+}
+
+// A conversational turn can contain several submissions. Only the newest
+// verified post of the current session can authorize a new release.
+export function requireCurrentHuman(state: ProjectState, session: string, turn?: string, human?: HumanReference): void {
+  const i = state.activity.findLastIndex(({ room }) => room?.session === session
+    && (room.fact.kind === 'human' || (room.turn === turn && room.fact.kind === 'cancel'
+      && (!room.fact.human || room.fact.human.submissionId === human?.submissionId))));
+  const entry = state.activity[i];
+  const post = entry?.room?.fact;
+  const tick = state.ticks[i];
+  if (!turn || !human || entry?.actor !== 'human:local' || entry.room?.turn !== turn
+    || post?.kind !== 'human' || !post.projection || post.submissionId !== human.submissionId
+    || tick?.posture !== 'committed' || !tick.commitId || tick.commitId !== human.commitId) {
+    throw Error('Missing or stale human submission.');
+  }
+}
+
+// The version is committed with the Echo event. Historical unversioned
+// activities can be replayed, but can never authorize a new floor release.
+export function admitRoom(state: ProjectState, room: RoomRecord, actor: string, invocation: string, legacy: boolean): string {
+  const { fact, turn, session } = room;
+  const guarded = fact.kind === 'human' || fact.kind === 'prepare' || fact.kind === 'decision';
+  if (!guarded) return '';
+  if (fact.kind === 'human') {
+    if (actor !== 'human:local' || !session || !turn || !fact.submissionId || fact.submissionId !== invocation
+      || fact.submissionId === turn || humanPostIndex(state.activity, fact.submissionId) !== -1
+      || (legacy ? fact.projection !== undefined : !fact.projection || !fact.text.trim() || !fact.agent
+        || !Array.isArray(fact.mentions) || fact.mentions.some(id => typeof id !== 'string' || !id))) {
+      throw Error('Invalid or duplicate human submission.');
+    }
+  } else {
+    if (legacy) {
+      if (fact.human !== undefined) throw Error('Unversioned human reference.');
+    } else {
+      if (actor !== 'desk' || !session || session !== invocation) throw Error('Invalid floor actor or session.');
+      requireCurrentHuman(state, session, turn, fact.human);
+    }
+    admitPreparedFloor(state.activity, room);
+  }
+  return legacy ? '' : 'desk.human-post.v1';
+}
+
 // Admission runs both on append and during cold Echo replay. Each preparation
 // authorizes one attempt per seat and exactly one close on this session/turn.
 export function admitPreparedFloor(history: readonly { room?: RoomRecord }[], next: RoomRecord): void {
@@ -99,10 +167,12 @@ export function admitPreparedFloor(history: readonly { room?: RoomRecord }[], ne
   if (fact.kind !== 'prepare' && !(fact.kind === 'decision' && (fact.preparationEpoch !== undefined || fact.prepared))) return;
   if (!next.turn) throw Error('Missing floor turn.');
   const prior = history.findLast(({ room }) => room?.session === next.session
-    && (room.fact.kind === 'prepare' || room.fact.kind === 'cancel' || room.fact.kind === 'decision'))?.room;
+    && (room.fact.kind === 'prepare' || room.fact.kind === 'decision'
+      || (room.fact.kind === 'cancel' && (!room.fact.human || room.fact.human.submissionId === fact.human?.submissionId))))?.room;
   if (fact.kind === 'prepare') {
     if (!fact.ids.length || new Set(fact.ids).size !== fact.ids.length || fact.penalties.length !== fact.ids.length
       || !Number.isSafeInteger(fact.epoch) || fact.deadlineMs !== 30_000
+      || (fact.limits !== undefined && !validBidLimits(fact.limits))
       || (prior?.fact.kind === 'prepare' && prior.fact.epoch >= fact.epoch)
       || (prior?.fact.kind === 'decision' && (prior.fact.preparationEpoch ?? -1) >= fact.epoch)) {
       throw Error('Invalid floor preparation.');
@@ -111,11 +181,17 @@ export function admitPreparedFloor(history: readonly { room?: RoomRecord }[], ne
   }
   const intent = prior?.fact;
   if (intent?.kind !== 'prepare' || prior?.turn !== next.turn || intent.epoch !== fact.preparationEpoch
+    || intent.human?.submissionId !== fact.human?.submissionId || intent.human?.commitId !== fact.human?.commitId
     || intent.threshold !== fact.threshold || intent.ids.length !== fact.ballots.length
     || fact.elapsedMs === undefined || !Number.isFinite(fact.elapsedMs) || fact.elapsedMs < 0 || fact.elapsedMs > intent.deadlineMs) {
     throw Error('Stale floor preparation.');
   }
   const eligible: string[] = [];
+  if (intent.limits) {
+    const expired = fact.elapsedMs === intent.deadlineMs;
+    if (!Number.isSafeInteger(fact.elapsedMs) || expired !== fact.ballots.some(b => b.status === 'timeout')
+      || (expired && fact.reason !== 'silence')) throw Error('Invalid preparation deadline outcome.');
+  }
   for (const [index, ballot] of fact.ballots.entries()) {
     if (intent.ids[index] !== ballot.id) throw Error('Wrong floor seat.');
     if (ballot.status !== 'bid') continue;

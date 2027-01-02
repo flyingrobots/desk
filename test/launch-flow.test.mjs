@@ -1,8 +1,10 @@
+import { fakeTurnRecorder } from './turn-recorder.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from '../dist/desk-app.js';
+import { silentTrack } from './studio-fixture.mjs';
 import { createDeskApplication } from '../dist/desk-application.js';
 import { runDeskLifecycle } from '../dist/desk-terminal.js';
 
@@ -835,7 +837,7 @@ test('returning to title aborts active TTS and suppresses background audio and s
     response: 'finished on title',
     studioActions: [
       { type: 'ambient.start' },
-      { type: 'synth.play', track: { name: 'BgTrack', patches: [{ waveform: 'sine', cutoffHz: 800 }], notes: [] } },
+      { type: 'synth.play', track: silentTrack(1, { name: 'BgTrack' }) },
     ],
   });
   await runtime.settle();
@@ -911,7 +913,7 @@ test('returning to title clears custom Synth Studio track state while preserving
     type: 'agent.ended',
     response: 'playing custom track',
     studioActions: [
-      { type: 'synth.play', track: { name: 'Cosmic Drift', loop: true, patches: [{ waveform: 'saw', cutoffHz: 1200 }], notes: [] } },
+      { type: 'synth.play', track: silentTrack(1, { name: 'Cosmic Drift', loop: true }) },
     ],
   });
   await runtime.settle();
@@ -962,6 +964,7 @@ test('submitted group-chat turn advances through debounce and typing timers whil
   };
   const agents = {
     profiles: [{ id: 'codex', command: 'echo', args: [], input: 'stdin' }],
+    recordUserTurn: fakeTurnRecorder(),
     start(_profile, _prompt, onEvent) {
       startedCount += 1;
       emitAgent = onEvent;

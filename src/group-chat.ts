@@ -1,4 +1,5 @@
 import type { Ballot, FloorDecision, Preparation, RoomFact } from './room-ledger.js';
+import { BID_LIMITS, type BidLimits, validBidLimits } from './agent-protocol.js';
 import { resolveAddress as normalizeHumanInput } from './room-address.js';
 import { replyBody } from './agent-persona.js';
 
@@ -27,6 +28,7 @@ export interface RoomMessage {
 }
 
 export interface FloorBid {
+  readonly failure?: 'invalid' | 'timeout' | 'cancelled';
   readonly prepared?: string;
   readonly pass: boolean;
   readonly score: number;
@@ -56,7 +58,7 @@ export interface RandomPort {
 
 export interface RoomAgentPort {
   readonly id: string;
-  bid(window: readonly RoomMessage[], signal: AbortSignal): Promise<FloorBid>;
+  bid(window: readonly RoomMessage[], signal: AbortSignal, limits?: BidLimits): Promise<FloorBid>;
   generate(
     history: readonly RoomMessage[],
     signal: AbortSignal,
@@ -583,15 +585,13 @@ export class GroupChatRoom {
     this.phase = 'idle';
   }
 
-  onMessage(msg: RoomMessage): void {
+  onMessage(msg: RoomMessage, admission?: Promise<string | undefined>): void {
     if (msg.sender.isHuman && (this.phase === 'evaluating' || this.phase === 'generating')) {
       this.callbacks?.onActivity?.({ kind: 'cancel' });
     }
     if (msg.sender.isHuman && this.phase === 'generating') {
       this.burstStartIndex = this.historyList.length;
     }
-    this.historyList.push(msg);
-
     // 1. Cancel any pending debounce, routing/bidding, or in-flight generation.
     this.currentEpoch += 1;
     if (msg.sender.isHuman) {
@@ -599,6 +599,16 @@ export class GroupChatRoom {
       this.attemptedInCurrentBurst.clear();
     }
     this.cancelInFlight();
+
+    // Stop must remain available during a write. Only admitted posts enter the
+    // window, in submission order, and only the newest can start evaluation.
+    const myEpoch = this.currentEpoch;
+    const accepted = admission?.then(turnId => {
+      if (turnId) this.historyList.push({ ...msg, turnId });
+      else this.settleIdle(myEpoch);
+      return turnId;
+    });
+    if (!accepted) this.historyList.push(msg);
 
     // 2. Track consecutive bot turns & enforce hard cap.
     if (msg.sender.isHuman) {
@@ -613,12 +623,11 @@ export class GroupChatRoom {
     }
 
     // 3. Schedule floor evaluation after debounce window.
-    if (this.getAgents().length === 0) {
+    if (!accepted && this.getAgents().length === 0) {
       this.phase = 'idle';
       return;
     }
 
-    const myEpoch = this.currentEpoch;
     const delay = msg.sender.isHuman || this.callbacks?.onPrepare ? DEBOUNCE_HUMAN_MS : DEBOUNCE_BOT_MS;
 
     this.phase = 'debouncing';
@@ -629,7 +638,11 @@ export class GroupChatRoom {
 
     this.debounceTimer = this.scheduler.setTimer(delay, () => {
       this.debounceTimer = null;
-      void this.evaluateFloor(myEpoch);
+      if (accepted) {
+        void accepted.then(turn => { if (turn) void this.evaluateFloor(myEpoch); });
+      } else {
+        void this.evaluateFloor(myEpoch);
+      }
     });
   }
 
@@ -754,10 +767,11 @@ export class GroupChatRoom {
     const penalties = ids.map(id => spokeInLastNTurns(id, window) ? RECENCY_PENALTY : 0);
     let deadline = BID_DEADLINE_MS;
     if (prepare) {
-      const intent: Preparation = { kind: 'prepare', ids, epoch: expectedEpoch, deadlineMs: 30_000, threshold, penalties };
+      const intent: Preparation = { kind: 'prepare', ids, epoch: expectedEpoch, deadlineMs: 30_000, threshold, penalties, limits: BID_LIMITS };
       try {
         const receipt = await prepare(intent);
         if (receipt.kind !== 'prepare' || receipt.epoch !== expectedEpoch || receipt.deadlineMs !== intent.deadlineMs
+          || !validBidLimits(receipt.limits)
           || receipt.ids.length !== ids.length || ids.some((id, i) => receipt.ids[i] !== id)) throw Error('Wrong preparation receipt');
         deadline = receipt.deadlineMs;
       } catch {
@@ -770,34 +784,47 @@ export class GroupChatRoom {
       if (signal.aborted || this.currentEpoch !== expectedEpoch) return undefined;
     } else this.callbacks?.onActivity?.({ kind: 'poll', ids });
     const started = this.scheduler.now();
+    const due = started + deadline;
     let elapsedMs = 0;
     const pending = new Set(roomAgents.map((_, index) => index));
     const bids: FloorBid[] = roomAgents.map(() => ({ pass: true, score: 0 }));
     const round = new AbortController();
     await new Promise<void>((resolve) => {
-      const finish = (): void => {
-        elapsedMs = Math.round(this.scheduler.now() - started);
+      const finish = (observed: number): void => {
+        if (round.signal.aborted) return;
+        elapsedMs = observed >= due ? deadline : Math.floor(observed - started);
         timer.cancel();
-        signal.removeEventListener('abort', finish);
-        round.abort();
+        signal.removeEventListener('abort', stop);
+        round.abort(!signal.aborted && observed >= due ? new DOMException('Bid deadline', 'TimeoutError') : undefined);
         resolve();
       };
-      const timer = this.scheduler.setTimer(deadline, finish);
-      signal.addEventListener('abort', finish, { once: true });
+      const stop = (): void => finish(this.scheduler.now());
+      const wake = (): void => {
+        if (round.signal.aborted) return;
+        const observed = this.scheduler.now();
+        if (observed >= due) finish(observed);
+        else timer = this.scheduler.setTimer(due - observed, wake);
+      };
+      let timer = this.scheduler.setTimer(deadline, wake);
+      signal.addEventListener('abort', stop, { once: true });
       roomAgents.forEach(async (agent, index) => {
         let bid: FloorBid;
         try {
-          bid = await agent.bid(window, round.signal);
+          bid = await agent.bid(window, round.signal, prepare ? BID_LIMITS : undefined);
         } catch (error) {
           bid = { pass: true, score: 0, error: error instanceof Error ? error.message : 'Bid request failed.' };
         }
         if (round.signal.aborted) return;
+        // A completion can be queued ahead of the deadline wake at the
+        // same clock sample. The preparation window is half-open.
+        const observed = this.scheduler.now();
+        if (prepare && observed >= due) return finish(observed);
         if (prepare && !bid.pass && (bid.error || !bid.prepared?.trim())) {
-          bid = { pass: true, score: 0, error: 'Missing prepared reply.' };
+          bid = { pass: true, score: 0, failure: 'invalid', error: 'Missing prepared reply.' };
         }
         bids[index] = bid;
         pending.delete(index);
-        if (!pending.size || (prepare && selectBidder(ids, bids, window, this.botTurnCount).length)) finish();
+        if (!pending.size || (prepare && selectBidder(ids, bids, window, this.botTurnCount).length)) finish(observed);
       });
     });
 
@@ -824,6 +851,7 @@ export class GroupChatRoom {
     const ballots = roomAgents.map(({ id }, index): Ballot => {
       const bid = bids[index];
       if (pending.has(index)) return { id, status: prepare && winners.length ? 'cancelled' : 'timeout' };
+      if (bid?.failure) return { id, status: bid.failure };
       if (!bid || bid.error !== undefined) return { id, status: 'error' };
       if (bid.pass) return { id, status: 'pass' };
       return { id, status: 'bid', score: bid.score, penalty: penalties[index] ?? 0 };

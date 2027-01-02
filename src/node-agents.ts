@@ -1,19 +1,20 @@
 import { isDeepStrictEqual } from 'node:util';
-import { describeRoom } from './room-ledger.js';
+import { describeRoom, humanPostIndex, requireCurrentHuman } from './room-ledger.js';
 import { listenerPrompt, parseInterjection, type Listen } from './interjection.js';
-import { studioReply, type StudioAction } from './studio-bridge.js';
+import { studioReply, type StudioAction, type StudioBatch } from './studio-bridge.js';
 import type { TickArtifactSink } from './echo-draft-engine.js';
 import { StringDecoder } from 'node:string_decoder';
 import type { CaptureInvocation, FrozenContext, InvocationObserver } from './invocation-capture.js';
 import { plainSpeech, splitAgentReply } from './agent-reply.js';
+import { BID_LIMITS, type BidLimits, MAX_AGENT_TURN_BYTES, parseAgentTurn, validBidLimits } from './agent-protocol.js';
 import { signReply } from './agent-persona.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
-import { appendChatMessage, assemblePromptWithContext, bidPromptWithContext, chatLogPath, MAX_ARGUMENT_PROMPT_BYTES, readChatContext, searchChatHistory } from './node-chat.js';
-import { openPureTools, type PureTools } from './node-pure-tools.js';
+import { isAbsolute, join, resolve } from 'node:path';
+import { appendChatMessage, assemblePromptWithContext, bidPromptWithContext, chatLogPath, deliverSubmission, MAX_ARGUMENT_PROMPT_BYTES, readChatContext, searchChatHistory } from './node-chat.js';
+import { openPureTools, routeAgentTurn, type PureTools, type StructuredReply } from './node-pure-tools.js';
 import { isToolCommand, object, toolRequest, TOOL_HELP } from './pure-tool-protocol.js';
 import { AGENT_OUTPUT_LIMIT, parseFloorBid, type AgentBidResult, type AgentEvent, type AgentProfile, type Agents } from './agents.js';
 import { RECENT_WINDOW_SIZE } from './group-chat.js';
@@ -111,11 +112,29 @@ export function parseAgentProfiles(value: unknown): AgentProfile[] {
   return profiles;
 }
 
+type ProviderEvent = AgentEvent & { readonly invalid?: true };
+class InvalidProviderOutput extends Error {}
+
+// The peer may ignore stream:true, omit Content-Length or keep sending
+// metadata without producing any reply bytes. Bound the envelope as well.
+async function bidEnvelope(res: Response, limits: BidLimits): Promise<unknown> {
+  if (!res.body) throw new InvalidProviderOutput('Missing provider response.');
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  for await (const chunk of res.body) {
+    bytes += chunk.byteLength;
+    if (bytes > limits.maxWireBytes) throw new InvalidProviderOutput('Bid response exceeded its limit.');
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
 function startOpenAiAgent(
   profile: AgentProfile,
   prompt: string,
-  emit: (event: AgentEvent) => void,
+  emit: (event: ProviderEvent) => void,
   observer?: InvocationObserver,
+  limits?: BidLimits,
 ) {
   const controller = new AbortController();
   let cancelled = false;
@@ -135,7 +154,9 @@ function startOpenAiAgent(
       throw error instanceof Error ? error : new Error('Invocation capture failed.');
     }
     responseBytes += Buffer.byteLength(delta);
-    if (responseBytes > 96_000) throw new Error('LM Studio reply exceeded its limit.');
+    if (responseBytes > (limits?.maxOutputBytes ?? MAX_AGENT_TURN_BYTES)) {
+      throw new InvalidProviderOutput('LM Studio reply exceeded its limit.');
+    }
     response.push(delta);
     const lastNewline = delta.lastIndexOf('\n');
     live = (lastNewline === -1 ? live + delta : delta.slice(lastNewline + 1)).slice(-200);
@@ -151,31 +172,38 @@ function startOpenAiAgent(
           model,
           messages: [{ role: 'user', content: prompt }],
           stream: true,
+          ...(limits ? { max_tokens: limits.maxTokens } : {}),
         }),
         signal: controller.signal,
       });
+      if (cancelled) return;
       if (!res.ok) {
-        const body = await res.text().catch(() => '');
-        throw new Error(`LM Studio HTTP ${res.status}${body ? `: ${body.slice(0, 160)}` : ''}`);
+        controller.abort();
+        throw new Error(`LM Studio HTTP ${res.status}`);
       }
       const contentType = res.headers.get('content-type') ?? '';
       if (!contentType.includes('text/event-stream') || res.body === null) {
-        const json: unknown = await res.json();
+        const json: unknown = limits ? await bidEnvelope(res, limits) : await res.json();
         const choices = isObject(json) && Array.isArray(json['choices']) ? json['choices'] : [];
         const first = isObject(choices[0]) ? choices[0] : undefined;
-        if (!isObject(json) || json["error"] || (first?.["finish_reason"] != null && first["finish_reason"] !== "stop")) {
-          throw new Error("LM Studio response interrupted.");
+        if (!isObject(json)) throw new InvalidProviderOutput('Invalid LM Studio response.');
+        if (json['error']) throw new Error('LM Studio response interrupted.');
+        if (first?.['finish_reason'] != null && first['finish_reason'] !== 'stop') {
+          throw new InvalidProviderOutput('LM Studio response interrupted.');
         }
         const msg = first && isObject(first['message']) ? first['message'] : undefined;
         const content = msg && typeof msg['content'] === 'string' ? msg['content'] : '';
-        if (!content) throw new Error('LM Studio returned no message.');
+        if (!content) throw new InvalidProviderOutput('LM Studio returned no message.');
         appendDelta(content);
       } else {
         const decoder = new StringDecoder('utf8');
         let sseBuffer = '';
         let complete = false;
+        let wireBytes = 0;
         stream: for await (const rawChunk of res.body) {
           if (cancelled) break;
+          wireBytes += rawChunk.byteLength;
+          if (limits && wireBytes > limits.maxWireBytes) throw new InvalidProviderOutput('Bid response exceeded its limit.');
           sseBuffer += decoder.write(Buffer.from(rawChunk));
           let nl = sseBuffer.indexOf('\n');
           while (nl >= 0) {
@@ -190,19 +218,20 @@ function startOpenAiAgent(
               break stream;
             }
             const parsed: unknown = JSON.parse(payload);
-            if (!isObject(parsed) || parsed['error']) throw new Error('LM Studio stream interrupted.');
+            if (!isObject(parsed)) throw new InvalidProviderOutput('Invalid LM Studio stream.');
+            if (parsed['error']) throw new Error('LM Studio stream interrupted.');
             const choices = parsed['choices'];
-            if (!Array.isArray(choices)) throw new Error('Invalid LM Studio stream.');
+            if (!Array.isArray(choices)) throw new InvalidProviderOutput('Invalid LM Studio stream.');
             const first = choices[0];
             if (!isObject(first)) continue;
             const reason = first['finish_reason'];
-            if (reason != null && reason !== 'stop') throw new Error('LM Studio stream ended early.');
+            if (reason != null && reason !== 'stop') throw new InvalidProviderOutput('LM Studio stream ended early.');
             const delta = first['delta'];
             if (isObject(delta) && typeof delta['content'] === 'string') appendDelta(delta['content']);
           }
-          if (sseBuffer.length > 1_000_000) throw new Error('LM Studio stream frame too large.');
+          if (sseBuffer.length > 1_000_000) throw new InvalidProviderOutput('LM Studio stream frame too large.');
         }
-        if (!complete || !responseBytes) throw new Error('Incomplete LM Studio stream.');
+        if (!complete || !responseBytes) throw new InvalidProviderOutput('Incomplete LM Studio stream.');
       }
       if (!cancelled) {
         closed = true;
@@ -214,10 +243,14 @@ function startOpenAiAgent(
     } catch (error) {
       if (!cancelled) {
         closed = true;
-        let outcome = error instanceof Error ? error.message : 'LM Studio request failed.';
+        // Native JSON errors can quote a private fragment of a rejected frame.
+        controller.abort();
+        const invalid = error instanceof SyntaxError || error instanceof InvalidProviderOutput;
+        let outcome = error instanceof SyntaxError ? 'Invalid LM Studio stream or response.'
+          : error instanceof Error ? error.message : 'LM Studio request failed.';
         try { observer?.ended({ code: 1, signal: null, failure: outcome }); }
         catch (captureError) { outcome = captureError instanceof Error ? captureError.message : 'Invocation capture failed.'; }
-        emit({ type: 'agent.ended', error: outcome });
+        emit({ type: 'agent.ended', error: outcome, ...(limits && invalid ? { invalid: true } : {}) });
       }
     }
   })();
@@ -231,9 +264,13 @@ function startOpenAiAgent(
   };
 }
 
-function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEvent) => void, observer?: InvocationObserver, boundedToolReply = false) {
+function startAgent(
+  profile: AgentProfile, prompt: string, emit: (event: ProviderEvent) => void, observer?: InvocationObserver,
+  mode: 'chat' | 'tool' | BidLimits = 'chat',
+) {
+  const limits = typeof mode === 'object' ? mode : undefined;
   if (profile.transport === 'openai') {
-    return startOpenAiAgent(profile, prompt, emit, observer);
+    return startOpenAiAgent(profile, prompt, emit, observer, limits);
   }
   const args = profile.input === 'argument' ? [...profile.args, prompt] : profile.args;
   const ownProcessGroup = process.platform !== 'win32';
@@ -247,18 +284,37 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
   let closed = false;
   let cancelled = false;
   let captureFailed = false;
+  let invalid = false;
+  let stopError: string | undefined;
+  let escalation: ReturnType<typeof setTimeout> | undefined;
 
-  function terminate(signal: NodeJS.Signals): void {
+  function terminate(signal: NodeJS.Signals): boolean {
     const pid = child.pid;
-    if (pid === undefined) return;
-    if (!ownProcessGroup) {
-      if (!closed) child.kill(signal);
-      return;
+    // An inherited pipe can keep close pending after the group leader has
+    // exited. Its numeric PID no longer identifies a live attempt then.
+    if (stopError || closed || child.exitCode !== null || child.signalCode !== null || pid === undefined || pid <= 0) return false;
+    try {
+      return ownProcessGroup ? process.kill(-pid, signal) : child.kill(signal);
+    } catch (error) {
+      const code = error instanceof Error && 'code' in error ? error.code : undefined;
+      if (code === 'ESRCH') return false;
+      // Never throw through an abort listener or retry a denied signal.
+      // Preserve the uncertainty without exposing host diagnostics.
+      const reason = code === 'EPERM' || code === 'EACCES' ? code : 'signal failed';
+      stopError = 'Could not confirm agent stop (' + reason + ').';
+      process.emitWarning(stopError);
+      return false;
     }
-    try { process.kill(-pid, signal); }
-    catch (error) {
-      if (!(error instanceof Error) || !('code' in error) || error.code !== 'ESRCH') throw error;
-    }
+  }
+
+  function requestStop(): void {
+    if (escalation !== undefined || !terminate('SIGTERM')) return;
+    escalation = setTimeout(() => terminate('SIGKILL'), 2000);
+    escalation.unref();
+  }
+
+  function cancelEscalation(): void {
+    if (escalation !== undefined) clearTimeout(escalation);
   }
 
   function record(channel: 'stdout' | 'stderr', bytes: Buffer): void {
@@ -267,8 +323,7 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
     catch {
       captureFailed = true;
       failure = 'Invocation capture failed.';
-      terminate('SIGTERM');
-      setTimeout(() => terminate('SIGKILL'), 2000).unref();
+      requestStop();
     }
   }
 
@@ -290,27 +345,34 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
   const stdoutDecoder = new StringDecoder('utf8');
   const stderrDecoder = new StringDecoder('utf8');
   child.stdout.on('data', (bytes: Buffer) => {
-    if (boundedToolReply && (responseBytes += bytes.length) > 96_000) {
-      failure = 'Agent tool reply exceeded its aperture.';
+    if (limits && (cancelled || invalid)) return;
+    // Legacy search requests may exceed the JSONL limit. Bound those separately.
+    if ((responseBytes += bytes.length) > (limits?.maxOutputBytes ?? (mode === 'tool' ? MAX_AGENT_TURN_BYTES : 256_000))) {
+      invalid = true;
+      failure = mode === 'tool' ? 'Agent tool reply exceeded its aperture.' : 'Agent reply exceeded its limit.';
       terminate('SIGKILL');
       return;
     }
     record('stdout', bytes);
     const text = stdoutDecoder.write(bytes);
     response.push(text);
+    if (limits) return;
     live = (live + text).slice(-AGENT_OUTPUT_LIMIT);
     append(text);
   });
   child.stderr.on('data', (bytes: Buffer) => {
     record('stderr', bytes);
+    if (limits) return;
     append(stderrDecoder.write(bytes));
   });
   child.on('error', (error) => { failure = error.message; });
   child.stdin.on('error', (error) => {
     if (!('code' in error) || error.code !== 'EPIPE') failure = error.message;
   });
+  child.once('exit', cancelEscalation);
   child.on('close', (code, signal) => {
     closed = true;
+    cancelEscalation();
     const remaining = stdoutDecoder.end();
     response.push(remaining);
     live += remaining;
@@ -318,12 +380,13 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
     if (tail !== '') append(tail);
     if (flushTimer !== undefined) clearTimeout(flushTimer);
     flush();
-    let outcome = cancelled ? 'Stopped' : failure ?? (code === 0 ? undefined : `Agent exited with ${signal ?? code}.`);
+    let outcome = cancelled ? stopError ?? 'Stopped' : failure ?? (code === 0 ? undefined : `Agent exited with ${signal ?? code}.`);
     try { observer?.ended({ code, signal, failure: outcome }); }
     catch (error) { outcome = error instanceof Error ? error.message : 'Invocation capture failed.'; }
     emit({
       type: 'agent.ended', response: response.join(''),
       error: outcome,
+      ...(limits && invalid ? { invalid: true } : {}),
     });
   });
   child.stdin.end(profile.input === 'stdin' ? prompt : undefined);
@@ -331,8 +394,11 @@ function startAgent(profile: AgentProfile, prompt: string, emit: (event: AgentEv
     dispose() {
       if (closed || cancelled) return;
       cancelled = true;
-      terminate('SIGTERM');
-      setTimeout(() => terminate('SIGKILL'), 2000).unref();
+      // A preparation has no cleanup dialogue or public progress stream.
+      // Stop the process group immediately and leave no delayed kill timer.
+      if (limits) terminate('SIGKILL');
+      else requestStop();
+      return stopError;
     },
   };
 }
@@ -391,7 +457,7 @@ function startChatAgent(
         if (event.type !== 'agent.ended') { emit(event); return; }
         if (event.error !== undefined) { reportError(new Error(event.error)); return; }
         void tool.finish(event.response?.trim() ?? '').then(publish).catch(reportError);
-      }, observer, true);
+      }, observer, 'tool');
     }
 
     async function launch(): Promise<void> {
@@ -440,19 +506,56 @@ function startChatAgent(
         + JSON.stringify({ query: entry.query, matches: entry.matches })
         + entry.instruction;
 
+      const publishReply = async (
+        parts: ReturnType<typeof splitAgentReply> | StructuredReply, batch?: StudioBatch,
+      ): Promise<void> => {
+        const display = signReply(agent, parts.display);
+        const spoken = signReply(agent, parts.spoken ?? plainSpeech(parts.display));
+        let studioActions: readonly StudioAction[] | null = null;
+        let studioError: string | undefined;
+        try {
+          if (batch && batch.actions.length > 0) studioActions = await session.resolveStudio(batch.actions);
+        } catch (error) {
+          studioError = error instanceof Error ? error.message : 'Studio track could not load.';
+        }
+        if (cancelled) return;
+        await recordTurn('Reply', display);
+        if (cancelled) return;
+        await appendChatMessage(path, { turn, role: 'assistant', agent, text: display, spoken });
+        if (cancelled) return;
+        if ('sentences' in parts) {
+          // Show validated display only. The terminal spoken value owns narration.
+          const sentences = display === parts.display ? parts.sentences : [display];
+          for (const [index, sentence] of sentences.entries()) {
+            if (cancelled) return;
+            emit({ type: 'agent.output', text: (index ? '\n' : '') + sentence, replyDelta: '' });
+          }
+        }
+        if (!cancelled) emit({
+          type: 'agent.ended', response: display, spoken, studioActions,
+          ...('subtitles' in parts ? { subtitles: parts.subtitles } : {}),
+          ...(batch?.refusal === undefined ? {} : { studioRefusal: batch.refusal }),
+          ...(studioError === undefined ? {} : { studioError }),
+        });
+      };
+
       const runWithPrompt = (currentPrompt: string, searchRemaining: number, activeObserver?: InvocationObserver): void => {
-        child = startAgent(profile, currentPrompt, (event) => {
+        let heldOutput = '';
+        const receive = async (event: AgentEvent): Promise<void> => {
           if (cancelled) return;
-          if (event.type === 'agent.ended' && event.error) { reportError(new Error(event.error)); return; }
-          if (event.type === 'agent.ended' && !event.response?.trim()) {
-            reportError(new Error('Agent returned an empty reply.'));
+          if (event.type === 'agent.output') {
+            // CLI flushes can be clipped to a suffix. Hold ambiguous chunks
+            // until the complete stdout is classified, including split fences.
+            if (heldOutput || event.text.length >= AGENT_OUTPUT_LIMIT || /[\[{\x60]/u.test(event.text)) {
+              heldOutput = (heldOutput + event.text).slice(-AGENT_OUTPUT_LIMIT);
+            } else emit(event);
             return;
           }
-          if (event.type !== 'agent.ended' || !event.response) {
-            emit(event);
-            return;
-          }
-          const reply = event.response.trim();
+          if (event.error) throw new Error(event.error);
+          if (!event.response?.trim()) throw new Error('Agent returned an empty reply.');
+          const route = await routeAgentTurn(event.response, { publish: publishReply }, cancellation.signal);
+          if (cancelled || route === 'published') return;
+          const reply = route === 'pass' ? '[PASS]' : event.response.trim();
           if (reply === 'DESK_CHAT_SEARCH' || reply.startsWith('DESK_CHAT_SEARCH ')) {
             if (searchRemaining <= 0) {
               reportError(new Error('Agent exceeded the 2-search chat log limit.'));
@@ -461,7 +564,8 @@ function startChatAgent(
             void (async () => {
               let args: Record<string, unknown> | undefined;
               try { args = object(JSON.parse(reply.slice('DESK_CHAT_SEARCH'.length).trim())); } catch { args = undefined; }
-              const query = typeof args?.['query'] === 'string' ? args['query'] : '';
+              if (!args || 'type' in args) throw new Error('Invalid Desk chat search.');
+              const query = typeof args['query'] === 'string' ? args['query'] : '';
               const agentFilter = typeof args?.['agent'] === 'string' ? args['agent'] : undefined;
               const limit = typeof args?.['limit'] === 'number' ? args['limit'] : undefined;
               const matches = await searchChatHistory(path, {
@@ -532,34 +636,11 @@ function startChatAgent(
             })().catch(reportError);
             return;
           }
-          const studio = event.result || event.declined || event.error !== undefined
-            ? { display: event.response, actions: [] } : studioReply(event.response);
-          const replyParts = splitAgentReply(studio.display);
-          const display = signReply(agent, replyParts.display);
-          const rendered = signReply(agent, replyParts.spoken ?? plainSpeech(replyParts.display));
-          void (async () => {
-            let studioActions: readonly StudioAction[] = [];
-            let studioError: string | undefined;
-            try {
-              studioActions = await session.resolveStudio(studio.actions);
-            } catch (error) {
-              studioError = error instanceof Error ? error.message : 'Studio track could not load.';
-            }
-            if (cancelled) return;
-            await recordTurn('Reply', display);
-            if (cancelled) return;
-            await appendChatMessage(path, { turn, role: 'assistant', agent, text: display, spoken: rendered });
-            if (!cancelled) {
-              emit({
-                ...event,
-                response: display,
-                spoken: rendered,
-                studioActions,
-                ...(studioError === undefined ? {} : { studioError }),
-              });
-            }
-          })().catch(reportError);
-        }, activeObserver);
+          const studio = event.result || event.declined || event.error !== undefined ? undefined : studioReply(event.response);
+          if (heldOutput && studio?.refusal === undefined) emit({ type: 'agent.output', text: heldOutput, replyDelta: '' });
+          await publishReply(splitAgentReply(studio?.display ?? event.response), studio);
+        };
+        child = startAgent(profile, currentPrompt, event => { void receive(event).catch(reportError); }, activeObserver);
       };
 
       runWithPrompt(initial.prompt, 2, createObserver(invocation, initial.prompt, initial.includedMessages));
@@ -620,7 +701,7 @@ const interject: Listen = (profile, context, signal) => new Promise(resolve => {
     if (event.type !== 'agent.ended') return;
     signal.removeEventListener('abort', cancel);
     resolve(signal.aborted || event.error ? undefined : parseInterjection(event.response ?? ''));
-  }, undefined, true);
+  }, undefined, 'tool');
   function cancel(): void {
     child.dispose();
     resolve(undefined);
@@ -629,29 +710,35 @@ const interject: Listen = (profile, context, signal) => new Promise(resolve => {
 });
 
 export function parsePreparedBid(raw: string, id: string): AgentBidResult {
-  const body = raw.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/giu, '');
-  if (!body.startsWith('{')) return parseFloorBid(body);
   try {
-    const value: unknown = JSON.parse(body);
-    if (isObject(value)) {
-      const score = value['score'];
-      const reply = value['reply'];
-      if (score === 0) return { pass: true, score: 0 };
-      if (typeof score === 'number' && score > 0 && score <= 10 && typeof reply === 'string'
-        && reply.trim() && reply.length <= 4096) {
-        return { pass: false, score, prepared: signReply(id, reply.trim()) };
-      }
+    const records = parseAgentTurn(raw, true);
+    if (!records) {
+      const legacy = parseFloorBid(raw);
+      // The score-only parser treats unrecognised text as a pass. Only
+      // an explicit pass may carry that meaning in a prepared round.
+      if (!legacy.pass || /^\s*(?:\[PASS\]|PASS)\s*$/iu.test(raw)) return legacy;
+    }
+    const bid = records?.length === 1 ? records[0] : undefined;
+    if (bid?.type === 'pass') return { pass: true, score: 0 };
+    if (bid?.type === 'bid') {
+      return { pass: false, score: bid.score, prepared: signReply(id, bid.reply.trim()) };
     }
   } catch { /* Malformed proposals never become speech. */ }
-  return { pass: true, score: 0, error: 'Invalid prepared reply.' };
+  return { pass: true, score: 0, failure: 'invalid', error: 'Invalid prepared reply.' };
 }
 
 function bidChatAgent(path: string): NonNullable<Agents['bid']> {
-  return async (profile, window, signal): Promise<AgentBidResult> => {
-    if (signal?.aborted) return { pass: true, score: 0 };
+  return async (profile, window, signal, limits = BID_LIMITS): Promise<AgentBidResult> => {
+    // The admitted round owns the only deadline, including context reads.
+    const stopped = (): AgentBidResult => ({
+      pass: true, score: 0, failure: signal?.reason instanceof DOMException && signal.reason.name === 'TimeoutError'
+        ? 'timeout' : 'cancelled',
+    });
+    if (signal?.aborted) return stopped();
     try {
+      if (!validBidLimits(limits)) throw Error('Invalid bid limits.');
       const recent = await readChatContext(path);
-      if (signal?.aborted) return { pass: true, score: 0 };
+      if (signal?.aborted) return stopped();
       const windowTurns = new Set(window.flatMap((entry) => (entry.turnId !== undefined ? [entry.turnId] : [])));
       const live = window.map((entry) => ({
         role: entry.sender.isHuman ? ('user' as const) : ('assistant' as const),
@@ -715,13 +802,10 @@ function bidChatAgent(path: string): NonNullable<Agents['bid']> {
         flushNonWindowBefore(recent.length);
       }
       const combined = merged.slice(-RECENT_WINDOW_SIZE);
-      const maxPromptBytes = profile.transport !== 'openai' && profile.input === 'argument'
-        ? MAX_ARGUMENT_PROMPT_BYTES
-        : undefined;
-      const assembled = bidPromptWithContext(combined, profile.id, maxPromptBytes);
+      const assembled = bidPromptWithContext(combined, profile.id, limits.maxPromptBytes);
       return await new Promise<AgentBidResult>((resolve) => {
         if (signal?.aborted) {
-          resolve({ pass: true, score: 0 });
+          resolve(stopped());
           return;
         }
         let child: ReturnType<typeof startAgent> | undefined;
@@ -733,25 +817,26 @@ function bidChatAgent(path: string): NonNullable<Agents['bid']> {
           resolve(result);
         };
         const onAbort = (): void => {
-          child?.dispose();
-          finish({ pass: true, score: 0 });
+          const diagnostic = child?.dispose();
+          finish(typeof diagnostic === 'string' ? { ...stopped(), error: diagnostic } : stopped());
         };
         signal?.addEventListener('abort', onAbort, { once: true });
         child = startAgent(profile, assembled, (event) => {
           if (event.type !== 'agent.ended') return;
           if (signal?.aborted) {
-            finish({ pass: true, score: 0 });
+            finish(stopped());
             return;
           }
           if (event.error !== undefined) {
-            finish({ pass: true, score: 0, error: event.error });
+            finish({ pass: true, score: 0, error: event.error, ...(event.invalid ? { failure: 'invalid' } : {}) });
             return;
           }
           finish(parsePreparedBid(event.response ?? '', profile.id));
-        });
+        }, undefined, limits);
+        if (signal?.aborted) child.dispose();
       });
     } catch (error) {
-      if (signal?.aborted) return { pass: true, score: 0 };
+      if (signal?.aborted) return stopped();
       return { pass: true, score: 0, error: error instanceof Error ? error.message : 'Bid request failed.' };
     }
   };
@@ -763,17 +848,66 @@ export async function openAgents(
   options?: { readonly sessionNonce?: string; readonly signal?: AbortSignal },
 ): Promise<Agents> {
   const tools = openPureTools(emitTick);
-  const logPath = chatLogPath();
+  const logPath = resolve(chatLogPath());
+  const projection = tools.project.chatProjection(logPath);
   const start = startChatAgent(logPath, tools, capture, options?.sessionNonce);
   const bid = bidChatAgent(logPath);
-  const recordUserTurn: NonNullable<Agents['recordUserTurn']> = async (prompt, agent = 'floor', turnId) => {
+  const roomSession = randomUUID();
+  const recordUserTurn: NonNullable<Agents['recordUserTurn']> = (
+    prompt, agent = 'floor', turnId, submissionId = randomUUID(), mentions = [],
+  ) => deliverSubmission(projection, submissionId, async () => {
     const turn = turnId ?? randomUUID();
-    await appendChatMessage(logPath, { turn, role: 'user', agent, text: prompt });
-    return turn;
+    const fact = { kind: 'human', submissionId, agent, text: prompt, mentions: [...mentions], projection } as const;
+    const room = { session: roomSession, recordedAtMs: Date.now(), turn, fact };
+    let published = true;
+    const state = await tools.project.change('human:local', {
+      action: 'activity', name: 'turn', detail: 'Message sent', room,
+    }, submissionId).catch(async () => {
+      // An acknowledgement can be lost after Echo has durably published the post.
+      published = false;
+      return tools.project.read();
+    });
+    const index = humanPostIndex(state.activity, submissionId);
+    const activity = state.activity[index];
+    const committed = activity?.room;
+    const tick = state.ticks[index];
+    if (activity?.actor !== 'human:local' || !committed?.turn || !isDeepStrictEqual(committed.fact, fact)
+      || (published && !isDeepStrictEqual(committed, room)) || (turnId !== undefined && committed.turn !== turnId)
+      || tick?.posture !== 'committed' || !tick.commitId) {
+      throw Error('Missing or conflicting human post receipt.');
+    }
+    try {
+      await appendChatMessage(logPath, { turn: committed.turn, role: 'user', agent, text: prompt, projection, submissionId }, !published);
+    } catch {
+      // The context copy cannot revoke a committed human post.
+      process.emitWarning('Desk could not copy the committed message to the chat log.');
+    }
+    return committed.turn;
+  });
+  const verifyHumanPost: NonNullable<Agents['verifyHumanPost']> = async (post, turn) => {
+    const state = await tools.project.read();
+    const index = humanPostIndex(state.activity, post.submissionId);
+    const fact = state.activity[index]?.room?.fact;
+    const commitId = state.ticks[index]?.commitId;
+    if (!commitId || !isDeepStrictEqual(fact, { kind: 'human', ...post, projection })) {
+      throw Error('Missing or conflicting human submission.');
+    }
+    const reference = { submissionId: post.submissionId, commitId };
+    requireCurrentHuman(state, roomSession, turn, reference);
+    return reference;
+  };
+  const verifyRoomRelease: NonNullable<Agents['verifyRoomRelease']> = async (intent, turn) => {
+    const state = await tools.project.read();
+    requireCurrentHuman(state, roomSession, turn, intent.human);
+    const index = state.activity.findLastIndex(({ room }) => room?.session === roomSession
+      && (room.fact.kind === 'prepare' || room.fact.kind === 'decision'));
+    const entry = state.activity[index];
+    const tick = state.ticks[index];
+    if (entry?.actor !== 'desk' || entry.room?.turn !== turn || !isDeepStrictEqual(entry.room.fact, intent)
+      || tick?.posture !== 'committed' || !tick.commitId) throw Error('Missing or stale floor release.');
   };
   const abandonRecordedTurn: NonNullable<Agents['abandonRecordedTurn']> = () => {};
   const toolShelf = () => tools.shelf();
-  const roomSession = randomUUID();
   const recordRoom: NonNullable<Agents['recordRoom']> = async (fact, turn) => {
     const room = { session: roomSession, recordedAtMs: Date.now(), ...(turn ? { turn } : {}), fact };
     const detail = describeRoom(fact).map(row => row.text).join(' · ');
@@ -803,7 +937,7 @@ export async function openAgents(
       }
     }
     const agents: Agents = {
-      profiles, recordRoom,
+      profiles, recordRoom, verifyHumanPost, verifyRoomRelease,
       interject,
       recordPrepared: (turn, agent, text) => appendChatMessage(logPath, { turn, agent, role: 'assistant', text, spoken: plainSpeech(text) }),
       recordInterjection: (turn, agent, text) => appendChatMessage(logPath, { turn, agent, role: 'assistant', text }),
