@@ -2,7 +2,7 @@
 
 **Snapshot · 2027-01-01 · [Desk at 91e4d0a](https://github.com/flyingrobots/desk/tree/91e4d0a)**
 
-Start with **[#113](https://github.com/flyingrobots/desk/issues/113)**. Send a message to a room where everyone passes. Restart Desk. Can the room recover exactly one human message from Echo, without reading the chat log or calling a model? This tests the first durable fact the [live Chat design](../docs/topics/workspace/chat-first.md) needs. The restart check extends the issue’s all-pass test. Full transcript recovery belongs to [#114](https://github.com/flyingrobots/desk/issues/114).
+Start with **[#113](https://github.com/flyingrobots/desk/issues/113)**. Send a message to a room where everyone passes. Reopen the Echo project in a fresh process without the chat log. The [first live check](../docs/topics/workspace/prompt-submission.md#first-live-check) requires exactly one copy of that human post and zero model calls during recovery. [#114](https://github.com/flyingrobots/desk/issues/114) covers the full transcript, including replies and passes.
 
 GitHub owns issue scope, acceptance and dependencies. The [WARP checklist](warp-tasks.md) breaks design work into smaller local tasks. A card can cover part of an issue or span several. The mapping below records overlap and gaps. It changes no tickets or dependencies.
 

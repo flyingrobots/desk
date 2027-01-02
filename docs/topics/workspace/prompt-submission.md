@@ -130,12 +130,17 @@ Start [#113](https://github.com/flyingrobots/desk/issues/113) with the [unified 
 
 | Exercise | Evidence to keep |
 | --- | --- |
-| Hold the human post commit, then let every agent pass | Before verified acceptance, zero preparation or generation calls. Afterwards, one Echo message with the submitted text, turn ID and tick, even with no reply. |
+| Hold the human post commit, then let every agent pass | Count zero provider calls before verified acceptance. Read one Echo message with the submitted text, submission ID, turn ID and tick. |
+| Reopen the all-pass project in a fresh process without `chat.jsonl` | Recover exactly one copy of that human post from Echo with zero live effects. |
+| Address one agent directly | Verify the matching human receipt precedes the first invocation, even when no bidding takes place. |
 | Admit one prepared answer | The answer refers to the original turn. One human message and one public answer appear. No second request goes to the winner. |
-| Refuse the post or lose its acknowledgement | Preserve the draft and show the outcome. Dispatch nothing on refusal. Resolve uncertainty by submission ID before retrying. |
-| Stop while admission is pending | A late receipt can establish that the post exists. It cannot revive a cancelled attempt or overwrite a newer draft. |
+| Refuse a second post or fail its verification | Keep the refusal visible. Count zero provider starts. The first post’s receipt cannot authorize the second. |
+| Lose the acknowledgement of an accepted post | Read the post by submission ID before retrying. Repeating that submission must leave exactly one human post. A conversational turn ID alone cannot establish acceptance. |
+| Stop while admission is pending | A late receipt can establish that the post exists. It cannot revive a cancelled attempt or change the next turn. Keep the next draft intact. |
 
-Include the all-pass tick in the pull request and run `npm test`. The milestone adds a restart check under [#114](https://github.com/flyingrobots/desk/issues/114). With the legacy log absent, open the same room and recover the same message once, with zero live effects.
+For #113, include the all-pass tick and the reopened post in the pull request and run `npm test`. [#114](https://github.com/flyingrobots/desk/issues/114) restores the full transcript, including replies and passes, and checks search after restart.
+
+[#179](https://github.com/flyingrobots/desk/issues/179) joins the draft revision receipt from #108 to the room post after #178 binds the room. Deliver the same submission twice across a lost acknowledgement and verify the same receipt. Reject a changed payload under that ID. Clear only the matching draft revision and preserve newer edits.
 
 ## Acceptance and rollout
 

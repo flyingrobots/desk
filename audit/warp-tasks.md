@@ -2588,16 +2588,16 @@ Preserve the promoted kernel as the single winner authority. Use explicit score 
 
 **Requires** [BID-03](#bid-03).
 
-**In scope** · Cap automatic turns in `rust/chat-kernel/src/policy.rs`.
+**In scope** · Version the turn limit in [room policy](../rust/chat-kernel/src/policy.rs#L58) and update [reply admission](../rust/chat-kernel/src/admission.rs#L2227-L2239). The current rule can suspend outstanding requests when the count reaches three. Preserve that rule for historical replay.
 
 **Out of scope** · Interjection requests.
 
-1. Bind consecutive count and any permitted follow-up to the committed reply. The Chat preset has no discretionary follow-up. Serve remaining explicit requests separately.
-2. Stop at the policy ceiling and reset only on human input.
+1. Apply the ceiling only to discretionary turns. Count each committed discretionary reply and reset the count only on human input. Chat allows no discretionary follow-up.
+2. Serve explicit requests in mention order even at the ceiling. Record a separate outcome for each requested seat. A pass, timeout or unavailable seat cannot consume the next invitation.
 
-**Acceptance criteria** · No early or excess bot turn. The human post opens a fresh budget.
+**Acceptance criteria** · Every explicit request has an outcome, including those beyond the ceiling. The ceiling blocks further discretionary turns until the next human post.
 
-**Test plan** · Exercise Chat with two explicit requests. For a legacy policy with a 400 ms follow-up, wake at 399 and 400 ms, reach the ceiling and post as human. Add the case to `rust/chat-kernel/tests/warp_bid.rs`. Run `cargo test --locked --manifest-path rust/chat-kernel/Cargo.toml --test warp_bid`.
+**Test plan** · With a ceiling of three, address four Chat participants. Let the first three reply. Verify that the fourth still receives an invitation, all four outcomes appear in order and no automatic turn follows. Repeat with a pass in the middle. For a policy permitting a 400 ms follow-up, wake at 399 and 400 ms, reach the ceiling and post as human. Add the cases to `rust/chat-kernel/tests/warp_bid.rs`. Run `cargo test --locked --manifest-path rust/chat-kernel/Cargo.toml --test warp_bid`.
 
 **Tip** · An acknowledgment or frame must never reset the count. [Design](../docs/topics/workspace/warp-runtime.md#floor-arbitration-and-bidding) · [Source](../src/group-chat.ts)
 

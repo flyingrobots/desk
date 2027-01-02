@@ -50,7 +50,7 @@ The live graph has **47 open milestone tasks** plus eight open Desk prerequisite
 
 | Issue and current estimate | Open prerequisites | What its successors need |
 | --- | --- | --- |
-| [#113](https://github.com/flyingrobots/desk/issues/113) · 2 h · Chat | None | Prove one real human post before any candidate starts. The all-pass test must read Echo. Recording failure blocks dispatch. |
+| [#113](https://github.com/flyingrobots/desk/issues/113) · 2 h · Chat | None | Verify the human post before any provider starts. Recording failure blocks dispatch. Resolve a lost acknowledgement by submission ID. After all agents pass, reopen Echo in a fresh process without the log and read that post exactly once. |
 | [#21](https://github.com/flyingrobots/desk/issues/21) · 4 h · Chat | None | Define and validate the wire records in isolation. Exercise scheduling on fake ports. Only an admitted command can ever release a live effect. |
 | [#41](https://github.com/flyingrobots/desk/issues/41) · 2 h · Chat | #21 | Measure the provider budget against a valid prepared answer. A timeout is an observation distinct from a voluntary pass. |
 | [#108](https://github.com/flyingrobots/desk/issues/108) · 4 h · Chat | None | Commit the submitted draft revision. The room post has a different identity. C02 correlates both receipts. |

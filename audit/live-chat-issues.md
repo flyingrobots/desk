@@ -122,7 +122,7 @@ The evidence for C00 links to its acceptance trace. No default changes in this t
 A stale observation could change a later turn. Verify correlation across restart and replay.
 
 ## Definition of Done
-The pull request links the before and after evidence for C00 and identifies the verified verified room contract after #113 in the trace.
+The pull request links the before and after evidence for C00 and identifies the verified room contract after #113 in the trace.
 ````
 
 ## C01
