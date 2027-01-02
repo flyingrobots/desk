@@ -1,4 +1,4 @@
-import { fakeTurnRecorder } from './turn-recorder.mjs';
+import { fakeRoomReceipts, fakeTurnRecorder } from './turn-recorder.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
@@ -963,6 +963,7 @@ test('submitted group-chat turn advances through debounce and typing timers whil
   };
   const agents = {
     profiles: [{ id: 'codex', command: 'echo', args: [], input: 'stdin' }],
+    ...fakeRoomReceipts(),
     recordUserTurn: fakeTurnRecorder(),
     start(_profile, _prompt, onEvent) {
       startedCount += 1;
