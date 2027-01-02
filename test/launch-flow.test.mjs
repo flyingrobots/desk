@@ -874,6 +874,7 @@ test('returning to title clears custom Synth Studio track state while preserving
   };
   const agents = {
     profiles: [{ id: 'codex', command: 'echo', args: [], input: 'stdin' }],
+    ...fakeRoomReceipts(),
     recordUserTurn: fakeTurnRecorder(),
     start(_profile, _prompt, onEvent) {
       emitAgent = onEvent;
