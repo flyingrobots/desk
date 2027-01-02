@@ -1,6 +1,6 @@
 # WARP authority after the title screen
 
-Desk needs one authoritative path from entering Cosmos to leaving it. Start with the live chat kernel. A committed floor award must control the real provider call. Losing the award must prevent the call even if TypeScript still has a cached winner.
+Desk needs one authoritative path from entering the workspace to leaving it. A committed participation slot authorizes private preparation. An award controls public release. A direct invitation requires its own award before generation. A cached winner cannot authorize any of these actions.
 
 This is a **local migration proposal**, dated 2026-12-31. The baseline is local main `90bec05`. The prototype at `e956650` is seven commits ahead and contains extra input and audio paths. The paused interjection edits are excluded. No behavior changes with this plan.
 
@@ -8,7 +8,9 @@ See the [WARP runtime design](../docs/topics/workspace/warp-runtime.md) for the 
 
 **Accepted for Chat · 2026-12-31.** [Backstage and independent Kitten turns](../docs/topics/workspace/kitten-turns.md) are required for the workspace. Rows 3, 4 and 6 cover the drawer, private strands and one public speaker. Rows 19–21 must restore a consistent cut across the room and strands, including deliveries in transit. Follow the [implementation checklist](warp-tasks.md#braid-01) for scope and evidence. The terminal implementation is pending.
 
-## What runs today
+## Authority at the December 31 baseline
+
+For subsequent changes see the [design and issue map](design-issues.md), including the promoted kernel and prepared replies.
 
 Read the [chat design](warp-chat.md), [host inventory](warp-host.md) and [playback traces](warp-playback.md) for evidence. The table classifies authority over the user-visible operation. A Rust crate, a separate experiment or a later activity receipt alone cannot establish that authority. References use baseline lines unless marked prototype.
 
@@ -40,11 +42,11 @@ Read the [chat design](warp-chat.md), [host inventory](warp-host.md) and [playba
 
 ## Existing work to reuse
 
-Taskalisk compiled the live issue graph on 2026-12-31 (run `01MB77RQZ393EVD4W9ZPRY0ZMB`). The 129 open nodes include other repositories and unrelated work. Doctor found zero errors and 58 warnings across its scope. These counts describe the planning snapshot. Local landing and GitHub closure are tracked independently.
+The [January 1 issue map](design-issues.md#repository-coverage) records the Taskalisk snapshot. Local cards, GitHub issue state and live integration are tracked separately.
 
 - Local inventory train — #26, #70 and #71 were trusted frontier tasks. This train covers evidence and planning only.
 - Chat — #26 and #113 feed #115. #26 and #107 feed #114. #21 and #86 are open prerequisites of #116. #86 also precedes #123. Update #115's old mode vocabulary against the actual room before implementation. #41 still needs provider-level checks even with prototype timeouts.
-- Project — #106 and #79 feed #107. #159 and #160 feed #161, then #162. Reconcile these paths at the same durable project host. #157 and #158 merged via PRs #165 and #164. PRs #166, #167 and #168 were open at inspection. Reuse their work on lifecycle, disk and chat kernel promotion after local verification. #141's hardening by itself does not prove kernel promotion.
+- Project — #106 and #79 feed #107. PRs #167 and #166 landed the disk projection (#159) and lifecycle (#160). Reuse those for #161, then #162. PR #168 promoted [the room kernel](../rust/chat-kernel/Cargo.toml) under #141. Verify live binding separately.
 - Settings — use #120 to enumerate all current and prototype controls under the post-title requirement, then #121. A display-only control still has a graph-owned effective value. #122 governs installation authority separately.
 - Playback — #70 feeds #82. #81 and #82 feed #84. #83 and #84 feed #86. Preserve #117, #118 and their external prerequisites. Limit this migration to supported routes. Future provider integrations, new file capabilities and counterfactual demos retain their own backlogs.
 
@@ -59,7 +61,7 @@ The table is Taskalisk RFC input. Bare row numbers identify proposed work. A has
 | 3 | **Project workspace interaction from WARP.** Cover focus, navigation, drawers, commands, paste, resize, selections and notices. | 1 | Replay a keyboard and mouse trace across all views. Hidden views cannot issue commands. Restored focus and selections match. |
 | 4 | **Bind the promoted chat kernel to Cosmos.** Load the real room rules with configured seats and versioned policy. | 2, #26, #141 | A real workspace round yields a verifiable room receipt. Reject wrong cuts and missing kernels. Test zero human wait, zero jitter, one-second bid cap and 400 ms follow-up. |
 | 5 | **Bind submission to a single human turn.** Carry the accepted draft basis through Enter and idle submission. | 2, #108, #113 | Enter racing the two-second typing deadline yields one committed turn. A stale draft or failed commit launches zero bids. All-pass history survives. |
-| 6 | **Enforce the floor lease at provider dispatch.** Replace the TypeScript winner path with a committed award and invocation. | 4, 5, 18, #115, #116 | Exercise mentions, parallel bids, timeout, all-pass and supersession in the running app. Reject a forged winner. Replay invokes zero providers. |
+| 6 | **Enforce the floor lease.** Replace TypeScript selection with committed preparation slots and an award that releases one answer or authorizes direct generation. | 4, 5, 18, #115, #116 | Exercise mentions, parallel bids, timeout, all-pass and supersession in the running app. Reject a forged winner. Replay invokes zero providers. |
 | 7 | **Admit streaming presentation by invocation.** Bind deltas, sentence order, tool boundaries and cancellation to the live lease. | 6 | Display a committed partial reply before completion. Drop duplicate, stale, diagnostic and control bytes. Search and tool messages never become speech. |
 | 8 | **Gate spoken sentences on committed stream state.** Correlate captions, progress, completion and cancellation. | 7, #123 | Observe a fake player start one sentence before the final reply. Stop, suspend and supersession prevent later speech. Replay calls no player. |
 | 9 | **Arbitrate interjections in the room kernel.** Admit reactions, hands, interruption, pause and resume against the current lease. | 8, #121 | Two listeners race. One wins, the other expires and human input preempts both. Replay reproduces who held the floor and the observed playback position. |

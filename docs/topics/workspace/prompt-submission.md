@@ -6,11 +6,13 @@ Use the existing WARP room for both input methods. **The session decides when th
 
 ## Where the kernel starts
 
-The experiment defines [HumanPost](../../../experiments/group-chat-graph-model/rust-kernel/src/evidence.rs#L63-L71) with a human author and text. [Admission](../../../experiments/group-chat-graph-model/rust-kernel/src/admission.rs#L1117-L1147) checks the actor and carries a submission ID. The [room entries](../../../experiments/group-chat-graph-model/rust-kernel/src/admission.rs#L1798-L1812) bind that ID to message identity, sequence, epoch and mentions. Reuse this path. The durable retry guarantees below are proposed requirements for the live binding.
+The promoted room kernel defines [HumanPost](../../../rust/chat-kernel/src/evidence.rs#L63-L71) with a human author and text. [Admission](../../../rust/chat-kernel/src/admission.rs#L1117-L1147) checks the actor and carries a submission ID. The [room entries](../../../rust/chat-kernel/src/admission.rs#L1743-L1804) bind that ID to message identity, sequence, epoch and mentions. Reuse this path. The durable retry guarantees below are proposed requirements for the live binding.
 
-Today [the draft pilot](../../../experiments/echo-draft/src/lib.rs#L101-L104) dispatches to a local prompt queue. [The app](../../../src/desk-app.ts#L689-L719) can proceed to the TypeScript room after recording fails. Prototype `e956650` adds one-shot dictation and pause-to-send in `src/desk-app.ts:1076–1114,1803`. Neither the WARP room cutover nor continuous voice chat ships with this proposal.
+Today [the draft pilot](../../../experiments/echo-draft/src/lib.rs#L101-L104) dispatches to a local prompt queue. [The app](../../../src/desk-app.ts#L848-L869) can proceed to the TypeScript room after recording fails. Prototype `e956650` adds one-shot dictation and pause-to-send in `src/desk-app.ts:1076–1114,1803`. Neither the WARP room cutover nor continuous voice chat ships with this proposal.
 
 ## Submission boundary
+
+The proposed [Chat preset](chat-first.md) starts with explicit send. Enter submits and Shift+Enter inserts a newline. A pause leaves the draft intact. Apply the typing timer below only when the graph records that the user enabled auto-send.
 
 **Confirmed defaults in prototype `3541163`.** Send typed chat after **2 seconds** without an edit. Send voice after **500 ms** of silence and a final transcript. **Enter** sends immediately. Each edit restarts the typing timer. Voice never waits for the typing timer.
 

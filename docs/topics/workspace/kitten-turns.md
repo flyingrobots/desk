@@ -8,7 +8,7 @@ For ordinary unaddressed conversation, Desk commits a preparation intent to the 
 
 The award stores the winning public text, elapsed room milliseconds, ballot outcomes and epoch. Admission checks the open preparation, roster, penalties, score and winner on append and replay. Only live readback feeds the chat log and presentation. The displayed preparation time excludes storage and synthesis. To request tool work, address the intended agent directly with `@id`. Direct requests retain the streaming tool-capable path.
 
-The current adapter starts a fresh CLI invocation or HTTP request for each attempt. These attempts share the project history. Independent Echo child worldlines, durable private context, long-lived provider sessions, and recovery of interrupted publication remain planned. Preparation prompts prohibit tool use. CLI sandbox enforcement remains provider-specific.
+Keep a fresh CLI invocation or HTTP request for each attempt. Desk assembles a bounded prompt from authorized history each time. A worker or loaded model may stay warm, but conversational memory belongs in WARP. Never resume a provider conversation to recover context. The current attempts share the project history. Independent Echo child worldlines, durable private context and recovery of interrupted publication remain planned. Preparation prompts prohibit tool use. CLI sandbox enforcement remains provider-specific.
 
 ### Target behavior
 
@@ -59,7 +59,7 @@ sequenceDiagram
 
 *Figure 1. Agy passes, finds the acceptance and helps Codex finish. Only Codex has a speaking lease.*
 
-The forwarded result carries its exact source receipt, the public observation it used and the declared dependencies. Verify both origin and meaning, as Desk's [existing award guard](../../../experiments/group-chat-graph-model/rust-kernel/src/trusted_causal/parent_guard.rs) does for the room and director. Use bounded reads to distinguish three outcomes.
+The forwarded result carries its exact source receipt, the public observation it used and the declared dependencies. Verify both origin and meaning, as Desk's [existing award guard](../../../rust/chat-kernel/src/trusted_causal/parent_guard.rs) does for the room and director. Use bounded reads to distinguish three outcomes.
 
 | While Agy looks up the acceptance | Room decision |
 | --- | --- |
@@ -174,7 +174,7 @@ In the terminal prototype the [floor](../../../src/group-chat.ts) fans out bids 
 
 The speaker can spend up to two follow-up requests on `DESK_CHAT_SEARCH`. Each search scans the current file and launches the model again with the hits. Nothing tells the next invocation to keep a particular hit or omit a settled topic. Search and bid assembly exclude declined replies. Normal reply assembly can still include a recorded “Declined to speak.” as dialogue. Private work needs its own destination.
 
-[Issue 21](https://github.com/flyingrobots/desk/issues/21) specifies typed JSONL, [22](https://github.com/flyingrobots/desk/issues/22) gives each Kitten a lookback and next-turn queries, and [23](https://github.com/flyingrobots/desk/issues/23) adds private deliveries. Build them over the [room and its observations](conversation-history.md). The [experimental WARP kernel](../../../experiments/group-chat-graph-model/rust-kernel/src/evidence.rs) already records the selected IDs and rendered input for an invocation. Keep that evidence separate from the mutable selection for future calls.
+[Issue 21](https://github.com/flyingrobots/desk/issues/21) specifies typed JSONL, [22](https://github.com/flyingrobots/desk/issues/22) gives each Kitten a lookback and next-turn queries, and [23](https://github.com/flyingrobots/desk/issues/23) adds private deliveries. Build them over the [room and its observations](conversation-history.md). The [promoted WARP kernel](../../../rust/chat-kernel/src/evidence.rs) already records the selected IDs and rendered input for an invocation. Keep that evidence separate from the mutable selection for future calls.
 
 ## One room, separate readings
 
@@ -196,10 +196,10 @@ Desk issues a handle for a bounded, immutable selection of source occurrences. R
 
 1. **Commit the input.** A human post or an eligible published reply starts a round. Freeze one public basis. Assign a private slot to every eligible Kitten. Internal receipts, context edits and tool completions never start another room-wide round.
 2. **Combine preparation and bidding.** Give every slot the new material, its own pending evidence and a small common deadline. Accept a bounded set of typed operations and one floor disposition. A Kitten missing critical evidence can spend the slot on retrieval and pass. A direct mention starts the addressed speaker immediately while listeners can work in parallel. If the addressed speaker needs a read, allow one bounded private continuation. Return uncertainty when it cannot resolve the question.
-3. **Grant one speaker.** Commit the award before releasing the speaking invocation. Include that Kitten's admitted context changes and ready results. A losing bid cannot publish, play speech or grant itself tool access. Separately authorized listeners may run bounded pure tools or send a scoped note. A write needs its own grant, conflict check and durable attempt. An `after_reply` action must name an actual publication. Cancel it if the publication never happens. If everyone passes but someone requests necessary evidence, schedule at most one follow-up for a designated requester after retrieval. Require a fresh award before speaking. End the round on failure or a second pass.
+3. **Grant one speaker.** For an open round, commit the award and the prepared answer together. Publish the admitted text without another call to the winner. For a direct request, commit the grant before starting the addressed invocation. A losing bid cannot publish, play speech or grant itself tool access. Separately authorized listeners may run bounded pure tools or send a scoped note. A write needs its own grant, conflict check and durable attempt. An `after_reply` action must name an actual publication. Cancel it if the publication never happens. If everyone passes but someone requests necessary evidence, schedule at most one follow-up for a designated requester after retrieval. Require a fresh award before speaking. End the round on failure or a second pass.
 4. **Give listeners new information.** A committed correction, relevant result or explicit handoff can justify a second private call during speech. Start with this disabled by default. Coalesce updates and limit each listener to one such call per award. If the published reply would already start another bid, use that slot. Reserve inference capacity for the speaker. A request to interrupt must still win a transfer at a safe audio boundary.
 
-With three Kittens and one winner, a normal round needs four calls before retries. Separate preparation, bidding, winner generation and an extra call for both listeners would take nine. Two parallel calls can still compete for a single local model. Measure time to first audible sentence under load. Keep a visible per-room cost ceiling and record skipped or expired slots. A slow listener must never extend the bid deadline.
+With three eligible Kittens, an open round starts at most three preparation calls before retries. Each call can supply the complete answer. Two parallel calls can still compete for a single local model. Measure time to first audible sentence under load. Keep a visible per-room cost ceiling and record skipped or expired slots. A slow listener must never extend the bid deadline.
 
 ## Proposed wire examples
 

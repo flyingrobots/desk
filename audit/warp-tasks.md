@@ -366,7 +366,7 @@ Use a checkpoint at 75 minutes. If the next change requires a separate contract 
 
 - Paths start at the repo root. Under **Start here**, links point to checked-in examples. Under **Edit**, an absent path is a proposed addition. Prefer the integrated equivalent if the tree moved. Do not edit generated `dist/` files.
 - Proposed session rules live in a separate `rust/session-warp` crate following `rust/project-warp`. Reuse the pinned Echo types, rules and trusted runtime. The proposed worker carries commands and receipts. A headless fixture may submit explicit test inputs directly. Real application tests must traverse the worker and entry point. Keep any test-only harness out of the release surface.
-- The integrated room crate is a prerequisite. Compare `git show b1f5bee:rust/chat-kernel/Cargo.toml` with the selected checkout. If the promoted code is missing, record that dependency before changing room rules. The experiment links are reference material. Do not silently replace production integration with a demo. Review the committed prototype using `git show 3541163:src/dictation.ts` or `git show 3541163:src/typing.ts` in a clone containing those local objects. Obtain the verified source if an object is unavailable. Never copy unrelated worktree changes.
+- [PR 168](https://github.com/flyingrobots/desk/pull/168) promoted [the room kernel](../rust/chat-kernel/Cargo.toml). Check the selected revision before editing rules. The live room still needs a verified binding.
 - Start the planned application harness with the session worker from IO-05 built locally. Where a Rust card changes a projected value, expose that typed read through the worker before connecting the corresponding TypeScript consumer. Where a TypeScript card requests a rewrite, the owning Rust rule must already exist or be added within that slice. A green test using a substitute rule is insufficient.
 - Commands on each card are **planned checks** after implementation. Create or extend the named test target. Name each case after the card ID and the promised behavior. Confirm the runner executes it. Existing regression suites remain required. For mixed-language changes run both affected suites. Desktop tests use `dist/`, so rebuild before running them. Test files under `test/warp/` need explicit invocation because the current npm glob covers only direct children of `test/`. Include those suites in local verification.
 - Start with a fresh project P, session S, human H and two eligible seats A and B unless a card says otherwise. Capture the initial cut. Drive one command at a time and record ordered inputs, decisions, intents and observed outcomes. Reopen from durable state for restart tests. Use a controllable barrier for both race orders. A denied command can add restricted refusal evidence but cannot change protected state or release work.
@@ -377,7 +377,7 @@ Use a checkpoint at 75 minutes. If the next change requires a separate contract 
 
 **Accepted design.** [Backstage](../docs/topics/workspace/kitten-turns.md#backstage-inside-chat) and [independent Kitten turns](#braid-01) are part of the workspace. [UI-11](#ui-11) through [UI-13](#ui-13) cover the drawer. [BRAID-08](#braid-08) proves it against a delayed lookup. The [Inspector and private conversation cards](#dm-01) specify a follow-on design. Keep that route disabled until [DM-06](#dm-06) demonstrates isolation.
 
-The issue references below come from a read-only snapshot of 121 open Desk issues on 2026-12-31. They indicate overlap, including prerequisites, without claiming GitHub ownership changes. Re-read current issue scope, test plan, exclusions and dependency metadata before execution. The design branches from local Desk history. A merged prerequisite may still be missing from that checkout.
+Use the [design and issue map](design-issues.md) to reconcile these December 31 cards with the current work. Local dependencies and GitHub prerequisites serve different scopes. Re-read current issue scope, test plan, exclusions and dependency metadata before execution. The design branches from local Desk history. A merged prerequisite may still be missing from that checkout.
 
 | Work | How to use the existing issue |
 | --- | --- |
@@ -1977,11 +1977,11 @@ Compare #119–122 and the prototype before adding fields. Keep proposal, grant,
 
 ## Work on the promoted WARP room binding
 
-Use the reviewed promotion from #141 or its verified successor. Inspect b1f5bee before acting. Run kernel tasks in the promoted crate. Never change only the experimental copy.
+Work in `rust/chat-kernel`, promoted in #168. Verify its interfaces against the live caller before marking the binding complete.
 
 **Start here** · [Design](../docs/topics/workspace/conversation-history.md) · Migration rows 4
 
-[`audit/warp-chat.md`](../audit/warp-chat.md) · [`experiments/group-chat-graph-model/rust-kernel/src/trusted_host.rs`](../experiments/group-chat-graph-model/rust-kernel/src/trusted_host.rs) · [`experiments/group-chat-graph-model/rust-kernel/src/policy.rs`](../experiments/group-chat-graph-model/rust-kernel/src/policy.rs)
+[`audit/warp-chat.md`](../audit/warp-chat.md) · [`rust/chat-kernel/src/trusted_host.rs`](../rust/chat-kernel/src/trusted_host.rs) · [`rust/chat-kernel/src/policy.rs`](../rust/chat-kernel/src/policy.rs)
 
 **Related Desk issues** · [#26](https://github.com/flyingrobots/desk/issues/26) · [#141](https://github.com/flyingrobots/desk/issues/141) · [#115](https://github.com/flyingrobots/desk/issues/115)
 
@@ -2002,7 +2002,7 @@ Use the reviewed promotion from #141 or its verified successor. Inspect b1f5bee 
 
 **Test plan** · Inspect the promoted manifest and run its existing floor scoring suite on an integrated checkout. Run `cargo test --locked --manifest-path rust/chat-kernel/Cargo.toml --test floor_scoring_and_mentions`. Review all changed links and record the conclusion with the checked revision.
 
-**Tip** · Use git show b1f5bee:rust/chat-kernel/Cargo.toml to identify the expected crate. [Design](../docs/topics/workspace/conversation-history.md) · [Source](../audit/warp-chat.md)
+**Tip** · Use `git show 19ec19d:rust/chat-kernel/Cargo.toml` to identify the promoted crate. [Design](../docs/topics/workspace/conversation-history.md) · [Source](../audit/warp-chat.md)
 
 **Definition of done** · Revision and baseline test result or precise unavailable dependency. Include the source references and mark pending human decisions.
 
@@ -2058,14 +2058,14 @@ Use the reviewed promotion from #141 or its verified successor. Inspect b1f5bee 
 
 **Out of scope** · Changing draft timing or other profiles.
 
-1. Add a named policy with zero human and mention wait, zero jitter, 1000 ms bid cap and 400 ms follow-up.
+1. Add a named Chat policy with no post-submit delay or jitter. Bound parallel preparations at 30 seconds. Allow an earlier award on the first qualifying answer. Return control to the human after one open reply.
 2. Bind the policy identity to the opening room receipt.
 
 **Acceptance criteria** · The new profile opens immediately and historical policy bytes remain reproducible.
 
 **Test plan** · Run a post at time zero under the new and old profiles. Check each deadline. Add the case to `rust/chat-kernel/tests/warp_room.rs`. Run `cargo test --locked --manifest-path rust/chat-kernel/Cargo.toml --test warp_room`.
 
-**Tip** · Leave the two-second keyboard idle delay outside room policy. [Design](../docs/topics/workspace/conversation-history.md) · [Source](../audit/warp-chat.md)
+**Tip** · Keep optional keyboard idle submission outside room policy. [Design](../docs/topics/workspace/conversation-history.md) · [Source](../audit/warp-chat.md)
 
 **Definition of done** · Policy vector and legacy comparison. Record the passing case name and observed result. Confirm the case ran.
 
@@ -2295,7 +2295,7 @@ Coordinate with #114 and #22. Keep JSONL import opt-in and isolated from new roo
 
 **Start here** · [Design](../docs/topics/workspace/conversation-history.md) · Migration rows 4, 6, 12
 
-[`src/node-chat.ts`](../src/node-chat.ts) · [`src/node-agents.ts`](../src/node-agents.ts) · [`src/ui/chat-drawer.ts`](../src/ui/chat-drawer.ts) · [`experiments/group-chat-graph-model/rust-kernel/src/room_view.rs`](../experiments/group-chat-graph-model/rust-kernel/src/room_view.rs) · [`test/chat-tools.test.mjs`](../test/chat-tools.test.mjs)
+[`src/node-chat.ts`](../src/node-chat.ts) · [`src/node-agents.ts`](../src/node-agents.ts) · [`src/ui/chat-drawer.ts`](../src/ui/chat-drawer.ts) · [`rust/chat-kernel/src/room_view.rs`](../rust/chat-kernel/src/room_view.rs) · [`test/chat-tools.test.mjs`](../test/chat-tools.test.mjs)
 
 **Related Desk issues** · [#22](https://github.com/flyingrobots/desk/issues/22) · [#26](https://github.com/flyingrobots/desk/issues/26) · [#107](https://github.com/flyingrobots/desk/issues/107) · [#114](https://github.com/flyingrobots/desk/issues/114)
 
@@ -2515,7 +2515,7 @@ Preserve the promoted kernel as the single winner authority. Use explicit score 
 
 **Start here** · [Design](../docs/topics/workspace/warp-runtime.md#floor-arbitration-and-bidding) · Migration rows 4, 6
 
-[`src/group-chat.ts`](../src/group-chat.ts) · [`test/group-chat.test.mjs`](../test/group-chat.test.mjs) · [`experiments/group-chat-graph-model/rust-kernel/tests/floor_scoring_and_mentions.rs`](../experiments/group-chat-graph-model/rust-kernel/tests/floor_scoring_and_mentions.rs) · [`experiments/group-chat-graph-model/rust-kernel/src/award_law.rs`](../experiments/group-chat-graph-model/rust-kernel/src/award_law.rs)
+[`src/group-chat.ts`](../src/group-chat.ts) · [`test/group-chat.test.mjs`](../test/group-chat.test.mjs) · [`rust/chat-kernel/tests/floor_scoring_and_mentions.rs`](../rust/chat-kernel/tests/floor_scoring_and_mentions.rs) · [`rust/chat-kernel/src/award_law.rs`](../rust/chat-kernel/src/award_law.rs)
 
 **Related Desk issues** · [#26](https://github.com/flyingrobots/desk/issues/26) · [#41](https://github.com/flyingrobots/desk/issues/41) · [#115](https://github.com/flyingrobots/desk/issues/115)
 
@@ -2551,7 +2551,7 @@ Preserve the promoted kernel as the single winner authority. Use explicit score 
 **Out of scope** · Selecting a floor winner.
 
 1. Bind each slot to round epoch, eligible seat, context reference and expiry.
-2. Accept a score in integer tenths or pass once. Reject foreign identity and altered retries.
+2. Accept one bounded prepared answer with a score in integer tenths, or an explicit pass. Reject missing text on a positive score, foreign identity and altered retries.
 
 **Acceptance criteria** · Only valid slots count. Invalid input cannot add a vote.
 
@@ -2571,14 +2571,14 @@ Preserve the promoted kernel as the single winner authority. Use explicit score 
 
 **Out of scope** · Scheduling host timers.
 
-1. Invoke expire and resolve against admitted time. Treat missing slots as passes at the cap.
-2. Use the pinned threshold and stable seat order for equal eligible scores.
+1. Use admitted time and event order. Award the first qualifying prepared answer once. Preserve explicit passes, failures, timeouts and cancellations as different outcomes.
+2. On expiry, close outstanding slots. A late proposal cannot reopen the round. Never launch a fallback speaker.
 
-**Acceptance criteria** · Both orders award the same seat. No winner exists on all-pass.
+**Acceptance criteria** · Replay of the same ordered observations awards the same seat. Reversing two qualifying arrivals changes the winner. An all-pass or timed-out round has no winner.
 
-**Test plan** · Reverse equal 85-tenths bids, expire an absent seat at 1000 and run all-pass. Add the case to `rust/chat-kernel/tests/warp_bid.rs`. Run `cargo test --locked --manifest-path rust/chat-kernel/Cargo.toml --test warp_bid`.
+**Test plan** · Reverse two qualifying proposals with equal timestamps but distinct admission order. Expire an absent seat at the deadline. Run all-pass and a late completion. Add the case to `rust/chat-kernel/tests/warp_bid.rs`. Run `cargo test --locked --manifest-path rust/chat-kernel/Cargo.toml --test warp_bid`.
 
-**Tip** · Test 999 and 1000 ms separately. [Design](../docs/topics/workspace/warp-runtime.md#floor-arbitration-and-bidding) · [Source](../src/group-chat.ts)
+**Tip** · Check one millisecond before and exactly at the recorded deadline. [Design](../docs/topics/workspace/warp-runtime.md#floor-arbitration-and-bidding) · [Source](../src/group-chat.ts)
 
 **Definition of done** · Two tie schedules and timeout evidence. Record the passing case name and observed result. Confirm the case ran.
 
@@ -2592,12 +2592,12 @@ Preserve the promoted kernel as the single winner authority. Use explicit score 
 
 **Out of scope** · Interjection requests.
 
-1. Bind consecutive count and the 400 ms follow-up to the committed reply.
+1. Bind consecutive count and any permitted follow-up to the committed reply. The Chat preset has no discretionary follow-up. Serve remaining explicit requests separately.
 2. Stop at the policy ceiling and reset only on human input.
 
 **Acceptance criteria** · No early or excess bot turn. The human post opens a fresh budget.
 
-**Test plan** · Run through the configured ceiling, wake at 399 and 400, then post as human. Add the case to `rust/chat-kernel/tests/warp_bid.rs`. Run `cargo test --locked --manifest-path rust/chat-kernel/Cargo.toml --test warp_bid`.
+**Test plan** · Exercise Chat with two explicit requests. For a legacy policy with a 400 ms follow-up, wake at 399 and 400 ms, reach the ceiling and post as human. Add the case to `rust/chat-kernel/tests/warp_bid.rs`. Run `cargo test --locked --manifest-path rust/chat-kernel/Cargo.toml --test warp_bid`.
 
 **Tip** · An acknowledgment or frame must never reset the count. [Design](../docs/topics/workspace/warp-runtime.md#floor-arbitration-and-bidding) · [Source](../src/group-chat.ts)
 
@@ -2614,9 +2614,9 @@ Preserve the promoted kernel as the single winner authority. Use explicit score 
 **Out of scope** · Network requests.
 
 1. Bind the unique holder and generation to the committed award or direct request.
-2. Fence on human supersession, expiry and holder retirement. Validate begin_generation against that lease.
+2. Fence on human supersession, expiry and holder retirement. Allow `begin_generation` only for an authorized direct request. Publish a prepared answer from its award.
 
-**Acceptance criteria** · Only the current winner obtains a generation receipt.
+**Acceptance criteria** · Only the current direct recipient obtains a generation receipt. A prepared award needs zero further model calls.
 
 **Test plan** · Attempt a forged holder, a previous generation and the current winner. Add the case to `rust/chat-kernel/tests/warp_bid.rs`. Run `cargo test --locked --manifest-path rust/chat-kernel/Cargo.toml --test warp_bid`.
 
@@ -2729,7 +2729,7 @@ Use #116’s authenticated invocation boundary where available. Keep the host’
 **Out of scope** · Starting the winning reply.
 
 1. Launch each eligible slot through its provider port with the committed deadline.
-2. Return typed scores or pass observations. Cancel unfinished bidding attempts at expiry. Preserve separately authorized reads.
+2. Admit prepared answers, passes and failures. Cancel unfinished preparations on award or expiry. Preserve separately authorized reads.
 
 **Acceptance criteria** · All eligible bids can overlap. Late results cannot change the award.
 
@@ -2969,10 +2969,10 @@ Every partial result is scoped to an invocation. Keep a provisional reply separa
 
 **Out of scope** · Adding new floor modes.
 
-1. Drive generation from the verified award receipt and route typed tool frames through RUN-07.
+1. Publish the verified prepared answer once. For direct requests, drive generation from the verified award and route typed tool frames through RUN-07.
 2. Disable the migrated GroupChatRoom winner callback and host burst timers.
 
-**Acceptance criteria** · Only the two authorized replies start. An all-pass turn persists silently.
+**Acceptance criteria** · The open round publishes once without a second model call. The direct request starts one generation. An all-pass turn retains the human message and reports the outcome.
 
 **Test plan** · Send an ordinary turn, direct mention and all-pass through the real entry fixture with a failing legacy callback. Add the case to `test/warp/str.test.mjs`. Run `npm run build:ui && node --test test/warp/str.test.mjs`.
 
@@ -3539,7 +3539,7 @@ Build against the selected kernel. The uncommitted interjection prototype is out
 
 **Start here** · [Design](../docs/topics/workspace/warp-runtime.md#floor-arbitration-and-bidding) · Migration rows 9
 
-[`src/group-chat.ts`](../src/group-chat.ts) · [`src/desk-app.ts`](../src/desk-app.ts) · [`experiments/group-chat-graph-model/rust-kernel/src/rules/leases.rs`](../experiments/group-chat-graph-model/rust-kernel/src/rules/leases.rs) · [`docs/topics/workspace/prompt-submission.md`](../docs/topics/workspace/prompt-submission.md)
+[`src/group-chat.ts`](../src/group-chat.ts) · [`src/desk-app.ts`](../src/desk-app.ts) · [`rust/chat-kernel/src/rules/leases.rs`](../rust/chat-kernel/src/rules/leases.rs) · [`docs/topics/workspace/prompt-submission.md`](../docs/topics/workspace/prompt-submission.md)
 
 **Related Desk issues** · [#42](https://github.com/flyingrobots/desk/issues/42) · [#115](https://github.com/flyingrobots/desk/issues/115) · [#123](https://github.com/flyingrobots/desk/issues/123)
 
@@ -5256,7 +5256,7 @@ Use non-live ports for every seek, reproduction and offline fork. Test grants on
 
 **Start here** · [Design](../docs/topics/workspace/external-effects.md) · Migration rows 19, 20, 21
 
-[`docs/rfcs/0018-portable-verifiable-forkable-replays.md`](../docs/rfcs/0018-portable-verifiable-forkable-replays.md) · [`experiments/group-chat-graph-model/rust-kernel/tests/provenance_replay_and_forks.rs`](../experiments/group-chat-graph-model/rust-kernel/tests/provenance_replay_and_forks.rs) · [`rust/project-warp/tests/lawpack_conformance.rs`](../rust/project-warp/tests/lawpack_conformance.rs)
+[`docs/rfcs/0018-portable-verifiable-forkable-replays.md`](../docs/rfcs/0018-portable-verifiable-forkable-replays.md) · [`rust/chat-kernel/tests/provenance_replay_and_forks.rs`](../rust/chat-kernel/tests/provenance_replay_and_forks.rs) · [`rust/project-warp/tests/lawpack_conformance.rs`](../rust/project-warp/tests/lawpack_conformance.rs)
 
 **Related Desk issues** · [#6](https://github.com/flyingrobots/desk/issues/6) · [#8](https://github.com/flyingrobots/desk/issues/8) · [#107](https://github.com/flyingrobots/desk/issues/107) · [#114](https://github.com/flyingrobots/desk/issues/114) · [#142](https://github.com/flyingrobots/desk/issues/142) · [#162](https://github.com/flyingrobots/desk/issues/162)
 

@@ -4,7 +4,7 @@
 
 The WARP room owns the conversation. Each published message is an immutable node. History shows what the room published. Context records what one Kitten could see and what Desk selected for one bid or reply.
 
-The experimental [message payload](../../../experiments/group-chat-graph-model/rust-kernel/src/cbor_atoms.rs#L181-L207) already carries text, sequence, author, time, epoch, mentions and origin. The transcript tracks its head and tail. The [context builder](../../../experiments/group-chat-graph-model/rust-kernel/src/room_view.rs#L649-L675) takes the latest 15 messages by default and pins an older direct mention when needed. Live Desk still uses [JSONL](../../../src/node-chat.ts) and [host prompt assembly](../../../src/node-agents.ts). The steps below describe the proposed cutover.
+The promoted [message payload](../../../rust/chat-kernel/src/cbor_atoms.rs#L181-L207) already carries text, sequence, author, time, epoch, mentions and origin. The transcript tracks its head and tail. The [context builder](../../../rust/chat-kernel/src/room_view.rs#L649-L675) takes the latest 15 messages by default and pins an older direct mention when needed. Live Desk still uses [JSONL](../../../src/node-chat.ts) and [host prompt assembly](../../../src/node-agents.ts). The steps below describe the proposed cutover.
 
 ```mermaid
 flowchart TD
@@ -37,7 +37,9 @@ Bind each read to the project, room, recipient and committed revision. Enforce a
 
 The [UI graph](ui-state-machine.md) owns the drawer query, selected message and page cursor. Keep pages on the same revision while new messages arrive. Refresh explicitly to advance. Reject foreign cursors and invalidate stale pages when access changes. Parley receipts remain a separate projection under #25.
 
-## 4. Give each Kitten a lookback policy (#22, after #114)
+## 4. Give each Kitten a lookback policy (#22)
+
+[#21](https://github.com/flyingrobots/desk/issues/21) is the recorded prerequisite. Integrate with the authorized room reads in [#114](https://github.com/flyingrobots/desk/issues/114) before enabling live lookback.
 
 Track delivery edges, a read cursor and a versioned lookback policy per participant. Start with the kernel default. Select recent visible messages, deduplicate any visible pinned origin and apply a hard byte budget. Reserve space for the triggering message first. If it cannot fit, record the failure and hold the invocation. Advance the cursor only when the observation commits.
 
