@@ -468,6 +468,9 @@ export class Project implements ProjectEchoLifecyclePort {
           } finally { await rm(stage, { recursive: true, force: true }); }
         }
         state.ticks.push(tick);
+        if (change.action === 'activity' && change.room?.fact.kind === 'bind') {
+          (state.roomBindings ??= new Map()).set(change.room.session, state.activity.length);
+        }
         const detail = change.action === 'activity' ? change.detail : change.action === 'files' ? 'std.files · ' + change.operations.length + ' operations' : change.action + ' ' + (file?.name ?? change.name) + '.ambyte';
         state.activity.push({
           actor, text: '#' + index + ' ' + detail + ' · ' + tick.commitId.slice(0, 10),

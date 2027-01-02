@@ -1,0 +1,12 @@
+{
+  "room": "desk-chat",
+  "worldline": "1b42d9f91add9a269c10d3597a4d0ff250a0b18769bd735db0cb7018e604a453",
+  "root": "e0fa6a249b11c8955c2b067c8834ebf966c5c6e7f617417b881ce02acb1f9373",
+  "policy": "desk-floor-exp@1",
+  "epoch": 0,
+  "roster": [
+    { "participant_id": "james", "role": "human", "config_rev": "human@local", "seat": 0, "display_name": "James" },
+    { "participant_id": "codex", "role": "agent", "config_rev": "codex@fixture-v1", "seat": 2, "display_name": "Codex" },
+    { "participant_id": "local", "role": "agent", "config_rev": "local@fixture-v1", "seat": 3, "display_name": "Local" }
+  ]
+}

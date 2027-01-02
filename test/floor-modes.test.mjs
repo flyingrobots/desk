@@ -12,6 +12,8 @@ import { promisify } from 'node:util';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { mousePress, testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from '../dist/desk-app.js';
+import { createDeskApplication, enterChatRoom } from '../dist/desk-application.js';
+import genesis from '../src/room-genesis.json' with { type: 'json' };
 import { parseFloorBid } from '../dist/agents.js';
 import { GroupChatRoom, VirtualScheduler } from '../dist/group-chat.js';
 import { MAX_BID_UNITS, MAX_LINE_BYTES } from '../dist/agent-protocol.js';
@@ -1206,6 +1208,125 @@ async function openHumanRoom(t) {
 
 const humanPosts = state => state.activity.flatMap(({ room }, i) =>
   room?.fact.kind === 'human' ? [{ turn: room.turn, ...room.fact, tick: state.ticks[i].commitId }] : []);
+
+async function chatTitle(t) {
+  const { agents, ticks, env } = await openHumanRoom(t);
+  const releases = [];
+  const app = createDeskApplication(initDefaultContext(), {
+    boot: async () => ({ engine: fakeDraftEngine(), agents: {
+      ...agents, start: () => releases.push('start'), bid: () => releases.push('bid'),
+    } }),
+  });
+  const [boot, [ready]] = app.init();
+  const [title] = app.update(await ready(() => {}, {}), boot);
+  const enter = { type: 'key', key: 'enter', ctrl: false, alt: false, shift: false };
+  const observed = { project: 'desk', projection: agents.project.chatProjection(env.DESK_CHAT_LOG),
+    participant: 'james', ownerEpoch: 1, basis: genesis };
+  return { agents, ticks, releases, observed, env, submit: (observation = observed, resume) =>
+    enterChatRoom(title, enter, observation, resume) };
+}
+
+test('C01 duplicate Enter and resume resolve one verified room across replay', async t => {
+  const { agents, ticks, releases, observed, submit } = await chatTitle(t);
+  const [opened, duplicate] = await Promise.all([submit(), submit()]);
+  assert.equal(opened.status, 'available');
+  assert.deepEqual(opened.binding, observed);
+  assert.deepEqual(duplicate, opened);
+  assert.deepEqual(await submit(observed, opened), opened);
+  assert.deepEqual(await submit(observed, opened), opened, 'duplicate final observation');
+  assert.deepEqual(ticks, [opened.commitId]);
+  const cold = await openAgents();
+  const replay = await cold.project.read();
+  assert.deepEqual(replay, await agents.project.read());
+  assert.deepEqual(replay.activity.map(({ room }) => [room.session, room.fact.binding]), [[opened.session, observed]]);
+  assert.deepEqual(replay.ticks.map(tick => tick.commitId), ticks);
+  assert.deepEqual(releases, []);
+  t.diagnostic('C01 session ' + opened.session + ' committed ' + opened.commitId + ' on ' + genesis.root);
+});
+
+test('C01 resume requires the original receipt and the current recorder', async t => {
+  const { ticks, releases, observed, submit } = await chatTitle(t);
+  const opened = await submit();
+  assert.equal(opened.status, 'available');
+  assert.deepEqual(await submit(observed, { ...opened, commitId: '0'.repeat(64) }), { status: 'unavailable' });
+  assert.deepEqual(await submit(observed, { ...opened, session: 'other' }), { status: 'unavailable' });
+  const cold = await openAgents();
+  await assert.rejects(cold.bindRoom(observed, opened), /room binding/iu);
+  assert.deepEqual(ticks, [opened.commitId]);
+  assert.deepEqual(releases, []);
+});
+
+test('C01 a lost binding acknowledgement recovers the original commit', async t => {
+  const { agents, ticks, releases, submit } = await chatTitle(t);
+  const publish = agents.project.change.bind(agents.project);
+  t.mock.method(agents.project, 'change', async (...args) => {
+    await publish(...args);
+    throw Error('acknowledgement lost');
+  });
+  const opened = await submit();
+  assert.equal(opened.status, 'available');
+  assert.deepEqual(await submit(), opened);
+  assert.deepEqual(ticks, [opened.commitId]);
+  assert.deepEqual(releases, []);
+});
+
+test('C01 a substituted configured roster cannot claim the genesis seats', async t => {
+  const { env, observed, agents } = await chatTitle(t);
+  await writeFile(env.DESK_AGENTS_CONFIG, JSON.stringify({ agents: [{ id: 'another', command: process.execPath }] }));
+  const other = await openAgents();
+  assert.deepEqual(other.profiles.map(profile => profile.id), ['another']);
+  await assert.rejects(other.bindRoom(observed), /room binding/iu);
+  assert.deepEqual((await agents.project.read()).ticks, []);
+});
+
+test('C01 a delayed Enter cannot restore an older owner epoch', async t => {
+  const { agents, observed, submit, releases } = await chatTitle(t);
+  const committed = Promise.withResolvers();
+  const delivery = Promise.withResolvers();
+  const publish = agents.project.change.bind(agents.project);
+  t.mock.method(agents.project, 'change', async (...args) => {
+    const state = await publish(...args);
+    committed.resolve(state.ticks[0].commitId);
+    await delivery.promise;
+    return state;
+  });
+  const pending = submit();
+  const first = await committed.promise;
+  const opened = await submit();
+  assert.equal(opened.status, 'available');
+  const next = await openAgents();
+  await assert.rejects(next.bindRoom(observed), /room binding/iu);
+  const newer = await next.bindRoom({ ...observed, ownerEpoch: 2 });
+  delivery.resolve();
+  assert.deepEqual(await pending, { status: 'unavailable' });
+  assert.deepEqual(await submit(observed, opened), { status: 'unavailable' });
+  assert.deepEqual(await submit(observed), { status: 'unavailable' });
+  assert.deepEqual((await agents.project.read()).ticks.map(tick => tick.commitId), [first, newer.commitId]);
+  assert.deepEqual(releases, []);
+});
+
+for (const [field, changed] of Object.entries({
+  project: { project: 'elsewhere' },
+  projection: { projection: 'a'.repeat(64) },
+  ownerEpoch: { ownerEpoch: 2 },
+  participant: { participant: 'codex' },
+  root: { basis: { ...genesis, root: '0'.repeat(64) } },
+  roster: { basis: { ...genesis, roster: genesis.roster.slice(1) } },
+  epoch: { basis: { ...genesis, epoch: 1 } },
+  worldline: { basis: { ...genesis, worldline: 'f'.repeat(64) } },
+})) {
+  test('C01 refuses a substituted ' + field + ' on entry and resume without provider calls', async t => {
+    const { ticks, releases, observed, submit } = await chatTitle(t);
+    const wrong = { ...observed, ...changed };
+    assert.deepEqual(await submit(wrong), { status: 'unavailable' });
+    assert.deepEqual(ticks, []);
+    const opened = await submit();
+    assert.equal(opened.status, 'available');
+    assert.deepEqual(await submit(wrong, opened), { status: 'unavailable' });
+    assert.deepEqual(ticks, [opened.commitId]);
+    assert.deepEqual(releases, []);
+  });
+}
 
 // Real room admission and transport with a controllable HTTP peer. The peer
 // deliberately ignores abort so the tests can deliver a stale response.

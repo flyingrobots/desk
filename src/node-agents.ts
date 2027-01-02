@@ -948,6 +948,31 @@ export async function openAgents(
     }
     const agents: Agents = {
       profiles, recordRoom, verifyHumanPost, verifyRoomRelease,
+      async bindRoom(binding, resume) {
+        const fact = { kind: 'bind', binding: structuredClone(binding), projection, profiles: profiles.map(p => p.id) } as const;
+        const retained = structuredClone(resume);
+        if (retained === undefined) {
+          await tools.project.change('human:local', {
+            action: 'activity', name: 'session', detail: 'Room bound',
+            room: { session: roomSession, recordedAtMs: Date.now(), fact },
+          }, roomSession).catch(() => undefined);
+        }
+        // A delayed or lost acknowledgement cannot establish the current owner.
+        // Even an identical retry must recover the exact fact from the latest cut.
+        const state = await tools.project.read();
+        const index = state.roomBindings?.get(roomSession) ?? -1;
+        const entry = state.activity[index];
+        const tick = state.ticks[index];
+        if (entry?.actor !== 'human:local' || entry.room?.session !== roomSession
+          || entry.room.fact.kind !== 'bind' || !isDeepStrictEqual(entry.room.fact, fact)
+          || entry.room.fact.binding.ownerEpoch !== state.roomBindings?.size
+          || tick?.posture !== 'committed' || !tick.commitId) {
+          throw Error('Missing room binding.');
+        }
+        const receipt = { status: 'available', session: roomSession, commitId: tick.commitId, binding: entry.room.fact.binding } as const;
+        if (retained !== undefined && !isDeepStrictEqual(retained, receipt)) throw Error('Stale room binding.');
+        return receipt;
+      },
       interject,
       recordPrepared: (turn, agent, text) => appendChatMessage(logPath, { turn, agent, role: 'assistant', text, spoken: plainSpeech(text) }),
       recordInterjection: (turn, agent, text) => appendChatMessage(logPath, { turn, agent, role: 'assistant', text }),

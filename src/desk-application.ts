@@ -9,6 +9,7 @@ import { createCosmosRuntime } from './desk-app.js';
 import { initialBootStack, placeScreen } from './domain/desk-state-stack.js';
 import type { DeskStateStack } from './generated/desk-application.js';
 import type { BootPort, DeskSession } from './ports/boot-port.js';
+import type { RoomBinding, RoomEntry } from './room-ledger.js';
 import {
   bootView, commandsView, cosmosView, quitConfirmView, returnConfirmView, titleView,
   type DeskViewAction, type DeskViewModel,
@@ -98,6 +99,19 @@ function routeViewKeys(views: DeskViews, msg: KeyMsg): DeskViewAction | undefine
       return { handled: true };
     },
   ).commands[0];
+}
+
+/** Isolated title route. Return only the verified view, with no live dispatch rights. */
+export async function enterChatRoom(
+  model: DeskApplicationModel, key: KeyMsg, observed: RoomBinding, resume?: RoomEntry,
+): Promise<RoomEntry | { status: 'unavailable' }> {
+  if (model.screen === 'title' && routeViewKeys(model.views, key)?.type === 'enter'
+    && model.session?.agents?.bindRoom) {
+    try {
+      return await model.session.agents.bindRoom(observed, resume);
+    } catch { /* Missing or conflicting readback keeps entry unavailable. */ }
+  }
+  return { status: 'unavailable' };
 }
 
 export function createDeskApplication(

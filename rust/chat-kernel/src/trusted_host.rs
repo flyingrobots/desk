@@ -18,6 +18,9 @@ mod contracts;
 mod self_check;
 mod stepping;
 
+#[cfg(test)]
+mod session_binding;
+
 use serde::{Deserialize, Serialize};
 use warp_core::{Hash, InstalledContractPackageRecord, TrustedRuntimeHost, WarpId, WorldlineId};
 
