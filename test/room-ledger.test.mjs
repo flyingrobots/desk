@@ -155,7 +155,6 @@ test('cold replay reads unversioned floor history but refuses a versioned award 
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const { Project } = await import('../dist/node-project.js');
-  const { openEchoDraftEngine } = await import('../dist/echo-draft-engine.js');
   const { default: bindings } = await import('../target/desk-echo/index.cjs');
   const dir = await mkdtemp(join(tmpdir(), 'desk-replay-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -166,13 +165,12 @@ test('cold replay reads unversioned floor history but refuses a versioned award 
   for (const admission of ['', 'desk.human-post.v1']) {
     const root = join(dir, admission || 'legacy');
     await mkdir(join(root, '1'), { recursive: true });
-    let tick, basis;
-    const engine = openEchoDraftEngine(bindings, 'normal', artifact => { tick = artifact; });
+    let tick;
+    const segment = bindings.PilotDraft.projectSegment();
     try {
-      engine.subscribeToDraft(reading => { basis = reading.basis; });
-      engine.dispatch({ type: 'draft.replace', basis, text: JSON.stringify({ event, admission }) });
+      tick = segment.commit(JSON.stringify({ event, admission }));
     } finally {
-      engine.dispose();
+      segment.free();
     }
     assert.equal(tick.posture, 'committed');
     await writeFile(join(root, '1', 'tick.json'), JSON.stringify({ event, admission, tick }));

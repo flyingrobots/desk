@@ -1,4 +1,4 @@
-import type { FloorDecision, HumanReference, HumanSubmission, Preparation, RoomFact } from './room-ledger.js';
+import type { BidStopError, FloorDecision, HumanReference, HumanSubmission, Preparation, RoomFact } from './room-ledger.js';
 import type { Listen } from './interjection.js';
 import type { StudioAction } from './studio-bridge.js';
 import type { ProjectPort } from './project.js';
@@ -24,9 +24,9 @@ export interface AgentProfile {
 
 export type AgentEvent =
   | { readonly type: 'agent.output'; readonly text: string; readonly live?: string; readonly replyDelta?: string; readonly replace?: true; readonly toolProgress?: true }
-  | { readonly type: 'agent.ended'; readonly studioActions?: readonly StudioAction[]; readonly studioError?: string | undefined; readonly response?: string; readonly spoken?: string; readonly result?: true; readonly declined?: true; readonly error?: string | undefined };
+  | { readonly type: 'agent.ended'; readonly studioActions?: readonly StudioAction[]; readonly studioError?: string | undefined; readonly response?: string; readonly spoken?: string; readonly subtitles?: string; readonly result?: true; readonly declined?: true; readonly error?: string | undefined };
 
-export type AgentBidResult = FloorBid;
+export type AgentBidResult = FloorBid & { readonly stopError?: BidStopError };
 
 export interface Agents {
   readonly profiles: readonly AgentProfile[];
