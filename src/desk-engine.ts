@@ -27,6 +27,8 @@ export type DeskCommand =
   };
 
 export interface DeskEngine {
+  /** The engine can no longer confirm edits or submissions in this session. */
+  readonly unavailable?: boolean;
   dispatch(command: DeskCommand): PromptSubmitted | undefined;
   subscribeToDraft(handler: (event: DraftChanged) => void): { dispose(): void };
 }

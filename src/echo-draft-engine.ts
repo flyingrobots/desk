@@ -70,6 +70,7 @@ export function openEchoDraftEngine(
   }
 
   return {
+    get unavailable() { return stopped; },
     dispatch(command) {
       if (stopped) throw new Error('Echo pilot stopped.');
       const submit = command.type === 'prompt.submit';

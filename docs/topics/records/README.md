@@ -50,7 +50,11 @@ Submission requires an available Echo tick and a complete encoded atom that
 fits in 256 KiB. If either limit is exceeded, Desk declines the submission
 and keeps the editor open. Shorten the draft before retrying. If you see
 **Prompt status unknown**, Echo may have committed before the receipt failed.
-Desk withholds the room request. Check the history before sending again.
+Desk withholds the room request. Missing history cannot establish whether
+Echo committed. When Echo stops, Desk shows the last confirmed draft as
+read-only. Preserve its text before restarting. Restarting opens a new
+session and cannot resolve the earlier attempt. Paused dictation confirms
+the assembled draft in a separate edit before attempting submission.
 
 The status command checks engine initialization. Its JSON Lines output
 points to the receipt and history segment. Pass `--human` for prose.

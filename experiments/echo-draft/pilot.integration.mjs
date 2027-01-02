@@ -398,13 +398,17 @@ test('an uncertain Echo receipt never invites an automatic retry or launches a p
     ticks.push(tick);
     if (ticks.length === 2) throw Error('receipt unavailable');
   });
+  const dispatch = engine.dispatch;
+  const attempts = [];
+  engine.dispatch = command => { attempts.push(command.type); return dispatch(command); };
+  let paste;
   const ctx = initDefaultContext();
   const calls = [];
   const app = createDeskApp(ctx, engine, undefined, {
     profiles: [{ id: 'ada', command: 'ada', args: [], input: 'stdin' }],
     async recordUserTurn() { calls.push('record'); },
     start() { calls.push('start'); return { dispose() {} }; },
-  });
+  }, [], undefined, 0, undefined, emit => { paste = emit; return { dispose() {} }; });
   const runtime = await testRuntime(app, { ctx, pulseFps: false });
   t.after(async () => { await runtime.teardown(); engine.dispose(); });
   await runtime.resize(100, 24);
@@ -416,7 +420,66 @@ test('an uncertain Echo receipt never invites an automatic retry or launches a p
   assert.equal(runtime.model.pendingSend, undefined);
   assert.deepEqual(calls, []);
   assert.ok(runtime.model.notifications.items.some(item => item.title === 'Prompt status unknown'));
+  const basis = runtime.model.basis;
+  await runtime.press('y');
+  paste('discarded');
+  await runtime.settle();
+  await runtime.press('\r');
+  await runtime.pulse(1);
+  assert.deepEqual(attempts, ['draft.replace', 'prompt.submit']);
+  assert.equal(runtime.model.basis, basis);
+  assert.equal(runtime.model.text, 'x');
+  assert.equal(ticks.length, 2);
+  assert.deepEqual(calls, []);
+  const label = Array.from({ length: 24 }, (_, y) => runtime.frame.getRow(y).map(c => c.char).join('')).join('\n');
+  assert.match(label, /Echo unavailable/u);
+  assert.doesNotMatch(label, /Enter to (send|retry)/u);
 });
+
+for (const [where, keys, expected, reject] of [
+  ['empty', [], 'hello there', 'prompt.submit'],
+  ['between words', ['i', 'a', 'b', '\x1b[D'], 'a hello there b', 'prompt.submit'],
+  ['failed edit', [], '', 'draft.replace'],
+  ['confirmed', [], '', undefined],
+]) {
+  test(`paused dictation submits only confirmed words and retains the last verified draft (${where})`, async t => {
+    const attempts = [];
+    const engine = openEchoDraftEngine(bindings, 'normal', () => {
+      if (attempts.at(-1).type === reject) throw Error('receipt unavailable');
+    });
+    const dispatch = engine.dispatch;
+    engine.dispatch = command => { attempts.push(command); return dispatch(command); };
+    let receive;
+    const mic = { start(_name, emit) { receive = emit; }, finish() {}, cancel() {} };
+    const ctx = initDefaultContext();
+    const app = createDeskApp(ctx, engine, undefined, undefined, [], undefined, 0, undefined,
+      undefined, undefined, undefined, undefined, mic);
+    const runtime = await testRuntime(app, { ctx, pulseFps: false });
+    t.after(async () => { await runtime.teardown(); engine.dispose(); });
+    await runtime.resize(100, 24);
+    for (const key of keys) await runtime.press(key);
+    await runtime.press('\x04');
+    receive({ text: 'hello there', paused: true });
+    await runtime.settle();
+    await runtime.pulse(3);
+    assert.equal(runtime.model.text, expected);
+    assert.equal(runtime.model.pendingSend, undefined);
+    assert.equal(engine.unavailable, !!reject);
+    if (reject) assert.equal(runtime.model.reviewDraft, true);
+    if (reject === 'draft.replace') {
+      assert.deepEqual(attempts.map(c => c.type), ['draft.replace']);
+      assert.ok(runtime.model.notifications.items.some(item => item.title === 'Dictation not sent'));
+      return;
+    }
+    const words = expected || 'hello there';
+    assert.deepEqual(attempts.slice(-2).map(c => [c.type, c.text]), [
+      ['draft.replace', words], ['prompt.submit', words],
+    ]);
+    assert.equal(attempts.filter(c => c.type === 'prompt.submit').length, 1);
+    assert.notEqual(attempts.at(-2).basis, attempts.at(-1).basis);
+    if (reject) assert.equal(attempts.at(-1).basis, runtime.model.basis);
+  });
+}
 
 test('receipt delivery failure stops the pilot before it can release another prompt', t => {
   let calls = 0;

@@ -731,7 +731,7 @@ export function createCosmosRuntime(
   }
 
   function conversational(model: Model, text: string): boolean {
-    if (!model.autoSend || model.reviewDraft || model.project.compose || model.project.saving
+    if (engine.unavailable || !model.autoSend || model.reviewDraft || model.project.compose || model.project.saving
       || model.view !== 'workspace' || model.focus.active !== 'main' || model.editorLayer === undefined
       || (model.agentRun?.tool && model.agentRun.running) || /[\r\n]/u.test(text)) return false;
     const normalized = normalizeHumanInput(text, agents?.profiles.map(p => p.id) ?? []);
@@ -766,19 +766,11 @@ export function createCosmosRuntime(
     function refused(uncertain: boolean): [Model, Cmd<Message>[]] {
       const notifications = pushNotification(model.notifications, {
         title: uncertain ? 'Prompt status unknown' : 'Prompt not sent',
-        message: uncertain ? 'Echo could not confirm this submission. Check the history before sending again.'
+        message: uncertain ? 'Room send withheld. Echo may have committed. Preserve the draft before restarting Desk.'
           : 'Shorten the draft or start a new session before retrying.',
         variant: 'TOAST', tone: 'ERROR', durationMs: 6000, placement: 'UPPER_RIGHT',
       }, model.notificationTime);
-      const next = { ...model, notifications, reviewDraft: true, retryPost: retry };
-      // A paused dictation final can arrive before a draft edit.
-      if (!uncertain && clearDraft && text !== model.text && model.basis === latestDraft?.basis) {
-        return [{ ...next, cursor: text.length }, [() => {
-          engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
-          return undefined;
-        }]];
-      }
-      return [next, []];
+      return [{ ...model, notifications, reviewDraft: true, retryPost: retry }, []];
     }
     const { id: prefix, prompt: routedPrompt } = routePrompt(text, undefined, agents?.profiles);
     if (prefix === undefined && routedPrompt.trim() === '/tools') return openTools(model, clearDraft);
@@ -1326,7 +1318,8 @@ export function createCosmosRuntime(
           + (model.mic.phase === 'listening' && model.autoSend && !model.reviewDraft ? ' · Auto-send 500 ms' : '');
         microphone(frame, screen, label);
       } else if (model.editorLayer !== undefined && model.focus.active === 'main' && !model.project.compose && rows && columns) {
-        const label = model.retryPost ? 'Unverified · Enter to retry'
+        const label = engine.unavailable ? 'Echo unavailable · Read-only · Restart Desk'
+          : model.retryPost ? 'Unverified · Enter to retry'
           : model.reviewDraft ? 'Review · Enter to send'
           : model.autoSend ? 'Auto-send 2 s · Ctrl+T manual' : 'Enter to send · Ctrl+T auto';
         sendMode(frame, screen, label);
@@ -1426,7 +1419,25 @@ export function createCosmosRuntime(
         }, model.notificationTime) }, []];
         const insertion = insertSpeech(model.text, model.cursor, words);
         const text = model.text.slice(0, model.cursor) + insertion + model.text.slice(model.cursor);
-        if ('text' in event && event.paused && conversational(model, text)) return sendOnPause(model, text);
+        if ('text' in event && event.paused && conversational(model, text)) {
+          // A paused final has no preceding keystroke. Confirm the full edit first
+          // so a lost submit receipt leaves the spoken words available for review.
+          const before = latestDraft;
+          let confirmed: DraftChanged | undefined;
+          try {
+            engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
+            if (latestDraft !== before && latestDraft?.text === text) confirmed = latestDraft;
+          } catch {
+            // No confirmed draft means no submission, even if the edit committed.
+          }
+          if (confirmed) {
+            return sendOnPause({ ...model, text, basis: confirmed.basis, cursor: model.cursor + insertion.length }, text);
+          }
+          return [{ ...model, reviewDraft: true, notifications: pushNotification(model.notifications, {
+            title: 'Dictation not sent', message: 'Desk could not confirm the draft edit.',
+            variant: 'TOAST', tone: 'ERROR', durationMs: 6000, placement: 'UPPER_RIGHT',
+          }, model.notificationTime) }, []];
+        }
         msg = { type: 'terminal.paste', text: insertion };
       } else if (model.mic) {
         if (msg.type === 'cosmos.suspend' || (isKeyMsg(msg) && (msg.key === 'escape'
@@ -1440,7 +1451,7 @@ export function createCosmosRuntime(
           dictation?.finish();
           return [{ ...model, mic: { phase: 'transcribing' } }, []];
         } else if (isKeyMsg(msg) || isMouseMsg(msg) || msg.type === 'terminal.paste') return [model, []];
-      } else if (toggleMic && dictation && model.settings.recognizer && model.view === 'workspace'
+      } else if (toggleMic && !engine.unavailable && dictation && model.settings.recognizer && model.view === 'workspace'
         && !model.project.saving && !model.project.compose && !model.project.open
         && (model.focus.active === 'main' || model.focus.active === 'chat')) {
         const id = ++recordingId;
@@ -1826,7 +1837,7 @@ export function createCosmosRuntime(
         return [{ ...model, settings, notifications }, []];
       }
       if (msg.type === 'terminal.paste') {
-        if (model.project.saving || msg.text === '' || (model.focus.active !== 'main' && model.focus.active !== 'chat')
+        if (engine.unavailable || model.project.saving || msg.text === '' || (model.focus.active !== 'main' && model.focus.active !== 'chat')
           || model.view === 'theme-playground') return [model, []];
         const text = model.text.slice(0, model.cursor) + msg.text + model.text.slice(model.cursor);
         const next = { ...openEditor(model), cursor: model.cursor + msg.text.length, reviewDraft: true, retryPost: undefined };
@@ -1847,7 +1858,7 @@ export function createCosmosRuntime(
         }, model.notificationTime);
         const failure: LedgerLine = { text: 'Could not save or verify: ' + text, tone: 'error' };
         const next = { ...model, notifications, ledger: [...model.ledger, failure].slice(-48) };
-        if (model.text || model.mic || model.view !== 'workspace' || model.basis !== msg.basis
+        if (engine.unavailable || model.text || model.mic || model.view !== 'workspace' || model.basis !== msg.basis
           || model.project.compose || model.project.saving || model.project.open) return [next, []];
         return [{ ...openEditor(next), cursor: text.length, reviewDraft: true, retryPost: msg.retry }, [() => {
           engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
@@ -1923,6 +1934,7 @@ export function createCosmosRuntime(
             const action = row?.line ? 'comment' : col >= 16 && col < 22 ? 'fork'
               : col >= 23 && col < 29 && file?.owner === 'human:local' ? 'edit' : undefined;
             if (!file || panel.tab !== 'source' || !action) return change({ open: false });
+            if (engine.unavailable) return change({ notice: 'Echo unavailable · Read-only' });
             if (model.text || panel.compose) return change({ notice: 'Finish the current draft first.' });
             const text = action === 'edit' ? file.source : '';
             const compose = { selection: panel.state?.history.indexOf(file) ?? -1, action, ...(row?.line ? { line: row.line } : {}) } as const;
@@ -2137,7 +2149,7 @@ export function createCosmosRuntime(
         }]];
         return [{ ...model, editorLayer: undefined, focus: model.chat.open ? focusView(model.focus, 'chat') : model.focus }, []];
       }
-      if (typeof action !== 'object') return [model, []];
+      if (engine.unavailable || typeof action !== 'object') return [model, []];
 
       if (action.key === 'enter' && !action.ctrl && !action.alt && !action.shift) {
         if (model.text.trim() === '') {
