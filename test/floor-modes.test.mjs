@@ -9,7 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
-import { testRuntime } from '@flyingrobots/bijou-tui';
+import { mousePress, testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from '../dist/desk-app.js';
 import { parseFloorBid } from '../dist/agents.js';
 import { openAgents } from '../dist/node-agents.js';
@@ -367,13 +367,17 @@ test('Ctrl+X still stops active work while F9 project editor is focused', async 
     recordUserTurn: fakeTurnRecorder(),
     defaultAgent: 'codex',
     project,
+    async verifyHumanPost({ submissionId }) { return { submissionId, commitId: 'test' }; },
+    async recordRoom(fact) { return fact; },
+    async verifyRoomRelease() {},
+    async recordPrepared() {},
     start() {
       return { turnId: 'run-1', dispose() { disposed = true; } };
     },
   }, [], undefined, 0, undefined, undefined, undefined, openJim), { ctx, pulseFps: false });
   t.after(() => runtime.teardown());
   await runtime.resize(100, 24);
-  for (const key of 'ihello\r') await runtime.press(key);
+  for (const key of 'i@codex hello\r') await runtime.press(key);
   await runtime.pulse(4.5);
   assert.equal(runtime.model.agentRun?.running, true);
 
@@ -1199,6 +1203,133 @@ async function openHumanRoom(t) {
 const humanPosts = state => state.activity.flatMap(({ room }, i) =>
   room?.fact.kind === 'human' ? [{ turn: room.turn, ...room.fact, tick: state.ticks[i].commitId }] : []);
 
+for (const fault of ['unreadable', 'invalid receipt']) {
+  test('unchanged Enter reconciles a saved post after ' + fault, { timeout: 10000 }, async t => {
+    const { agents } = await openHumanRoom(t);
+    const change = agents.project.change.bind(agents.project);
+    const read = agents.project.read.bind(agents.project);
+    const refused = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const calls = [];
+    let dropped = false;
+    agents.project.change = async (...args) => {
+      const state = await change(...args);
+      if (dropped || args[1].room?.fact.kind !== 'human') return state;
+      dropped = true;
+      if (fault === 'unreadable') {
+        agents.project.read = () => {
+          agents.project.read = read;
+          return Promise.reject(Error('read unavailable'));
+        };
+        throw Error('no acknowledgement');
+      }
+      state.ticks.at(-1).commitId = '';
+      return state;
+    };
+    const ctx = initDefaultContext();
+    const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+      ...agents,
+      async recordUserTurn(...args) {
+        try { return await agents.recordUserTurn(...args); }
+        catch (error) { refused.resolve(); throw error; }
+      },
+      start(_profile, prompt, _emit, turn) {
+        calls.push([prompt, turn]);
+        started.resolve();
+        return { dispose() {} };
+      },
+    }), { ctx, pulseFps: false });
+    t.after(() => runtime.teardown());
+    await runtime.resize(100, 24);
+    for (const key of 'i@codex hello\r') await runtime.press(key);
+    await refused.promise;
+    await runtime.settle();
+    await runtime.pulse(0.2);
+    const before = humanPosts(await read());
+    assert.equal(before.length, 1);
+    assert.equal(runtime.model.text, '@codex hello');
+    assert.deepEqual(calls, []);
+    await runtime.press('\r');
+    await read();
+    await runtime.pulse(0.2);
+    await started.promise;
+    assert.deepEqual(humanPosts(await (await openAgents()).project.read()), before);
+    assert.deepEqual(calls, [['hello', before[0].turn]]);
+  });
+}
+
+test('an empty roster keeps editor submissions out of shared history', async t => {
+  const { agents, env } = await openHumanRoom(t);
+  const ctx = initDefaultContext();
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    ...agents, profiles: [],
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  for (const key of 'iprivate draft\r') await runtime.press(key);
+  await runtime.settle();
+  await runtime.pulse(0.1);
+  assert.deepEqual(humanPosts(await agents.project.read()), []);
+  await assert.rejects(readFile(env.DESK_CHAT_LOG), { code: 'ENOENT' });
+  assert.equal(runtime.model.flash?.text, 'private draft');
+});
+
+test('Ctrl+X cancels dictation and a pending room admission together', async t => {
+  const ctx = initDefaultContext();
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const calls = [];
+  const mic = { start() { calls.push('mic'); }, cancel() { calls.push('cancel'); } };
+  const app = createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles: [{ id: 'codex', command: 'unused', args: [] }],
+    async recordUserTurn() { held.resolve(); return release.promise; },
+    start() { calls.push('provider'); return { dispose() {} }; },
+  }, [], undefined, 0, undefined, undefined, undefined, undefined, undefined, mic);
+  const runtime = await testRuntime(app, { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  for (const key of 'i@codex hold\r') await runtime.press(key);
+  await held.promise;
+  await runtime.press('\x04');
+  assert.ok(runtime.model.mic);
+  await runtime.press('\x18');
+  release.resolve('old-turn');
+  await runtime.settle();
+  await runtime.pulse(0.5);
+  assert.deepEqual(calls, ['mic', 'cancel']);
+  assert.equal(runtime.model.flash, undefined);
+});
+
+test('a delayed chat refusal never fills an empty project comment', async t => {
+  const ctx = initDefaultContext();
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const file = { name: 'focus', source: 'one\ntwo', author: 'codex', tick: 1, revision: 1, comments: [] };
+  const state = { name: 'planning', files: [file], history: [file], ticks: [], activity: [] };
+  const runtime = await testRuntime(createDeskApp(ctx, fakeDraftEngine(), undefined, {
+    profiles: ['codex', 'agy'].map(id => ({ id, command: 'unused', args: [] })),
+    async recordUserTurn() { held.resolve(); return release.promise; },
+    project: { async read() { return state; } },
+    start() { assert.fail('A refusal cannot start an agent'); },
+  }), { ctx, pulseFps: false });
+  t.after(() => runtime.teardown());
+  await runtime.resize(100, 24);
+  for (const key of 'i@codex chat only\r') await runtime.press(key);
+  await held.promise;
+  for (const [x, y] of [[24, 4], [10, 2], [5, 4], [5, 6]]) {
+    await runtime.step(mousePress('left', x, y));
+    await runtime.settle();
+    if (x === 24) await runtime.pulse(0.3);
+  }
+  assert.equal(runtime.model.project.compose?.action, 'comment');
+  release.reject(Error('write refused'));
+  await runtime.settle();
+  await runtime.pulse(0.1);
+  assert.equal(runtime.model.text, '');
+  assert.equal(runtime.model.project.compose?.action, 'comment');
+  assert.match(screenText(runtime), /could not save/iu);
+});
+
 for (const direct of [false, true]) {
   test('the live room commits a human post before ' + (direct ? 'direct generation' : 'an all-pass round'), { timeout: 10000 }, async t => {
     const { agents, env, ticks } = await openHumanRoom(t);
@@ -1440,3 +1571,187 @@ test('live room commits preparation before CLI execution and projects one winnin
   const chat = (await readFile(env.DESK_CHAT_LOG, 'utf8')).trim().split('\n').map(JSON.parse);
   assert.deepEqual(chat.map(row => row.text), ['hello', 'A single answer.']);
 });
+
+for (const direct of [false, true]) {
+  test('a turn string alone cannot admit a second ' + (direct ? 'direct' : 'open') + ' post', { timeout: 10000 }, async t => {
+    const { agents } = await openHumanRoom(t);
+    const ctx = initDefaultContext();
+    const outcome = Promise.withResolvers();
+    const first = Promise.withResolvers();
+    const engine = fakeDraftEngine();
+    const dispatch = engine.dispatch;
+    const second = direct ? '@codex second' : 'second';
+    let refused = false;
+    engine.dispatch = action => {
+      if (refused && action.type === 'draft.replace' && action.text === second) outcome.resolve('restored');
+      return dispatch(action);
+    };
+    const starts = [];
+    const runtime = await testRuntime(createDeskApp(ctx, engine, undefined, {
+      ...agents,
+      async recordUserTurn(...args) {
+        if (args[0] === 'second') {
+          refused = true;
+          return args[2];
+        }
+        const turn = await agents.recordUserTurn(...args);
+        first.resolve(turn);
+        return turn;
+      },
+      async bid() { starts.push('bid'); outcome.resolve('bid'); return { pass: true, score: 0 }; },
+      start() { starts.push('direct'); outcome.resolve('direct'); return { dispose() {} }; },
+    }), { ctx, pulseFps: false });
+    t.after(() => runtime.teardown());
+    await runtime.resize(100, 24);
+    for (const key of 'ifirst\r') await runtime.press(key);
+    const turn = await first.promise;
+    for (const key of 'i' + second + '\r') await runtime.press(key);
+    await runtime.pulse(0.1);
+    assert.equal(await outcome.promise, 'restored');
+    assert.deepEqual(starts, []);
+    const state = await agents.project.read();
+    assert.deepEqual(humanPosts(state).map(p => [p.turn, p.text]), [[turn, 'first']]);
+    assert.ok(!state.activity.some(r => ['prepare', 'decision'].includes(r.room?.fact.kind)));
+  });
+}
+
+const preparePost = { kind: 'prepare', ids: ['codex'], penalties: [0], epoch: 1, deadlineMs: 30000, threshold: 7 };
+const directPost = { kind: 'decision', reason: 'direct', selected: ['codex'], ballots: [], threshold: 7 };
+
+for (const intent of [directPost, preparePost]) {
+  test(intent.kind + ' requires the latest human commit in its own project session', async t => {
+    const { agents } = await openHumanRoom(t);
+    const post = { submissionId: 'first', text: 'hello', agent: 'floor', mentions: ['codex'] };
+    const turn = await agents.recordUserTurn(post.text, post.agent, undefined, post.submissionId, post.mentions);
+    await assert.rejects(agents.recordRoom(intent, turn), /human/iu);
+    const human = await agents.verifyHumanPost(post, turn);
+    await assert.rejects(agents.verifyHumanPost({ ...post, text: 'different' }, turn));
+    await assert.rejects(agents.verifyHumanPost({ ...post, mentions: [] }, turn));
+    await assert.rejects(agents.recordRoom({ ...intent, human: { ...human, commitId: 'wrong' } }, turn));
+    const linked = { ...intent, human };
+    const other = await openAgents();
+    await assert.rejects(other.recordRoom(linked, turn));
+    await assert.rejects(other.verifyHumanPost(post, turn));
+    await agents.recordRoom(linked, turn);
+    await agents.verifyRoomRelease(linked, turn);
+    await agents.recordUserTurn(post.text, post.agent, turn, 'second', post.mentions);
+    await assert.rejects(agents.verifyRoomRelease(linked, turn));
+    await assert.rejects(agents.recordRoom(linked, turn));
+    assert.deepEqual(await (await openAgents()).project.read(), await agents.project.read());
+  });
+}
+
+test('verified recovery repairs one user row and feeds it into the next real invocation', async t => {
+  const { agents, env } = await openHumanRoom(t);
+  const log = env.DESK_CHAT_LOG;
+  await appendChatMessage(log, { agent: 'codex', turn: 'legacy', role: 'user', text: 'legacy question' });
+  const change = agents.project.change.bind(agents.project);
+  agents.project.change = async (...args) => {
+    await change(...args);
+    throw Error('lost acknowledgement');
+  };
+  const send = () => agents.recordUserTurn('recover me', 'floor', undefined, 'recover-1');
+  const turn = await send();
+  assert.deepEqual((await readChatContext(log)).map(row => row.text), ['legacy question', 'recover me']);
+  await Promise.all([send(), send()]);
+  await agents.recordUserTurn('recover me', 'floor', turn, 'recover-2');
+  const users = await readChatContext(log);
+  assert.deepEqual(users.map(row => row.submissionId), [undefined, 'recover-1', 'recover-2']);
+  assert.deepEqual(users.map(row => row.turn), ['legacy', turn, turn]);
+  let prompt;
+  const later = await openAgents(input => { prompt = input.prompt.toString(); });
+  const next = await later.recordUserTurn('new question', 'floor', undefined, 'next');
+  const profile = { ...later.profiles[0], args: ['-e', 'process.stdin.resume();process.stdin.on("end",()=>console.log("OK"))'] };
+  const ended = await new Promise(resolve => later.start(profile, 'new question', event => {
+    if (event.type === 'agent.ended') resolve(event);
+  }, next, true));
+  assert.equal(ended.error, undefined);
+  assert.equal(prompt.split('recover me').length - 1, 2);
+  assert.ok(prompt.includes('legacy question'));
+  assert.ok(!prompt.includes('recover-1'));
+});
+
+test('concurrent recovery projects once and cannot redirect a retry into another log', async t => {
+  const { agents, env } = await openHumanRoom(t);
+  const send = a => a.recordUserTurn('recover', 'floor', undefined, 'retry');
+  const turn = await send(agents);
+  await rm(env.DESK_CHAT_LOG);
+  const other = await openAgents();
+  assert.deepEqual(await Promise.all([send(agents), send(other), send(agents)]), [turn, turn, turn]);
+  assert.deepEqual((await readChatContext(env.DESK_CHAT_LOG)).map(row => row.turn), [turn]);
+  const elsewhere = join(env.XDG_STATE_HOME, 'other.jsonl');
+  process.env.DESK_CHAT_LOG = elsewhere;
+  await assert.rejects(send(await openAgents()));
+  assert.deepEqual(await readChatContext(elsewhere), []);
+});
+
+test('a late cancellation of the previous same-turn post cannot revoke its replacement', async t => {
+  const { agents } = await openHumanRoom(t);
+  const post = { submissionId: 'old', agent: 'floor', text: 'hello', mentions: [] };
+  const turn = await agents.recordUserTurn(post.text, post.agent, undefined, post.submissionId);
+  const old = await agents.verifyHumanPost(post, turn);
+  await agents.recordUserTurn(post.text, post.agent, turn, 'new');
+  await agents.recordRoom({ kind: 'cancel', human: old }, turn);
+  const human = await agents.verifyHumanPost({ ...post, submissionId: 'new' }, turn);
+  const intent = { ...preparePost, human };
+  await agents.recordRoom(intent, turn);
+  await agents.recordRoom({ kind: 'cancel', human: old }, turn);
+  await agents.verifyRoomRelease(intent, turn);
+  const decision = { kind: 'decision', human, reason: 'silence', selected: [], threshold: intent.threshold,
+    ballots: [{ id: 'codex', status: 'pass' }], preparationEpoch: intent.epoch, elapsedMs: 1 };
+  await agents.recordRoom(decision, turn);
+  await agents.recordRoom({ kind: 'cancel', human }, turn);
+  await assert.rejects(agents.verifyRoomRelease(decision, turn));
+});
+
+test('an overlapping retry while a successful acknowledgement is in flight writes one context row', async t => {
+  const { agents, env } = await openHumanRoom(t);
+  const other = await openAgents();
+  const change = agents.project.change.bind(agents.project);
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  agents.project.change = async (...args) => {
+    const result = await change(...args);
+    held.resolve();
+    await release.promise;
+    return result;
+  };
+  const send = agent => agent.recordUserTurn('once', 'floor', undefined, 'overlap');
+  const first = send(agents);
+  await held.promise;
+  const second = send(other);
+  await new Promise(resolve => setImmediate(resolve));
+  release.resolve();
+  assert.equal(await first, await second);
+  assert.deepEqual((await readChatContext(env.DESK_CHAT_LOG)).map(row => row.submissionId), ['overlap']);
+});
+
+for (const missing of ['verifyHumanPost', 'verifyRoomRelease']) {
+  test('a configured room cannot run without ' + missing, { timeout: 10000 }, async t => {
+    const { agents } = await openHumanRoom(t);
+    const ctx = initDefaultContext();
+    const outcome = Promise.withResolvers();
+    const engine = fakeDraftEngine();
+    const dispatch = engine.dispatch;
+    const prompt = missing === 'verifyHumanPost' ? '@codex ask' : 'ask';
+    let submitted = false;
+    engine.dispatch = action => {
+      if (action.type === 'prompt.submit') submitted = true;
+      if (submitted && action.type === 'draft.replace' && action.text === prompt) outcome.resolve('restored');
+      return dispatch(action);
+    };
+    const runtime = await testRuntime(createDeskApp(ctx, engine, undefined, {
+      ...agents,
+      [missing]: undefined,
+      async bid() { outcome.resolve('bid'); return { pass: true, score: 0 }; },
+      start() { outcome.resolve('direct'); return { dispose() {} }; },
+    }), { ctx, pulseFps: false });
+    t.after(() => runtime.teardown());
+    await runtime.resize(100, 24);
+    for (const key of 'i' + prompt + '\r') await runtime.press(key);
+    await runtime.pulse(0.1);
+    assert.equal(await outcome.promise, 'restored');
+    const state = await agents.project.read();
+    assert.ok(!state.activity.some(r => ['prepare', 'decision'].includes(r.room?.fact.kind)));
+  });
+}
