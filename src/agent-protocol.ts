@@ -8,6 +8,24 @@ export const MAX_LINE_BYTES = 16_384;
 export const MAX_RECORDS = 64;
 export const MAX_REPLY_UNITS = 8192;
 export const MAX_BID_UNITS = 4096;
+// A single JSONL record, including a possible CRLF. Budget for a
+// byte-level tokenizer and leave room for per-token SSE envelopes on the wire.
+const bidBytes = MAX_LINE_BYTES + 2;
+export const BID_LIMITS = Object.freeze({
+  version: 1,
+  maxPromptBytes: 120_000,
+  maxOutputBytes: bidBytes,
+  maxTokens: bidBytes,
+  maxWireBytes: bidBytes * 512,
+});
+export type BidLimits = typeof BID_LIMITS;
+
+export function validBidLimits(limits: BidLimits | undefined): boolean {
+  return limits?.version === BID_LIMITS.version && limits.maxPromptBytes === BID_LIMITS.maxPromptBytes
+    && limits.maxOutputBytes === BID_LIMITS.maxOutputBytes && limits.maxTokens === BID_LIMITS.maxTokens
+    && limits.maxWireBytes === BID_LIMITS.maxWireBytes;
+}
+
 const text = (max: number) => z.string().max(max).regex(/\S/u);
 const actor = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/u);
 const id = z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/u);

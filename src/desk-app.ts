@@ -311,10 +311,10 @@ export function createCosmosRuntime(
 
   const roomAgents: readonly RoomAgentPort[] = (agents?.profiles ?? []).map((profile): RoomAgentPort => ({
     id: profile.id,
-    async bid(window, signal) {
+    async bid(window, signal, limits) {
       if (!await pendingTurnChain || signal.aborted) return { pass: true, score: 0 };
       if (agents?.bid !== undefined) {
-        return await agents.bid(configuredAgent(profile, currentSettings), window, signal);
+        return await agents.bid(configuredAgent(profile, currentSettings), window, signal, limits);
       }
       const preferred = agents?.defaultAgent ?? agents?.profiles[0]?.id;
       return profile.id === preferred ? { pass: false, score: 10 } : { pass: true, score: 0 };
