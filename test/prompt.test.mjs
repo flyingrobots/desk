@@ -74,10 +74,10 @@ test('submit clears the prompt and the centered confirmation fades', async (t) =
     },
     dispatch(command) {
       if (command.type === 'prompt.submit') {
-        sent.push(command.text);
+        sent.push(command);
         return { type: 'prompt.submitted', text: command.text };
       }
-      updateDraft({ type: 'draft.changed', text: command.text, revision: 1n });
+      updateDraft({ type: 'draft.changed', text: command.text, revision: 1n, basis: 'observed:' + command.text });
     },
   };
   const runtime = await testRuntime(createDeskApp(ctx, engine), { ctx, pulseFps: false });
@@ -90,7 +90,7 @@ test('submit clears the prompt and the centered confirmation fades', async (t) =
   assert.deepEqual(sent, []);
   assert.equal(runtime.model.text, 'A\nB');
   await runtime.press('\r');
-  assert.deepEqual(sent, ['A\nB']);
+  assert.deepEqual(sent, [{ type: 'prompt.submit', text: 'A\nB', basis: 'observed:A\nB', clearDraft: true }]);
   assert.equal(runtime.model.text, '');
   assert.equal(runtime.frame.get(39, 11).char, 'A');
   const fill = runtime.frame.get(39, 11).bg;

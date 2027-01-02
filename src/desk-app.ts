@@ -735,6 +735,15 @@ export function createCosmosRuntime(
   function submitPrompt(model: Model, text: string, clearDraft: boolean): [Model, Cmd<Message>[]] {
     model = { ...model, pendingSend: undefined, reviewDraft: false };
     currentSettings = model.settings;
+    function commitPrompt(prompt: string) {
+      const submitted = engine.dispatch({ type: 'prompt.submit', text: prompt, basis: model.basis, clearDraft });
+      // Echo commits the resulting draft with the prompt. Only the legacy
+      // adapter still requires a separate clear against the prior basis.
+      if (submitted !== undefined && clearDraft && submitted.commitId === undefined) {
+        engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
+      }
+      return submitted;
+    }
     const { id: prefix, prompt: routedPrompt } = routePrompt(text, undefined, agents?.profiles);
     if (prefix === undefined && routedPrompt.trim() === '/tools') return openTools(model, clearDraft);
 
@@ -759,9 +768,8 @@ export function createCosmosRuntime(
       if (clearDraft && model.editorLayer !== undefined) input.remove(model.editorLayer);
       const launch: Cmd<Message> = (emit) => {
         try {
-          const submitted = engine.dispatch({ type: 'prompt.submit', text: routedPrompt });
+          const submitted = commitPrompt(routedPrompt);
           if (submitted === undefined) return { type: 'agent.ended', error: 'Rust declined the prompt.' };
-          if (clearDraft) engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
           return launchToolAgent(configuredAgent(profile, model.settings), submitted.text, emit);
         } catch (error) {
           return { type: 'agent.ended', error: error instanceof Error ? error.message : 'Agent could not start.' };
@@ -805,8 +813,7 @@ export function createCosmosRuntime(
         editorLayer: clearDraft ? undefined : model.editorLayer,
         focus: clearDraft && model.chat.open ? focusView(model.focus, 'chat') : model.focus,
       }, [() => {
-        const submitted = engine.dispatch({ type: 'prompt.submit', text: normalized.prompt });
-        if (submitted !== undefined && clearDraft) engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
+        const submitted = commitPrompt(normalized.prompt);
         return submitted;
       }]];
     }
@@ -821,9 +828,8 @@ export function createCosmosRuntime(
     }
 
     const cmd: Cmd<Message> = () => {
-      const submitted = engine.dispatch({ type: 'prompt.submit', text: normalized.prompt });
+      const submitted = commitPrompt(normalized.prompt);
       if (submitted === undefined) return { type: 'agent.ended', error: 'Rust declined the prompt.' };
-      if (clearDraft) engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
 
       const continuesBurst = burstWindowOpen;
       if (!continuesBurst) {
