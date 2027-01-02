@@ -1,49 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { cli } from './agent-cli-fixture.mjs';
 import test from 'node:test';
 import { initDefaultContext } from '@flyingrobots/bijou-node';
 import { testRuntime } from '@flyingrobots/bijou-tui';
 import { createDeskApp } from '../dist/desk-app.js';
-import { openAgents, parsePreparedBid } from '../dist/node-agents.js';
+import { parsePreparedBid } from '../dist/node-agents.js';
 import { bidPromptWithContext, promptWithContext } from '../dist/node-chat.js';
-
-async function cli(t, output) {
-  const state = await mkdtemp(join(tmpdir(), 'desk-wire-'));
-  const roomWrites = [];
-  t.after(async () => {
-    await Promise.all(roomWrites);
-    await rm(state, { recursive: true, force: true });
-  });
-  const config = join(state, 'agents.json');
-  const log = join(state, 'chat.jsonl');
-  for (const [key, value] of Object.entries({
-    XDG_STATE_HOME: state, DESK_AGENTS_CONFIG: config, DESK_CHAT_LOG: log, DESK_PURE_TOOLCHAIN: state,
-  })) {
-    const prior = process.env[key];
-    t.after(() => {
-      if (prior === undefined) delete process.env[key];
-      else process.env[key] = prior;
-    });
-    process.env[key] = value;
-  }
-  await writeFile(config, JSON.stringify({ agents: [{
-    id: 'local', command: process.execPath, input: 'stdin',
-    args: ['-e', 'process.stdin.resume(); process.stdout.write(process.argv[1])', '--', output],
-  }] }));
-  const loaded = await openAgents();
-  const agents = {
-    ...loaded,
-    recordRoom(fact, turn) {
-      const committed = loaded.recordRoom(fact, turn);
-      roomWrites.push(committed);
-      return committed;
-    },
-  };
-  const history = async () => (await readFile(log, 'utf8')).trim().split('\n').map(row => JSON.parse(row));
-  return { agents, history };
-}
 
 async function run(t, output, required = false) {
   const { agents, history } = await cli(t, output);
@@ -133,7 +95,15 @@ test('structured display remains literal even if it contains a legacy action', a
   const display = 'Notes.\n```desk-studio\n{"op":"synth.stop"}\n```';
   const { ended } = await run(t, JSON.stringify({ type: 'reply', display }));
   assert.equal(ended.response, display);
-  assert.deepEqual(ended.studioActions, []);
+  assert.equal(ended.studioActions, null);
+});
+
+test('an invalid Studio configure using its type alias keeps the indexed refusal', async t => {
+  const wire = 'Note\n```desk-studio\n{"type":"studio.configure","visible":true}\n```';
+  const { events, ended } = await run(t, wire);
+  assert.deepEqual(ended.studioRefusal, { index: 0, path: 'spec', code: 'invalid_field' });
+  assert.equal(ended.response, 'Note');
+  assert.deepEqual(events, []);
 });
 
 for (const [name, wire, expected] of [

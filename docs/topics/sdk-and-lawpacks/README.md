@@ -29,7 +29,24 @@ A successful reply can end with one separate control block after optional prose 
 
 _Listing 2. Request a loop of a project attachment._
 
-For an unsaved composition, supply `track` in place of `path`. The request’s `loop` flag overrides the saved track’s flag. Both default to one play when omitted. A loop ends at the final note’s end tick. Desk mixes the release and effects tail into the next pass. On macOS, loops and ambient music use a continuous Core Audio stream. One-shot playback uses `afplay`.
+To stop ambient and open the drawer, send one ordered array.
+
+```desk-studio
+[
+  {"op":"ambient.stop"},
+  {"op":"studio.configure","spec":{"visible":true,"title":"Session Studio"}}
+]
+```
+
+_Listing 3. Stop ambient and set the drawer title in the same request._
+
+### Migrate existing controls
+
+Move drawer fields into `spec` on `studio.configure`. For an unsaved score, put track fields inside `track` on `synth.play`. Keep saved project paths in `path` as shown in Listing 2. Use 1–16 actions per batch. Each score needs 1–8 patches and 1–64 notes. Supply an object with recognized fields for each patch and note. Omitted optional fields in a legacy score retain their existing defaults.
+
+Desk validates the complete batch before applying any action. An invalid member or unavailable playback route leaves the drawer and transport alone. The Studio notification identifies the first invalid field and zero-based action index when applicable. After an action starts, the player can still report an operational failure.
+
+The request’s `loop` flag overrides the saved track’s flag. Both default to one play when omitted. A loop ends at the final note’s end tick. Desk mixes the release and effects tail into the next pass. On macOS, loops and ambient music use a continuous Core Audio stream. One-shot playback uses `afplay`.
 
 Press **F8** to focus Studio. **Tab** changes focus without closing the drawer. **Esc** closes the focused drawer. Click the transport button or press **Space** to toggle ambient playback or stop a custom track. An agent can also request `synth.stop`.
 

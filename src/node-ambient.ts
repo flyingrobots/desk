@@ -375,7 +375,7 @@ export async function openAmbient(): Promise<AmbientPort> {
     start,
     stop,
     setParams,
-    playTrack,
+    ...(synthBinary === undefined ? {} : { playTrack }),
     stopTrack,
     telemetry,
     onEnded,

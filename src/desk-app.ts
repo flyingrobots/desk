@@ -33,7 +33,7 @@ import {
   type GeneratedReply, type RoomAgentPort, type RoomMessage,
 } from './group-chat.js';
 import type { AmbientPort } from './node-ambient.js';
-import { parseStudioActions, type StudioAction } from './studio-bridge.js';
+import { studioRefusalMessage, studioReply, validateStudioBatch, type StudioAction, type StudioRefusal } from './studio-bridge.js';
 import { drawAgentOutputBlock, scrollAgentOutput } from './ui/agent-output.js';
 import { editDraft } from './blocks/text-entry.js';
 import { defaultTyping, typingSounds, type TypingPort } from './typing.js';
@@ -915,8 +915,27 @@ export function createCosmosRuntime(
     msg: Extract<AgentEvent, { type: 'agent.ended' }>,
     toolRun = false,
   ): [Model, Cmd<Message>[]] {
+    const canProposeStudio = !msg.result && !msg.declined && msg.error === undefined
+      && msg.studioError === undefined && msg.studioRefusal === undefined;
+    const standalone = canProposeStudio && msg.studioActions === undefined ? studioReply(msg.response ?? '') : undefined;
+    const batch = canProposeStudio && msg.studioActions !== null
+      ? standalone ?? validateStudioBatch(msg.studioActions)
+      : undefined;
+    let studioRefusal: StudioRefusal | undefined = msg.studioRefusal ?? batch?.refusal;
+    for (const [index, action] of batch?.actions.entries() ?? []) {
+      const unavailable = action.type === 'synth.load'
+        || (action.type === 'synth.play' && (!ambient?.available || !ambient.playTrack))
+        || (action.type === 'synth.stop' && (!ambient?.available || !ambient.stopTrack))
+        || ((action.type === 'ambient.start' || action.type === 'ambient.stop' || action.type === 'ambient.set')
+          && !ambient?.available);
+      if (unavailable) {
+        studioRefusal = { index, path: action.type === 'synth.load' ? 'path' : 'op', code: 'unavailable' };
+        break;
+      }
+    }
+    const studioError = msg.studioError ?? (studioRefusal && studioRefusalMessage(studioRefusal));
     const response = msg.error === undefined
-      ? sanitizePlainTerminalText(msg.response ?? '', { preserveNewlines: true }).trim()
+      ? sanitizePlainTerminalText(standalone?.display ?? msg.response ?? '', { preserveNewlines: true }).trim()
       : '';
     const flash = response !== '' ? {
       text: `[AI] ${speakerId}\n${response}`,
@@ -944,8 +963,7 @@ export function createCosmosRuntime(
       });
     }
     if (model.project.open) commands.push(refreshProject());
-    const studioActions = !msg.result && !msg.declined && msg.error === undefined
-      ? msg.studioActions ?? parseStudioActions(msg.response ?? '') : [];
+    const studioActions = studioRefusal === undefined ? batch?.actions ?? [] : [];
     let nextStudio = model.studio;
     let nextSettings = model.settings;
     let pendingTrack: {
@@ -1068,9 +1086,9 @@ export function createCosmosRuntime(
     currentSettings = nextSettings;
     const streams = new Map(model.project.streams);
     if (msg.error) streams.set(speakerId, ((streams.get(speakerId) ?? '') + '\n' + msg.error).slice(-AGENT_OUTPUT_LIMIT));
-    const notifications = msg.studioError === undefined ? model.notifications : pushNotification(model.notifications, {
+    const notifications = studioError === undefined ? model.notifications : pushNotification(model.notifications, {
       title: 'Studio playback failed',
-      message: msg.studioError,
+      message: sanitizePlainTerminalText(studioError),
       variant: 'TOAST',
       tone: 'ERROR',
       durationMs: 6000,
