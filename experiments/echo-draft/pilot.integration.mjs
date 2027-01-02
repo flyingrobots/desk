@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { openHumanRoom } from '../../test/human-room.mjs';
 import { deskWindowMain } from '../../scripts/desk-cli.mjs';
 import { DeskEchoTickSchema } from '../../dist/generated/cli/cli.zod.js';
 import { setImmediate } from 'node:timers/promises';
@@ -289,7 +290,7 @@ test('different queued prompts of identical length commit different Echo states'
   assert.notEqual(submit('one'), submit('two'));
 });
 
-test('Desk sends normalized input with one correlated prompt tick in Parley history', async t => {
+test('Desk sends normalized input with one correlated prompt tick in Parley history', { timeout: 10000 }, async t => {
   const cwd = process.cwd();
   const dir = mkdtempSync(join(tmpdir(), 'desk-submit-'));
   const history = join(dir, 'history');
@@ -303,15 +304,24 @@ test('Desk sends normalized input with one correlated prompt tick in Parley hist
   const status = await deskWindowMain(history, async emit => {
     const engine = openEchoDraftEngine(bindings, 'normal', emit, true);
     const ctx = initDefaultContext();
-    const agents = {
-      profiles: [{ id: 'ada', command: 'ada', args: [], input: 'stdin' }],
-      async recordUserTurn(_text, _agent, priorId) { return priorId ?? 'turn-1'; },
-      start() { return { dispose() {} }; },
-    };
-    const app = createDeskApp(ctx, engine, undefined, agents);
+    const { agents } = await openHumanRoom(t, ['ada']);
+    const started = Promise.withResolvers();
+    const app = createDeskApp(ctx, engine, undefined, {
+      ...agents,
+      start(profile, prompt, _emit, turn) {
+        started.resolve({ id: profile.id, prompt, turn });
+        return { turnId: turn, dispose() {} };
+      },
+    });
     const runtime = await testRuntime(app, { ctx, pulseFps: false });
     try {
       for (const key of ['i', ...input, '\r']) await runtime.press(key);
+      await runtime.pulse(0.1);
+      const invocation = await started.promise;
+      await runtime.settle();
+      const posts = (await agents.project.read()).activity.filter(row => row.room?.fact.kind === 'human');
+      assert.equal(posts.length, 1);
+      assert.deepEqual(invocation, { id: 'ada', prompt: 'hello', turn: posts[0].room.turn });
       submitted = runtime.messages.find(message => message.type === 'prompt.submitted');
       assert.equal(runtime.model.text, '');
       assert.equal(runtime.model.basis, submitted.basis);
@@ -330,6 +340,82 @@ test('Desk sends normalized input with one correlated prompt tick in Parley hist
   assert.equal(last.worldlineTickAfter, String(input.length + 1));
   assert.equal(last.basisDigestBefore, ticks.at(-2).basisDigestAfter);
   assert.ok(!JSON.stringify(ticks).includes('hello'));
+});
+
+for (const route of ['editor', 'room', 'tool']) {
+  test('a refused Echo prompt keeps the editor and active work intact · ' + route, async t => {
+    const ticks = [];
+    const engine = openEchoDraftEngine(bindings, 'normal', tick => ticks.push(tick));
+    const calls = [];
+    const agents = route === 'editor' ? undefined : {
+      profiles: [{ id: 'ada', command: 'ada', args: [], input: 'stdin' }],
+      async recordUserTurn() { calls.push('record'); },
+      start() { calls.push('start'); return { dispose() {} }; },
+    };
+    const app = createDeskApp(initDefaultContext(), engine, undefined, agents);
+    const [initial, commands] = app.init();
+    const pending = [];
+    const emit = event => pending.push(event);
+    const subscription = commands[0](emit);
+    t.after(() => { subscription.dispose(); engine.dispose(); });
+    const prefix = route === 'tool' ? '/tool use ' : '';
+    const text = prefix.padEnd(256 * 1024, 'x');
+    let model = initial;
+    function apply(message) {
+      const [next, effects] = app.update(message, model);
+      model = next;
+      for (const effect of effects) {
+        const event = effect(emit);
+        if (event?.type) emit(event);
+      }
+    }
+    apply({ type: 'terminal.paste', text });
+    while (pending.length) apply(pending.shift());
+    assert.equal(ticks.length, 1);
+    const layer = model.editorLayer;
+    const basis = model.basis;
+    assert.ok(layer);
+    const active = { id: 'ada', output: '', running: true };
+    model = { ...model, agentRun: active };
+    apply({ type: 'key', key: 'enter', ctrl: false, alt: false, shift: false });
+    await setImmediate();
+    while (pending.length) apply(pending.shift());
+    assert.equal(ticks.length, 1);
+    assert.equal(model.text, text);
+    assert.equal(model.editorLayer, layer);
+    assert.equal(model.basis, basis);
+    assert.equal(model.focus.active, 'main');
+    assert.equal(model.agentRun.running, true);
+    assert.equal(model.reviewDraft, true);
+    assert.ok(model.notifications.items.some(item => item.title === 'Prompt not sent'));
+    assert.deepEqual(calls, []);
+  });
+}
+
+test('an uncertain Echo receipt never invites an automatic retry or launches a provider', async t => {
+  const ticks = [];
+  const engine = openEchoDraftEngine(bindings, 'normal', tick => {
+    ticks.push(tick);
+    if (ticks.length === 2) throw Error('receipt unavailable');
+  });
+  const ctx = initDefaultContext();
+  const calls = [];
+  const app = createDeskApp(ctx, engine, undefined, {
+    profiles: [{ id: 'ada', command: 'ada', args: [], input: 'stdin' }],
+    async recordUserTurn() { calls.push('record'); },
+    start() { calls.push('start'); return { dispose() {} }; },
+  });
+  const runtime = await testRuntime(app, { ctx, pulseFps: false });
+  t.after(async () => { await runtime.teardown(); engine.dispose(); });
+  await runtime.resize(100, 24);
+  for (const key of 'ix\r') await runtime.press(key);
+  await runtime.pulse(3);
+  assert.equal(ticks.length, 2);
+  assert.equal(runtime.model.text, 'x');
+  assert.ok(runtime.model.editorLayer);
+  assert.equal(runtime.model.pendingSend, undefined);
+  assert.deepEqual(calls, []);
+  assert.ok(runtime.model.notifications.items.some(item => item.title === 'Prompt status unknown'));
 });
 
 test('receipt delivery failure stops the pilot before it can release another prompt', t => {

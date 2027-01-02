@@ -741,21 +741,44 @@ export function createCosmosRuntime(
 
   function sendOnPause(model: Model, text: string): [Model, Cmd<Message>[]] {
     const [sent, commands] = submitPrompt({ ...model, pendingSend: undefined }, text, true);
-    return [openEditor({ ...sent, cursor: 0 }), commands];
+    return [sent.reviewDraft ? sent : openEditor({ ...sent, cursor: 0 }), commands];
   }
 
   function submitPrompt(model: Model, text: string, clearDraft: boolean): [Model, Cmd<Message>[]] {
     const retry = clearDraft && model.retryPost?.text === text ? model.retryPost : undefined;
     model = { ...model, pendingSend: undefined, reviewDraft: false, retryPost: clearDraft ? undefined : model.retryPost };
     currentSettings = model.settings;
-    function commitPrompt(prompt: string) {
-      const submitted = engine.dispatch({ type: 'prompt.submit', text: prompt, basis: model.basis, clearDraft });
-      // Echo commits the resulting draft with the prompt. Only the legacy
-      // adapter still requires a separate clear against the prior basis.
-      if (submitted !== undefined && clearDraft && submitted.commitId === undefined) {
-        engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
+    // The engine decides synchronously. Keep the editor and current work
+    // untouched until we know that this submission has a receipt.
+    function commitPrompt(prompt: string): PromptSubmitted | 'unconfirmed' | undefined {
+      try {
+        const submitted = engine.dispatch({ type: 'prompt.submit', text: prompt, basis: model.basis, clearDraft });
+        if (submitted !== undefined && clearDraft && submitted.commitId === undefined) {
+          engine.dispatch({ type: 'draft.replace', text: '', basis: model.basis });
+        }
+        return submitted;
+      } catch {
+        // Receipt delivery can throw after Echo has already committed.
+        return 'unconfirmed';
       }
-      return submitted;
+    }
+
+    function refused(uncertain: boolean): [Model, Cmd<Message>[]] {
+      const notifications = pushNotification(model.notifications, {
+        title: uncertain ? 'Prompt status unknown' : 'Prompt not sent',
+        message: uncertain ? 'Echo could not confirm this submission. Check the history before sending again.'
+          : 'Shorten the draft or start a new session before retrying.',
+        variant: 'TOAST', tone: 'ERROR', durationMs: 6000, placement: 'UPPER_RIGHT',
+      }, model.notificationTime);
+      const next = { ...model, notifications, reviewDraft: true, retryPost: retry };
+      // A paused dictation final can arrive before a draft edit.
+      if (!uncertain && clearDraft && text !== model.text && model.basis === latestDraft?.basis) {
+        return [{ ...next, cursor: text.length }, [() => {
+          engine.dispatch({ type: 'draft.replace', text, basis: model.basis });
+          return undefined;
+        }]];
+      }
+      return [next, []];
     }
     const { id: prefix, prompt: routedPrompt } = routePrompt(text, undefined, agents?.profiles);
     if (prefix === undefined && routedPrompt.trim() === '/tools') return openTools(model, clearDraft);
@@ -772,6 +795,8 @@ export function createCosmosRuntime(
       if (profile === undefined || agents === undefined) {
         return [{ ...model, view: 'agent-output', agentNotice: `Unknown agent: @${id}` }, []];
       }
+      const submitted = commitPrompt(routedPrompt);
+      if (submitted === undefined || submitted === 'unconfirmed') return refused(submitted === 'unconfirmed');
       room.stop();
       resetBurstState();
       presentedReplies.clear();
@@ -781,8 +806,6 @@ export function createCosmosRuntime(
       if (clearDraft && model.editorLayer !== undefined) input.remove(model.editorLayer);
       const launch: Cmd<Message> = (emit) => {
         try {
-          const submitted = commitPrompt(routedPrompt);
-          if (submitted === undefined) return { type: 'agent.ended', error: 'Rust declined the prompt.' };
           return launchToolAgent(configuredAgent(profile, model.settings), submitted.text, emit);
         } catch (error) {
           return { type: 'agent.ended', error: error instanceof Error ? error.message : 'Agent could not start.' };
@@ -816,6 +839,9 @@ export function createCosmosRuntime(
       return [{ ...model, view: 'agent-output', agentNotice: 'Enter a prompt for the agent.' }, []];
     }
 
+    const submitted = commitPrompt(normalized.prompt);
+    if (submitted === undefined || submitted === 'unconfirmed') return refused(submitted === 'unconfirmed');
+
     if (agents === undefined || profileIds.length === 0) {
       room.stop();
       resetBurstState();
@@ -827,10 +853,7 @@ export function createCosmosRuntime(
         view: 'workspace',
         editorLayer: clearDraft ? undefined : model.editorLayer,
         focus: clearDraft && model.chat.open ? focusView(model.focus, 'chat') : model.focus,
-      }, [() => {
-        const submitted = commitPrompt(normalized.prompt);
-        return submitted;
-      }]];
+      }, [() => submitted]];
     }
 
     // A new submission interrupts any in-flight turn.
@@ -843,9 +866,6 @@ export function createCosmosRuntime(
     }
 
     const cmd: Cmd<Message> = () => {
-      const submitted = commitPrompt(normalized.prompt);
-      if (submitted === undefined) return { type: 'agent.ended', error: 'Rust declined the prompt.' };
-
       const clearedBasis = latestDraft?.basis;
       const submissionId = retry?.submissionId ?? globalThis.crypto.randomUUID();
       const continuesBurst = burstWindowOpen;

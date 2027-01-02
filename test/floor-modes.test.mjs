@@ -1,3 +1,4 @@
+import { openHumanRoom } from './human-room.mjs';
 import { fakeRoomReceipts, fakeTurnRecorder, pulseRoom } from './turn-recorder.mjs';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -1191,26 +1192,6 @@ test('only accepted messages share the turn across a refused submission already 
   assert.deepEqual(requests, [['first', undefined], ['second', 'first-turn'], ['third', 'first-turn']]);
   assert.deepEqual(calls, [['first\nthird', 'first-turn']]);
 });
-
-async function openHumanRoom(t) {
-  const root = await mkdtemp(join(tmpdir(), 'desk-human-'));
-  const env = { XDG_STATE_HOME: root, DESK_PROJECT: 'desk', DESK_PURE_TOOLCHAIN: join(root, 'missing'),
-    DESK_CHAT_LOG: join(root, 'chat.jsonl'), DESK_AGENTS_CONFIG: join(root, 'agents.json') };
-  const old = { ...process.env };
-  t.after(async () => {
-    for (const key of Object.keys(env)) {
-      if (old[key] === undefined) delete process.env[key];
-      else process.env[key] = old[key];
-    }
-    await rm(root, { recursive: true, force: true });
-  });
-  Object.assign(process.env, env);
-  await writeFile(env.DESK_AGENTS_CONFIG, JSON.stringify({ agents: ['codex', 'local'].map(
-    id => ({ id, command: process.execPath, args: ['-e', 'process.exit(1)'] })) }));
-  const ticks = [];
-  const agents = await openAgents(undefined, tick => ticks.push(tick.commitId));
-  return { agents, env, ticks };
-}
 
 const humanPosts = state => state.activity.flatMap(({ room }, i) =>
   room?.fact.kind === 'human' ? [{ turn: room.turn, ...room.fact, tick: state.ticks[i].commitId }] : []);
