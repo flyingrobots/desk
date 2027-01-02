@@ -4,7 +4,7 @@ import type { DeskEngine, DraftChanged } from './desk-engine.js';
 import { DeskEchoTickSchema } from './generated/cli/cli.zod.js';
 
 // The Parley writer adds its envelope after validating the committed payload.
-const tickPayload = DeskEchoTickSchema.omit({
+export const tickPayload = DeskEchoTickSchema.omit({
   event: true, _schema: true, t: true, seq: true, run: true, session: true, producer: true,
 });
 

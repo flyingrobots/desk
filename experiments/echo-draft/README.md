@@ -6,6 +6,10 @@ The draft head has an edge to its content. Echo’s state root therefore covers 
 
 The pilot allows 256 committed ticks per session and a 256 KiB content atom. The host still rotates sessions near the limit. [Issue #109](https://github.com/flyingrobots/desk/issues/109) tracks continuous editing on one worldline. See [prompt receipts and limits](../../docs/topics/records/README.md#find-a-receipt).
 
+## Project history
+
+The [project journal](src/project.rs) keeps its original Echo text graph. Each 128-entry segment records complete events, with the previous commit ID in the next event. Changing the graph used to recompute these receipts would break old projects. Desk verifies the whole stored tick on replay. The [compatibility test](../../test/project.test.mjs) opens a two-event journal from `843dc07`, appends one event and checks that a modified original fails verification.
+
 ## Run the experiment
 
 Use the Rust and wasm-bindgen versions from Desk’s normal build. Build the pilot, then launch it with the dropped-publication injection enabled.

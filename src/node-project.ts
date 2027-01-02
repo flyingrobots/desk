@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:f
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
-import { openEchoDraftEngine, type TickArtifactSink } from './echo-draft-engine.js';
+import { openEchoDraftEngine, tickPayload, type TickArtifactSink } from './echo-draft-engine.js';
 import type { DraftChanged } from './desk-engine.js';
 import {
   ProjectLifecycleError,
@@ -65,21 +65,43 @@ async function admit(kit: string | undefined, event: Event, owner: string) {
   return gate;
 }
 
-// One bounded Echo text session per segment. The first event in the next
-// segment includes the preceding commit ID just like every other event.
-function session(mode: 'project' | 'inspection' = 'project') {
+// Version-one journal entries use the pinned Echo text atom. Each new segment
+// starts with an event that names the previous segment's final commit.
+function projectSegment() {
+  const bindings: unknown = require('../target/desk-echo/index.cjs');
+  if (!bindings || typeof bindings !== 'object' || !('PilotDraft' in bindings)
+    || typeof bindings.PilotDraft !== 'function' || !('projectSegment' in bindings.PilotDraft)
+    || typeof bindings.PilotDraft.projectSegment !== 'function') {
+    throw new Error('Echo project segment bindings are unavailable.');
+  }
+  const segment: unknown = bindings.PilotDraft.projectSegment();
+  if (!segment || typeof segment !== 'object' || !('commit' in segment) || typeof segment.commit !== 'function'
+    || !('free' in segment) || typeof segment.free !== 'function') {
+    throw new Error('Incompatible Echo project segment.');
+  }
+  const commit: (text: string) => unknown = segment.commit.bind(segment);
+  const close: () => void = segment.free.bind(segment);
+  return {
+    close,
+    commit(text: string) {
+      return tickPayload.parse(commit(text));
+    },
+  };
+}
+
+function inspectionSession() {
   let reading: DraftChanged | undefined;
   let artifact: unknown;
-  const engine = openEchoDraftEngine(require('../target/desk-echo/index.cjs'), 'normal', tick => { artifact = tick; }, mode === 'inspection');
+  const engine = openEchoDraftEngine(require('../target/desk-echo/index.cjs'), 'normal', tick => { artifact = tick; }, true);
   engine.subscribeToDraft(next => { reading = next; });
   return {
     close: () => engine.dispose(),
     commit(text: string) {
       artifact = undefined;
       engine.dispatch({ type: 'draft.replace', basis: reading?.basis, text });
-      const tick = artifact as unknown as Tick | undefined;
-      if (tick?.posture !== 'committed' || !tick.commitId || tick.commitId !== reading?.commitId || reading.text !== text) {
-        throw new Error('Missing Echo commit or project readback. No local fallback.');
+      const tick = tickPayload.parse(artifact);
+      if (tick.commitId !== reading?.commitId || reading.text !== text) {
+        throw new Error('Echo project inspection receipt and readback disagree.');
       }
       return tick;
     },
@@ -131,7 +153,7 @@ export function inspectLineage(state: Pick<ProjectState, 'history' | 'ticks'>, r
       ? { name: file.name, revision: file.revision - 1 } : undefined);
   }
   const cut = state.ticks.at(-1)?.commitId;
-  const view = session('inspection');
+  const view = inspectionSession();
   const label = (file: ProjectFile) => file.path + ' r' + file.revision;
   let position = 0;
   let current: ProjectTrace['current'] | undefined;
@@ -202,7 +224,7 @@ export class Project implements ProjectEchoLifecyclePort {
   }
 
   private cached: ProjectState | undefined;
-  private host: ReturnType<typeof session> | undefined;
+  private host: ReturnType<typeof projectSegment> | undefined;
   private readonly echoHost: RustProjectHostClient;
   private lifecycle: ProjectLifecycleState = { status: 'unopened' };
 
@@ -441,7 +463,8 @@ export class Project implements ProjectEchoLifecyclePort {
         const file = projectEvent(state, event);
         if ((index - 1) % 128 === 0) {
           this.host?.close();
-          this.host = session();
+          this.host = undefined;
+          this.host = projectSegment();
         }
         const tick = this.host?.commit(JSON.stringify({ event, admission }));
         if (!tick) throw new Error('Echo unavailable.');

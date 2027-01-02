@@ -1,12 +1,14 @@
-//! Desk's Wasm boundary for the draft and independent inspection worldlines.
+//! Desk's Wasm boundary for draft, inspection and project worldlines.
 #![forbid(unsafe_code)]
 
 mod draft;
 mod inspection;
+mod project;
 
 use std::cell::Cell;
 
 use draft::{Command, Disposition, Draft, View};
+pub use project::ProjectSegment;
 use wasm_bindgen::prelude::*;
 
 thread_local! {
@@ -83,6 +85,16 @@ fn js_error(error: impl std::fmt::Display) -> JsError {
 
 #[wasm_bindgen]
 impl PilotDraft {
+    /// Open an independent version-one project journal segment.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if Echo cannot verify the initial empty atom.
+    #[wasm_bindgen(js_name = projectSegment)]
+    pub fn project_segment() -> Result<ProjectSegment, JsError> {
+        ProjectSegment::open()
+    }
+
     #[wasm_bindgen(constructor)]
     pub fn new() -> Result<Self, JsError> {
         let session_id = NEXT_SESSION
