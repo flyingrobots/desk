@@ -123,8 +123,10 @@ test('overlapping sessions append to one Echo lineage and replay without a provi
   const capture = tick => ticks.push(tick.commitId);
   const a = await openAgents(undefined, capture);
   const b = await openAgents(undefined, capture);
-  const turn = await a.recordUserTurn('what do you think?', 'grok');
-  const award = { kind: 'decision', reason: 'direct', selected: ['grok'], ballots: [], threshold: 7 };
+  const post = { submissionId: 'ask', text: 'what do you think?', agent: 'grok', mentions: ['grok'] };
+  const turn = await a.recordUserTurn(post.text, post.agent, undefined, post.submissionId, post.mentions);
+  const human = await a.verifyHumanPost(post, turn);
+  const award = { kind: 'decision', reason: 'direct', selected: ['grok'], ballots: [], threshold: 7, human };
   await Promise.all([a.recordRoom({ kind: 'roster', ids: ['grok'] }), b.recordRoom({ kind: 'interrupted', id: 'grok' })]);
   assert.deepEqual(await a.recordRoom(award, turn), award);
   const result = await new Promise(resolve => a.start(a.profiles[0], 'what do you think?', event => {
@@ -146,6 +148,42 @@ test('overlapping sessions append to one Echo lineage and replay without a provi
   assert.ok(!state.activity.some(row => row.text.includes('Joined ')));
   const chat = (await readFile(env.DESK_CHAT_LOG, 'utf8')).trim().split('\n').map(JSON.parse);
   assert.deepEqual(chat.map(row => [row.turn, row.role]), [[turn, 'user'], [turn, 'assistant']]);
+});
+
+test('cold replay reads unversioned floor history but refuses a versioned award without its human basis', async t => {
+  const { mkdir, mkdtemp, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { Project } = await import('../dist/node-project.js');
+  const { openEchoDraftEngine } = await import('../dist/echo-draft-engine.js');
+  const { default: bindings } = await import('../target/desk-echo/index.cjs');
+  const dir = await mkdtemp(join(tmpdir(), 'desk-replay-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const fact = { kind: 'decision', reason: 'direct', selected: ['codex'], ballots: [], threshold: 7 };
+  const room = { session: 'legacy', turn: 'old', recordedAtMs: 1, fact };
+  const change = { action: 'activity', name: 'floor', detail: 'direct', room };
+  const event = { project: 'desk', previous: '', actor: 'desk', invocation: 'legacy', change };
+  for (const admission of ['', 'desk.human-post.v1']) {
+    const root = join(dir, admission || 'legacy');
+    await mkdir(join(root, '1'), { recursive: true });
+    let tick, basis;
+    const engine = openEchoDraftEngine(bindings, 'normal', artifact => { tick = artifact; });
+    try {
+      engine.subscribeToDraft(reading => { basis = reading.basis; });
+      engine.dispatch({ type: 'draft.replace', basis, text: JSON.stringify({ event, admission }) });
+    } finally {
+      engine.dispose();
+    }
+    assert.equal(tick.posture, 'committed');
+    await writeFile(join(root, '1', 'tick.json'), JSON.stringify({ event, admission, tick }));
+    const project = new Project(root);
+    if (admission) {
+      await assert.rejects(project.read(), /human submission/iu);
+    } else {
+      assert.deepEqual((await project.read()).activity[0].room, room);
+      await assert.rejects(project.change('desk', change, 'legacy'), /human submission/iu);
+    }
+  }
 });
 
 test('aborting queued speech does not report a playback failure, genuine errors do', async () => {
